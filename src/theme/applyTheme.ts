@@ -42,6 +42,7 @@ export function applyTheme(name: ThemeName): void {
     cache[cssVar] = value;
   }
   root.dataset.theme = resolved;
+  window.dispatchEvent(new Event("redline:theme-applied"));
   // Persist the resolved variables for the next launch's pre-paint bootstrap.
   try {
     localStorage.setItem(VARS_KEY, JSON.stringify(cache));

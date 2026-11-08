@@ -140,7 +140,7 @@ export type ChatData =
    *  is null while a launch's plan has not arrived. */
   | { source: "agent"; terminalId: string; sessionId: string | null }
   /** A companion room. */
-  | { source: "companion"; companionId: string };
+  | { source: "companion"; companionId: string; sessionId?: string };
 
 /** Per-kind pane data. Kinds with nothing of their own carry an empty
  *  record so every pane still has a `data`. */
@@ -181,10 +181,14 @@ export type SplitDirection = "row" | "column";
  *  are positive and sum to 1 (`normalizeWeights`). */
 export type LayoutNode =
   | { pane: string }
-  | { split: true; direction: SplitDirection; children: LayoutNode[]; weights: number[] };
+  | { split: true; direction: SplitDirection; children: LayoutNode[]; weights: number[]; session?: string; selected?: string };
 
 export interface Tab {
   id: string;
+  /** A terminal wall parked in the bottom drawer rather than the strip. */
+  docked?: boolean;
+  /** User explicitly separated this view; automatic plan arrival must not regroup it. */
+  sessionDetached?: boolean;
   root: LayoutNode;
   focusedPaneId: string;
   /** ⌘⇧↩: the focused pane of a split fills the tab while the rest stay
@@ -234,6 +238,8 @@ export const RECENT_TABS_CAP = 10;
 
 export interface WorkbenchState {
   v: 1;
+  layoutVersion?: 2;
+  drawer?: { open: boolean; maximized: boolean; height: number; paneId?: string; scope?: SessionKey };
   activeKey: SessionKey;
   sets: Partial<Record<SessionKey, TabSet>>;
   /** Most recently shown first. Home is always present. */
@@ -257,6 +263,7 @@ export function emptyTabSet(): TabSet {
 export function emptyWorkbench(): WorkbenchState {
   return {
     v: WORKBENCH_VERSION,
+    layoutVersion: 2,
     activeKey: HOME_KEY,
     sets: { home: emptyTabSet() },
     mru: [HOME_KEY],
@@ -269,7 +276,7 @@ export function emptyWorkbench(): WorkbenchState {
 
 export function isSplit(
   node: LayoutNode,
-): node is { split: true; direction: SplitDirection; children: LayoutNode[]; weights: number[] } {
+): node is Extract<LayoutNode, { split: true }> {
   return "split" in node;
 }
 
@@ -282,8 +289,14 @@ export function paneIdsOf(node: LayoutNode): string[] {
 
 /** The panes a tab shows: its zoomed pane alone, else all of them. */
 export function shownPaneIds(tab: Tab): string[] {
-  const ids = paneIdsOf(tab.root);
+  const ids = visibleLayoutIds(tab.root);
   return tab.zoomed && ids.includes(tab.zoomed) ? [tab.zoomed] : ids;
+}
+
+export function visibleLayoutIds(node: LayoutNode): string[] {
+  if (!isSplit(node)) return [node.pane];
+  if (node.session && node.selected) { const selected = node.children.find(child => paneIdsOf(child).includes(node.selected!)); if (selected) return visibleLayoutIds(selected); }
+  return node.children.flatMap(visibleLayoutIds);
 }
 
 /** Positive weights that sum to 1. Anything unusable becomes an even split. */
@@ -323,7 +336,7 @@ export function singletonHolder(state: WorkbenchState, kind: PaneKind, asked: st
  *  pane's once its plan has arrived; null for everything else. */
 export function sessionOfPane(pane: AnyPane): string | null {
   if (pane.kind === "plan") return pane.data.sessionId;
-  if (pane.kind === "chat" && pane.data.source === "agent") return pane.data.sessionId;
+  if (pane.kind === "chat") return pane.data.sessionId ?? null;
   return null;
 }
 
@@ -371,9 +384,9 @@ export function paneTitle(pane: AnyPane): string {
     case "plan":
       return pane.data.version == null ? "Plan" : `Plan v${pane.data.version}`;
     case "chat":
-      return pane.data.source === "agent" ? "Agent" : "Chat";
+      return pane.data.source === "agent" ? "Conversation" : "Chat";
     case "terminals":
-      return "Terminals";
+      return "Terminal";
     case "file": {
       const base = pane.data.path.split("/").filter(Boolean).pop();
       return base || pane.data.path;
@@ -430,6 +443,7 @@ export function paneMinWidth(pane: AnyPane | undefined): number {
  *  its children and their seams, a column takes its widest child. */
 export function layoutMinWidth(node: LayoutNode, panes: Record<string, AnyPane>): number {
   if (!isSplit(node)) return paneMinWidth(panes[node.pane]);
+  if (node.session && node.selected) { const selected = node.children.find(child => paneIdsOf(child).includes(node.selected!)); if (selected) return layoutMinWidth(selected, panes); }
   const mins = node.children.map((child) => layoutMinWidth(child, panes));
   return node.direction === "row" ? mins.reduce((a, b) => a + b, 0) + (mins.length - 1) * SPLIT_SEAM_W : Math.max(0, ...mins);
 }

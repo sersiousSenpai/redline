@@ -59,23 +59,19 @@ async function mount(over: Partial<HeaderProps> = {}) {
 }
 
 describe("the top bar (RLTopBar)", () => {
-  it("is exactly six elements: ◧, the title, the ⌘K field, need you, ◨, the gear", async () => {
-    const bar = await mount();
+  it("keeps the title rail free of plan and repository names", async () => {
+    const bar = await mount({ sidebarWidth: 260 });
     const kids = [...bar.children] as HTMLElement[];
-    expect(kids).toHaveLength(6);
+    expect(kids).toHaveLength(5);
     expect(kids[0].getAttribute("aria-label")).toBe("Hide sidebar");
-    expect(kids[1].className).toBe("rl-topbar-title");
-    expect(kids[1].textContent).toBe("Auth plan·redline");
-    expect(kids[2].className).toBe("rl-topbar-centre");
-    expect(kids[2].querySelector('[data-tour="command"]')?.textContent).toBe("Search or run a command…⌘K");
-    expect(kids[3].className).toBe("rl-topbar-needs");
-    expect(kids[3].textContent).toBe("2need you");
-    expect(kids[4].getAttribute("aria-label")).toBe("Hide rail");
-    expect(kids[5].getAttribute("data-tour")).toBe("settings");
-    expect(kids[5].querySelector("button")?.getAttribute("aria-label")).toBe("Settings");
-    // Nothing that left: the live session, Home, the ⌘K button, the Memory
-    // pill, Settings ▾, Download, the version badge.
-    expect(bar.textContent).not.toMatch(/Live Session|⌂|Memory|Settings|▾|Download|Options|\bv\d/);
+    expect(bar.style.paddingLeft).toBe("247px");
+    expect(bar.querySelector(".rl-topbar-title")).toBeNull();
+    expect(bar.textContent).not.toMatch(/Auth plan|redline/);
+    expect(kids[1].className).toBe("rl-topbar-centre");
+    expect(kids[1].querySelector('[data-tour="command"]')?.textContent).toBe("Search or run a command…⌘K");
+    expect(kids[2].textContent).toBe("2need you");
+    expect(kids[3].getAttribute("aria-label")).toBe("Hide rail");
+    expect(kids[4].getAttribute("data-tour")).toBe("settings");
   });
 
   it("sizes per the design: 38 px, the traffic lights' 84 px, 13 px text, 16 px icons, no red", () => {
@@ -129,9 +125,9 @@ describe("the top bar (RLTopBar)", () => {
     await mount({ sidebarOpen: false, railOpen: false, title: "Home", project: null });
     expect(host.querySelector('[aria-label="Show sidebar"]')).not.toBeNull();
     expect(host.querySelector('[aria-label="Show rail"]')).not.toBeNull();
-    expect(host.querySelector(".rl-topbar-title")!.textContent).toBe("Home");
+    expect(host.querySelector(".rl-topbar-title")).toBeNull();
     await mount({ harnessName: "Dojo" });
-    expect(host.querySelector(".rl-topbar-title")!.textContent).toBe("Auth plan·Dojo");
+    expect(host.querySelector(".rl-topbar-title")).toBeNull();
   });
 });
 

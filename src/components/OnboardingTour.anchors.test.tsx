@@ -65,10 +65,10 @@ describe("the tour's anchors", () => {
     expect(at("tabs")[0].classList.contains("rl-wb-strip")).toBe(true);
     // One of each, on the first such tab only.
     expect(at("agent-tab")).toHaveLength(1);
-    expect(at("agent-tab")[0].getAttribute("role")).toBe("tab");
-    expect(at("agent-tab")[0].getAttribute("title")).toBe("Agent");
+    expect(at("agent-tab")[0].tagName).toBe("BUTTON");
+    expect(at("agent-tab")[0].getAttribute("title")).toBe("Conversation");
     expect(at("terminals-tab")).toHaveLength(1);
-    expect(at("terminals-tab")[0].getAttribute("role")).toBe("tab");
+    expect(at("terminals-tab")[0].getAttribute("role")).toBe("toolbar");
   });
 
   it("the rail's tabs are drawn by the rail, and the status bar marks nothing (D27)", async () => {

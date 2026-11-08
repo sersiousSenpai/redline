@@ -15,7 +15,7 @@
 // the sidebar's first Place, snap-back is ⌘⇧0 and the palette's, the plan's
 // download and version are the Plan pane's own ⋯ and header, and a harness's
 // name stands in the project's place, its exit in the palette.
-import { PanelLeft, PanelRight, Search, Settings } from "lucide-react";
+import { Activity, PanelLeft, PanelRight, Search, Settings, Terminal, Maximize2, Minimize2 } from "lucide-react";
 import { SettingsGear } from "./SettingsGear";
 import type { SettingsGearProps } from "./SettingsGear";
 import { beginWindowDrag, toggleWindowMaximize } from "../lib/windowDrag";
@@ -27,6 +27,11 @@ import { beginWindowDrag, toggleWindowMaximize } from "../lib/windowDrag";
 export interface HeaderProps extends Omit<SettingsGearProps, "compact" | "triggerClassName" | "icon"> {
   /** What is open: the plan's name, or "Home". */
   title: string;
+  sidebarWidth?: number;
+  canvas?: boolean;
+  onToggleCanvas?: () => void;
+  onToggleTerminals?: () => void;
+  onOpenActivity?: () => void;
   /** Where it lives (the project), or null on Home. */
   project: string | null;
   /** Harness mode: the harness's name, worn in the project's place — the one
@@ -48,9 +53,10 @@ export interface HeaderProps extends Omit<SettingsGearProps, "compact" | "trigge
 }
 
 export function Header({
-  title,
-  project,
-  harnessName = null,
+  title: _title,
+  project: _project,
+  harnessName: _harnessName,
+  sidebarWidth = 240, canvas, onToggleCanvas, onToggleTerminals, onOpenActivity,
   sidebarOpen,
   onToggleSidebar,
   railOpen,
@@ -60,12 +66,12 @@ export function Header({
   onJumpToNeedsYou,
   ...settings
 }: HeaderProps) {
-  const where = harnessName ?? project;
   const needs = needsYou > 0;
   return (
     <header
       className="rl-app-header rl-topbar"
       aria-label="Top bar"
+      style={{ paddingLeft: Math.max(84, sidebarOpen ? sidebarWidth - 13 : 84) }}
       onMouseDown={beginWindowDrag}
       onDoubleClick={toggleWindowMaximize}
     >
@@ -79,15 +85,6 @@ export function Header({
       >
         <PanelLeft size={16} strokeWidth={1.75} aria-hidden />
       </button>
-      <div className="rl-topbar-title" title={harnessName ? `Inside ${harnessName} — a harness running on Redline${project ? ` · ${project}` : ""}` : undefined}>
-        <span className="rl-topbar-name">{title}</span>
-        {where && (
-          <>
-            <span className="rl-topbar-dot" aria-hidden>·</span>
-            <span className="rl-topbar-project">{where}</span>
-          </>
-        )}
-      </div>
       <div className="rl-topbar-centre">
         <button
           type="button"
@@ -125,6 +122,9 @@ export function Header({
       >
         <PanelRight size={16} strokeWidth={1.75} aria-hidden />
       </button>
+      {onToggleTerminals && <button type="button" className="rl-topbar-btn" aria-label="Toggle terminal drawer" title="Terminal drawer" onClick={onToggleTerminals}><Terminal size={16} /></button>}
+      {onOpenActivity && <button type="button" className="rl-topbar-btn" aria-label="Activity" title="Background activity" onClick={onOpenActivity}><Activity size={16} /></button>}
+      {onToggleCanvas && <button type="button" className="rl-topbar-btn" aria-label={canvas ? "Exit full canvas" : "Full canvas"} aria-pressed={!!canvas} onClick={onToggleCanvas}>{canvas ? <Minimize2 size={16} /> : <Maximize2 size={16} />}</button>}
       <SettingsGear
         {...settings}
         compact

@@ -88,7 +88,7 @@ const lightRow = (title: string) =>
   [...host.querySelectorAll<HTMLElement>(".rl-sb-item")].find((li) => li.querySelector(".rl-sb-title")?.textContent === title)!;
 
 // The sidebar's kept state, per viewer: each test starts as a first launch.
-const KEPT = ["redline.sidebar.chatsOpen", "redline.sidebar.collapsedProjects", "redline.sidebar.chatPlans"];
+const KEPT = ["redline.sidebar.grouping", "redline.sidebar.chatsOpen", "redline.sidebar.collapsedProjects", "redline.sidebar.chatPlans"];
 const openChats = () => localStorage.setItem("redline.sidebar.chatsOpen", "true");
 
 beforeEach(() => {
@@ -234,81 +234,75 @@ describe("the grouped sidebar", () => {
     );
   beforeEach(() => { for (const fn of Object.values(full)) fn.mockClear(); });
 
-  it("has no layout modes: one nav, with the Places above the grouped plan rows", async () => {
+  it("defaults to a searchable recent session list below Places", async () => {
     await renderWith({ sessions: [summary("a", 2)] });
     expect(host.querySelector("nav.rl-sb")).not.toBeNull();
     expect(host.querySelector(".rl-sb-places")).not.toBeNull();
     expect(host.querySelector(".rl-session-row")).not.toBeNull();
-    expect([...host.querySelectorAll(".rl-sb-label span[id]")].map((l) => l.textContent)).toEqual(["redline"]);
+    expect([...host.querySelectorAll(".rl-sb-label span[id]")].map(l => l.textContent)).toEqual(["Sessions"]);
+    expect(host.querySelector<HTMLSelectElement>(".rl-sb-tools select")!.value).toBe("recent");
+    expect(host.querySelector('input[type="search"]')).not.toBeNull();
   });
 
-  const chatHead = () => host.querySelector<HTMLButtonElement>(".rl-sb-part[data-part=chats] > .rl-sb-part-toggle")!;
+  const byRepo = () => localStorage.setItem("redline.sidebar.grouping", JSON.stringify("repo"));
+  const typeSearch = (value: string) => act(async () => {
+    const input = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
   const projectHead = (name: string) =>
     [...host.querySelectorAll<HTMLButtonElement>(".rl-sb-proj")].find((b) => b.querySelector(".rl-sb-proj-name")?.textContent === name)!;
-  const chatTitles = () => [...host.querySelectorAll(".rl-sb-part[data-part=chats] .rl-sb-item .rl-sb-title")].map((t) => t.textContent);
+  const chatTitles = () => [...host.querySelectorAll(".rl-sb-item[data-kind=chat] .rl-sb-title")].map((t) => t.textContent);
 
-  it("Chats then Projects: a project holds only its plans, under a folder header with no Plans/Chats split", async () => {
+  it("By repo groups plans, chats, and launches beneath the same folder", async () => {
+    byRepo();
     await renderWith({
       sessions: [summary("a", 2), summary("b", 1)],
       chats: [{ companionId: "c", title: "Status check", updatedAt: 3, projectPath: "/repo/redline" }],
       launches: [{ terminalId: "t", title: "Plan the roadmap", startedAt: 0, projectPath: "/repo/redline", working: true }],
     });
-    expect([...host.querySelectorAll(".rl-sb-part-label")].map((l) => l.textContent)).toEqual(["Chats", "Projects"]);
     const project = host.querySelector(".rl-sb-section[data-kind=project]")!;
-    expect(project.closest(".rl-sb-part")!.getAttribute("data-part")).toBe("projects");
     expect(projectHead("redline").querySelector("svg")!.getAttribute("width")).toBe("16");
-    expect([...project.querySelectorAll("li.rl-session-row")].map((li) => li.querySelector(".truncate")!.textContent)).toEqual(["Plan a", "Plan b"]);
+    expect([...project.querySelectorAll("li.rl-session-row")].map(li => li.querySelector(".truncate")!.textContent)).toEqual(["Plan a", "Plan b"]);
     expect(project.querySelectorAll(".rl-sb-item[data-kind=launch]")).toHaveLength(1);
-    expect(project.querySelector(".rl-sb-item[data-kind=chat]")).toBeNull();
-    expect(host.querySelector(".rl-sb-group, .rl-sb-group-head")).toBeNull();
+    expect(project.querySelectorAll(".rl-sb-item[data-kind=chat]")).toHaveLength(1);
   });
 
-  it("Chats sits first under the Places, above Needs you, Projects and Archived; Tab walks them in that order", async () => {
+  it("mixes rows by activity without needs-you or repo sorting overriding recency", async () => {
     await renderWith({
       sessions: [summary("a", 2), summary("b", 1), summary("old", 1, 0, { archivedAt: 5 })],
       needs: { "plan:b": "Question" },
       chats: [{ companionId: "c", title: "Status check", updatedAt: 3, projectPath: "/repo/redline" }],
     });
-    const scroll = host.querySelector(".rl-sb-scroll")!;
-    expect(scroll.firstElementChild!.getAttribute("data-part")).toBe("chats");
-    const order = [...scroll.children].map((el) =>
-      el.getAttribute("data-part") ?? el.getAttribute("data-kind") ?? (el.querySelector(".rl-sb-fold") ? "archived" : "?"));
-    expect(order).toEqual(["chats", "needs", "projects", "archived"]);
-    // Collapsed by default: the header is one row and nothing under it.
-    expect(chatHead().getAttribute("aria-expanded")).toBe("false");
-    expect(host.querySelector(".rl-sb-part[data-part=chats] .rl-sb-rows")).toBeNull();
-    // Keyboard order follows: the Chats toggle is the first focusable in the list.
-    const focusables = [...scroll.querySelectorAll<HTMLElement>("button, [tabindex]")].filter((el) => el.tabIndex >= 0);
-    expect(focusables[0]).toBe(chatHead());
-    expect(focusables.indexOf(chatHead())).toBeLessThan(focusables.findIndex((el) => el.closest(".rl-sb-section[data-kind=needs]")));
+    const rows = [...host.querySelectorAll(".rl-sb-scroll .rl-session-row, .rl-sb-scroll .rl-sb-item")];
+    expect(rows.map(row => row.querySelector(".truncate, .rl-sb-title")!.textContent)).toEqual(["Status check", "Plan a", "Plan b"]);
+    expect(planRow("Plan old")).toBeUndefined();
+    expect(planRow("Plan b").querySelector(".rl-sb-need")).not.toBeNull();
   });
 
-  it("Chats is collapsed by default, its count and spinner on the header; opening it is kept", async () => {
+  it("keeps the chosen grouping on remount and searches across collapsed repositories", async () => {
     const props = {
       sessions: [summary("a", 2)],
       chats: [{ companionId: "c", title: "Status check", updatedAt: 1, projectPath: "/repo/redline" }, { companionId: "d", title: "Lunch ideas", updatedAt: 2 }],
-      working: new Set(["chat:c"]),
     };
     await renderWith(props);
-    expect(chatHead().getAttribute("aria-expanded")).toBe("false");
-    expect(chatHead().querySelector(".rl-sb-part-count")!.textContent).toBe("2");
-    expect(chatHead().querySelector(".rl-sb-part-working .rl-spinner")).not.toBeNull();
-    expect(chatTitles()).toEqual([]);
-    await click(chatHead());
-    expect(chatHead().getAttribute("aria-expanded")).toBe("true");
     expect(chatTitles()).toEqual(["Lunch ideas", "Status check"]);
-    expect(localStorage.getItem("redline.sidebar.chatsOpen")).toBe("true");
-    // A fresh mount (the next launch) opens it as it was left.
-    await act(async () => root.unmount());
-    root = createRoot(host);
+    await act(async () => {
+      const select = host.querySelector<HTMLSelectElement>(".rl-sb-tools select")!;
+      select.value = "repo"; select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(localStorage.getItem("redline.sidebar.grouping")).toBe('"repo"');
+    await click(projectHead("redline"));
+    expect(chatTitles()).toEqual(["Lunch ideas"]);
+    await typeSearch("status redline");
+    expect(chatTitles()).toEqual(["Status check"]);
+    await act(async () => root.unmount()); root = createRoot(host);
     await renderWith(props);
-    expect(chatTitles()).toEqual(["Lunch ideas", "Status check"]);
-    await click(chatHead());
-    expect(chatTitles()).toEqual([]);
-    expect(localStorage.getItem("redline.sidebar.chatsOpen")).toBe("false");
+    expect(host.querySelector<HTMLSelectElement>(".rl-sb-tools select")!.value).toBe("repo");
+    expect(projectHead("redline").getAttribute("aria-expanded")).toBe("false");
   });
 
-  it("a chat row is one line: its icon, title, its project's pill only when it has one, and how long ago", async () => {
+  it("a chat row shows: its icon, title, its project's pill only when it has one, and how long ago", async () => {
     openChats();
     const now = Date.now();
     await renderWith({
@@ -332,12 +326,13 @@ describe("the grouped sidebar", () => {
     expect(host.querySelector(".rl-sb-status, .rl-sb-meta")).toBeNull();
   });
 
-  it("a project folds away on its header, kept per project; one with no plans says so", async () => {
+  it("a project folds away on its header, kept per project; chats share its rows", async () => {
+    byRepo();
     await renderWith({
       sessions: [summary("a", 2), summary("m", 1, 0, { projectPath: "/repo/mos", projectName: "mos" })],
       chats: [{ companionId: "c", title: "Research", updatedAt: 9, projectPath: "/repo/research" }],
     });
-    expect(projectHead("research").closest(".rl-sb-section")!.querySelector(".rl-sb-none")!.textContent).toBe("No plans");
+    expect(projectHead("research").closest(".rl-sb-section")!.querySelector(".rl-sb-title")!.textContent).toBe("Research");
     expect(projectHead("redline").getAttribute("aria-expanded")).toBe("true");
     await click(projectHead("redline"));
     expect(projectHead("redline").getAttribute("aria-expanded")).toBe("false");
@@ -348,23 +343,17 @@ describe("the grouped sidebar", () => {
     expect(planRow("Plan a")).toBeDefined();
   });
 
-  it("Show N more: a project after its five most recent plans, Chats after eight, each expanding in place", async () => {
-    openChats();
+  it("keeps every recent session accessible without per-repository truncation", async () => {
     await renderWith({
       sessions: Array.from({ length: 7 }, (_, i) => summary(`p${i}`, 100 - i)),
       chats: Array.from({ length: 10 }, (_, i) => ({ companionId: `c${i}`, title: `Chat ${i}`, updatedAt: 50 - i })),
     });
-    const project = host.querySelector(".rl-sb-section[data-kind=project]")!;
-    expect([...project.querySelectorAll("li.rl-session-row")].map((li) => li.querySelector(".truncate")!.textContent)).toEqual(["Plan p0", "Plan p1", "Plan p2", "Plan p3", "Plan p4"]);
-    const chatsPart = host.querySelector(".rl-sb-part[data-part=chats]")!;
-    expect(chatTitles()).toHaveLength(8);
-    expect(project.querySelector(".rl-sb-fold")!.textContent).toBe("Show 2 more");
-    expect(chatsPart.querySelector(".rl-sb-fold")!.textContent).toBe("Show 2 more");
-    await click(project.querySelector(".rl-sb-fold"));
-    expect(project.querySelectorAll("li.rl-session-row")).toHaveLength(7);
-    expect(project.querySelector(".rl-sb-fold")!.textContent).toBe("Show less");
-    await click(chatsPart.querySelector(".rl-sb-fold"));
+    expect(host.querySelectorAll("li.rl-session-row")).toHaveLength(7);
     expect(chatTitles()).toHaveLength(10);
+    expect(host.querySelector(".rl-sb-fold")).toBeNull();
+    await typeSearch("Chat 9");
+    expect(chatTitles()).toEqual(["Chat 9"]);
+    expect(host.querySelectorAll("li.rl-session-row")).toHaveLength(0);
   });
 
   it("a chat that became a plan leaves Chats; its plan's menu opens the chat", async () => {
@@ -374,7 +363,7 @@ describe("the grouped sidebar", () => {
     expect(chatTitles()).toEqual(["Billing chat", "Lunch ideas"]);
     await renderWith({ sessions: [summary("a", 2)], chats, chatPlans: { c: "a" } });
     expect(chatTitles()).toEqual(["Lunch ideas"]);
-    expect(chatHead().querySelector(".rl-sb-part-count")!.textContent).toBe("1");
+    expect(host.querySelectorAll(".rl-sb-item[data-kind=chat]")).toHaveLength(1);
     await click(await dots(planRow("Plan a")));
     expect([...document.querySelectorAll(".rl-row-menu-label")].map((l) => l.textContent)).toEqual(["Open plan", "Open chat", "Rename", "Archive", "Delete plan"]);
     await click([...document.querySelectorAll(".rl-row-menu-item")].find((b) => b.textContent === "Open chat")!);
@@ -396,6 +385,7 @@ describe("the grouped sidebar", () => {
   });
 
   it("Home alone without onSelectPlace, calling onNewPlan (else onNewSession); a project's + starts a session there", async () => {
+    byRepo();
     await renderWith({ sessions: [summary("a", 1)] });
     expect([...host.querySelectorAll(".rl-sb-place")].map((b) => b.getAttribute("aria-label"))).toEqual(["Home"]);
     // Nothing open: Home reads selected.
@@ -479,6 +469,7 @@ describe("the grouped sidebar", () => {
 
   // D44: one dev server in qwallah put ":3000" on every qwallah plan.
   it("a project's servers are one chip on its header; a row wears one only for a server under its own terminal", async () => {
+    byRepo();
     const onOpenPort = vi.fn();
     const servers = [
       { port: 6006, url: "http://localhost:6006", projectPath: "/Users/me/web", projectName: "web", runCommand: "storybook" },
@@ -538,6 +529,7 @@ describe("the grouped sidebar", () => {
       homeTerminals: [{ id: "h1", title: "zsh 1", status: "needs" }],
       onSelectTerminal,
     });
+    await click(planRow("Plan a").querySelector('[aria-label="Expand revisions"]'));
     const kept = [...planRow("Plan a").querySelectorAll<HTMLElement>(".rl-sb-term")];
     expect(kept.map((t) => t.dataset.kept)).toEqual(["", ""]);
     expect(kept[0].querySelector(".rl-sb-term-state")!.textContent).toBe("kept");
@@ -560,6 +552,7 @@ describe("the grouped sidebar", () => {
       terminals: { a: [{ id: "k1", title: "claude", status: "idle", since: at }, { id: "d1", title: "web", status: "exited", tomb: true }] },
       onSelectTerminal,
     });
+    await click(planRow("Plan a").querySelector('[aria-label="Expand revisions"]'));
     const rows = [...planRow("Plan a").querySelectorAll<HTMLElement>(".rl-sb-term")];
     expect(rows[0].querySelector(".rl-sb-term-state")!.textContent).toMatch(/^running since 3:04/);
     expect(rows[1].querySelector(".rl-sb-term-state")!.textContent).toBe("exited while Redline was closed");
@@ -567,7 +560,7 @@ describe("the grouped sidebar", () => {
     expect(onSelectTerminal).toHaveBeenCalledWith("a", "d1");
   });
 
-  it("nests a plan's terminals under its row, always, in the shared status vocabulary", async () => {
+  it("expands a plan's terminals under its row, in the shared status vocabulary", async () => {
     const onSelectTerminal = vi.fn();
     await renderWith({
       sessions: [summary("a", 2), summary("b", 1)],
@@ -581,6 +574,7 @@ describe("the grouped sidebar", () => {
       },
       onSelectTerminal,
     });
+    await click(planRow("Plan a").querySelector('[aria-label="Expand revisions"]'));
     const terms = [...planRow("Plan a").querySelectorAll<HTMLElement>(".rl-sb-term")];
     expect(terms.map((t) => t.querySelector(".rl-sb-term-title")!.textContent)).toEqual(["claude", "npm run dev", "codex", "old"]);
     expect(terms[0].querySelector(".rl-spinner")).not.toBeNull();
@@ -600,11 +594,11 @@ describe("the grouped sidebar", () => {
     expect(onSelectTerminal).toHaveBeenCalledWith("a", "t3");
   });
 
-  it("a row the engine says needs you leads in Needs you, with the amber dot and the reason", async () => {
+  it("a row needing input keeps its activity position and shows the amber reason", async () => {
     await renderWith({ sessions: [summary("a", 2), summary("b", 1)], needs: { "plan:b": "Question" }, working: new Set(["plan:a"]) });
     const labels = [...host.querySelectorAll(".rl-sb-label span[id]")].map((l) => l.textContent);
-    expect(labels).toEqual(["Needs you", "redline"]);
-    expect(host.querySelector(".rl-sb-section[data-kind='needs'] .rl-session-row .truncate")!.textContent).toBe("Plan b");
+    expect(labels).toEqual(["Sessions"]);
+    expect([...host.querySelectorAll(".rl-session-row")].map(el => el.querySelector(".truncate")!.textContent)).toEqual(["Plan a", "Plan b"]);
     expect(planRow("Plan b").querySelector(".rl-sb-need")).not.toBeNull();
     expect(planRow("Plan b").querySelector(".rl-sb-needword")!.textContent).toBe("Needs you");
     expect(planRow("Plan a").querySelector(".rl-spinner")).not.toBeNull();
@@ -663,6 +657,7 @@ describe("the grouped sidebar", () => {
   });
 
   it("a launch row lands under its project: spinning, italic, tagged launching, offering Open and Remove", async () => {
+    byRepo();
     const onSelectLaunch = vi.fn();
     await renderWith({
       sessions: [summary("a", 2)],
@@ -716,6 +711,7 @@ describe("the grouped sidebar", () => {
   it("the open plan's versions nest under it and show the revision clicked", async () => {
     const revisions = [1, 2, 3].map((n) => ({ versionNumber: n, receivedAt: n, threadStart: n === 1, restored: false }));
     await renderWith({ sessions: [summary("a", 3, 0, { revisions, latestVersion: 3 })], activeId: "a", viewedVersionNumber: 1 });
+    await click(planRow("Plan a").querySelector('[aria-label="Expand revisions"]'));
     const versions = [...planRow("Plan a").querySelectorAll<HTMLButtonElement>("li.rl-revision-row > button")];
     expect(versions.map((v) => [v.querySelector(".font-mono")!.textContent, v.getAttribute("aria-current")])).toEqual([["v1", "true"], ["v2", null], ["v3", null]]);
     await click(versions[2]);
@@ -728,19 +724,14 @@ describe("the grouped sidebar", () => {
     expect(host.querySelector("[aria-current='page']:not(.rl-sb-place)")).toBeNull();
   });
 
-  it("folds archived rows at the end and projects past five", async () => {
-    const sessions = [
-      ...Array.from({ length: 8 }, (_, i) => summary(`s${i}`, 100 - i)),
-      summary("old", 1, 0, { archivedAt: 5 }),
-    ];
+  it("includes archived sessions only when requested", async () => {
+    const sessions = [...Array.from({ length: 8 }, (_, i) => summary(`s${i}`, 100 - i)), summary("old", 1, 0, { archivedAt: 5 })];
     await renderWith({ sessions });
-    expect(host.querySelectorAll(".rl-session-row")).toHaveLength(5);
-    const folds = [...host.querySelectorAll<HTMLButtonElement>(".rl-sb-fold")];
-    expect(folds.map((f) => f.textContent)).toEqual(["Show 3 more", "Archived · 1"]);
-    await click(folds[0]);
     expect(host.querySelectorAll(".rl-session-row")).toHaveLength(8);
-    await click(host.querySelectorAll(".rl-sb-fold")[1]);
+    await click(host.querySelector('.rl-sb-tools input[type="checkbox"]'));
     expect(host.querySelectorAll(".rl-session-row")).toHaveLength(9);
+    await typeSearch("old");
+    expect(host.querySelectorAll(".rl-session-row")).toHaveLength(1);
   });
 
   it("the footer's New tab renders only when given and calls onNewTab", async () => {
@@ -785,7 +776,10 @@ describe("a row's ⋯ (D37)", () => {
     chats: [{ companionId: "c", title: "Status check", updatedAt: 1, projectPath: "/repo/redline" }],
     launches: [{ terminalId: "l", title: "Plan the roadmap", startedAt: 1, projectPath: "/repo/redline", working: true }],
   };
-  const renderAll = () => { openChats(); return act(async () => root.render(<SessionSidebar {...props} />)); };
+  const renderAll = async () => {
+    await act(async () => root.render(<SessionSidebar {...props} />));
+    await click(planRow("Plan a").querySelector('[aria-label="Expand revisions"]'));
+  };
   const fire = (el: Element, type: string, init: MouseEventInit = {}) =>
     act(async () => { el.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, ...init })); });
   const key = (el: Element, init: KeyboardEventInit) =>

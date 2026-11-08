@@ -48,7 +48,7 @@ const sample = (): WorkbenchState => {
 
 describe("the stored shape", () => {
   it("keys and draft key match App's own constants", () => {
-    expect(WORKBENCH_KEY).toBe("redline.workbench.v1");
+    expect(WORKBENCH_KEY).toBe("redline.workbench.v2");
     expect(DEFAULT_DOOR_DRAFT_KEY).toBe(FRONT_DOOR_TEXT_KEY);
     // The keys App persisted before the workbench, spelled as they were.
     expect(LEGACY_MAIN_SURFACE_KEY).toBe("redline.mainSurface");

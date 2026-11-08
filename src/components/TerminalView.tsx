@@ -12,7 +12,8 @@ import { acquireGraphics } from "../lib/graphicsAllocation";
 import type { WebglAddon } from "@xterm/addon-webgl";
 import { loadXterm, xtermMods, type XtermMods } from "../lib/xtermLoader";
 import { readTerminalPrefs, terminalFamily, TERMINAL_PREFS_EVENT, type TerminalPrefs } from "../lib/terminalPrefs";
-import { contrastRatio, luminance, mix } from "../theme/derive";
+import { contrastRatio, luminance, mix, deriveTokens } from "../theme/derive";
+import { registerTerminalRenderer, recoverTerminalRendering } from "../lib/terminalRendering";
 import { getTheme, type AnsiSlot } from "../theme/themes";
 import { isResizing, onResizeSession } from "../lib/resizeSession";
 import { enqueuePtyOp, enqueuePtyOpChecked } from "../lib/ptyFence";
@@ -215,10 +216,10 @@ function clampSlot(color: string, bg: string, fg: string, floor: number): string
   return mix(color, fg, hi);
 }
 
-function readXtermTheme(themeName: string) {
-  const s = getComputedStyle(document.documentElement);
+export function readXtermTheme(themeName: string) {
+  const tokens = deriveTokens(getTheme(themeName).base);
   const v = (name: string, fallback: string) =>
-    s.getPropertyValue(name).trim() || fallback;
+    tokens[name.slice(2) as keyof typeof tokens] || fallback;
   const bg = v("--color-paper", "#fafaf7");
   const fg = v("--color-ink", "#1a1a1a");
   const base = {
@@ -293,6 +294,8 @@ export const TerminalView = memo(function TerminalView({
 }: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
   const fitRef = useRef<FitAddon | null>(null);
   // The viewport belongs at the newest line: true until the user scrolls up
   // (a wheel, a key, the scrollbar), true again once they come back down.
@@ -482,6 +485,7 @@ export const TerminalView = memo(function TerminalView({
       // honest): each blink repaints the cell, and nobody is looking.
       cursorBlink: document.hasFocus(),
       theme: readXtermTheme(theme),
+      minimumContrastRatio: 4.5,
       scrollback: 5000,
     });
     const fit = new FitAddon();
@@ -496,6 +500,25 @@ export const TerminalView = memo(function TerminalView({
     if (roomToFit(host)) fit.fit();
     termRef.current = term;
     fitRef.current = fit;
+    const unregisterRenderer = registerTerminalRenderer({
+      invalidate: () => { term.clearTextureAtlas?.(); },
+      repaint: () => {
+        // Reapplying colors invalidates this renderer's cell model, including
+        // hidden siblings whose shared texture atlas has just been cleared.
+        term.options.theme = readXtermTheme(themeRef.current);
+        if (!visibleRef.current) return;
+        term.write("", () => {
+          if (disposed || !visibleRef.current) return;
+          resumeRendering(term);
+          applyFit({ immediate: true });
+          term.refresh(0, term.rows - 1);
+        });
+      },
+    });
+    const onVisible = () => { if (document.visibilityState === "visible") recoverTerminalRendering(); };
+    document.addEventListener("visibilitychange", onVisible);
+    const wakePromise = listen("browser-geometry-stale", () => recoverTerminalRendering());
+    window.addEventListener("redline:theme-applied", recoverTerminalRendering);
     const inputOrigin = terminalInputOrigin(term, () => onUserInputRef.current?.(id));
 
     // Who moved the viewport (`stickRef`). A wheel, a key or a press in the
@@ -749,6 +772,7 @@ export const TerminalView = memo(function TerminalView({
           heldFocusAtBlur = host.contains(document.activeElement);
           return;
         }
+        recoverTerminalRendering();
         if (!visibleRef.current) return;
         requestAnimationFrame(() => {
           const term = termRef.current;
@@ -764,6 +788,10 @@ export const TerminalView = memo(function TerminalView({
 
     return () => {
       disposed = true;
+      unregisterRenderer();
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("redline:theme-applied", recoverTerminalRendering);
+      void wakePromise.then(dropListener);
       if (scrollRaf) cancelAnimationFrame(scrollRaf);
       scrollSub?.dispose();
       host.removeEventListener("wheel", byUser, true);
@@ -849,7 +877,7 @@ export const TerminalView = memo(function TerminalView({
         /* already torn down with the terminal */
       }
     };
-    addon.onContextLoss(give);
+    addon.onContextLoss(() => { give(); recoverTerminalRendering(); });
     try {
       term.loadAddon(addon);
     } catch {

@@ -1,3 +1,5 @@
+import { drawerScope } from "./workbench/drawer";
+import { isAgentComm } from "./lib/termState";
 import { dropListener } from "./lib/dropListener";
 import { useQueuedChatPlans } from "./hooks/useQueuedChatPlans";
 import type { ChatPlanReceipt, ChatPlanRequest, ChatWorkbenchComposer } from "./components/ChatRoom";
@@ -159,6 +161,7 @@ import { PlanSearchBar, SelectionMenu } from "./components/SelectionMenu";
 // Off the boot path, but warmed by the boot effect: the sessions tab is the
 // sidebar's resting state, so its chunk is fetched under the parting doors
 // rather than on first paint of the aside.
+const WorkspaceActivity = lazy(() => import("./components/WorkspaceActivity"));
 const loadSessionSidebar = () => import("./components/SessionSidebar");
 const SessionSidebar = lazy(() =>
   loadSessionSidebar().then((m) => ({ default: m.SessionSidebar })),
@@ -370,7 +373,7 @@ import { beginMeasure, endMeasure } from "./workbench/perf";
 // beyond perf: App reads what the active tab shows straight off the state.
 import { createWorkbenchStore, useWorkbench } from "./workbench/store";
 import { bootToHome, migrateToWorkbenchOnce, persistWorkbench, readWorkbench, retireLegacyKeys } from "./workbench/persist";
-import { activePanes, doorLands, findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectFocusedDoorDestination, selectLayoutKey, selectStageView, selectVisibleCompanion, tileOf } from "./workbench/view";
+import { activePanes, doorLands, findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectFocusedDoorDestination, selectLayoutKey, selectStageView, selectVisibleCompanion, shownPanes, tileOf } from "./workbench/view";
 import { needsYouTerminals, terminalStatus, wallStatus } from "./workbench/status";
 import type { NeedReason } from "./lib/sessionGroups";
 import { HOME_KEY, activeSessionOf, activeTabOf, layoutMinWidth, tabMinWidth, isDocumentKind, isSplit, launchIdOf, launchKey, paneIdsOf, planKey, sessionIdOf, singletonHolder, type AnyPane, type PaneInit, type PaneKind, type SessionKey, type WorkbenchState } from "./workbench/model";
@@ -388,14 +391,20 @@ import type { PaneContext } from "./workbench/WorkbenchStage";
 const loadWorkbenchStage = () => import("./workbench/WorkbenchStage");
 const WorkbenchStage = lazy(() => loadWorkbenchStage().then((m) => ({ default: m.WorkbenchStage })));
 // The pane bodies (W6): one module per kind, each lazy where its body was.
-import { AgentPaneView, CompanionPane, CompanionRoom, loadChatRoom } from "./workbench/panes/chat";
+import { AgentPaneView, CompanionRoom, loadChatRoom } from "./workbench/panes/chat";
 import { BrowserBody, BrowserPaneView, loadBrowserPane } from "./workbench/panes/browser";
-import { DocZoomControl } from "./workbench/panes/docControls";
+const DocZoomControl = lazy(() => import("./workbench/panes/docControls").then(m => ({ default: m.DocZoomControl })));
 import { DoorPane } from "./workbench/panes/door";
 import { DrafterPane, loadPromptDrafter, type DrafterRecovery } from "./workbench/panes/drafter";
 import { FilePane } from "./workbench/panes/file";
 import { MemoryPane, loadMemorySurface } from "./workbench/panes/memory";
-import { PlanBody, PlanContentsRail, PlanPaneView, loadPlanEditor, loadPlanPane } from "./workbench/panes/plan";
+import type { PlanAction } from "./workbench/panes/ScopedPlan";
+const ScopedPlan = lazy(() => import("./workbench/panes/ScopedPlan").then(m => ({ default: m.ScopedPlan })));
+import type { PlanBodyProps } from "./workbench/panes/plan";
+function loadPlanEditor() { return import("./components/PlanEditor"); }
+function loadPlanPane() { return import("./components/plan/PlanPane"); }
+const PlanBody = lazy(() => import("./workbench/panes/plan").then(m => ({ default: m.PlanBody })));
+const PlanContentsRail = lazy(() => import("./workbench/panes/plan").then(m => ({ default: m.PlanContentsRail })));
 import { ReviewPane } from "./workbench/panes/review";
 import { ServersPane, loadServersPane } from "./workbench/panes/servers";
 import { TerminalsPane } from "./workbench/panes/terminals";
@@ -1015,8 +1024,7 @@ function App() {
   // D3): one editor, one pair of refs, mounted once in this host; a plan
   // pane shows its slot, and the visible, focused one holds it. A second
   // plan pane of the same session shows where it is and can bring it here.
-  const [planHost] = useState(() => createBoundedPortalHost("plan"));
-  const [planHolder, setPlanHolder] = useState<string | null>(null);
+  const [pendingPlanAction, setPendingPlanAction] = useState<{ sessionId: string; action: PlanAction } | null>(null);
   const [browserHolder, setBrowserHolder] = useState<string | null>(null);
   const [browserMounted, setBrowserMounted] = useState(browserOpen);
   useEffect(() => { if (browserOpen) setBrowserMounted(true); }, [browserOpen]);
@@ -1534,7 +1542,6 @@ function App() {
   const launchedPlansRef = useRef(new Map<string, PendingLaunch>());
   const [chatReceipts, setChatReceipts] = useState<Record<string, ChatPlanReceipt>>({});
   const chatHandoffSeeds = useRef(new Map<string, { text: string; id: string }>());
-  const [planSwap, setPlanSwap] = useState<{ launchId: string; from: SwapRect } | null>(null);
   // Focus + seed handoff from the type-to-start listener (see lib/landing.ts).
   const [frontDoorFocus, setFrontDoorFocus] = useState(0);
   // ── The door tab (W1) ─────────────────────────────────────────────────
@@ -2811,14 +2818,15 @@ function App() {
     if (pane.kind === "browser") return { status: browserNeeds > 0 ? ("needs" as const) : undefined };
     // A wall wears the worst of its tiles, in the one vocabulary the fleet
     // derives (TerminalTabs' `onStatesChange`).
-    if (pane.kind === "terminals") return { status: wallStatus(pane.data.tiles, termStatuses) };
+    if (pane.kind === "terminals") return { title: pane.titleOverride ?? (pane.data.tiles.length === 1 ? `Terminal ${pane.data.tiles[0].slice(-4)}` : `${pane.data.tiles.length} terminals`), status: wallStatus(pane.data.tiles, termStatuses) };
     // An Agent tab wears its terminal's state: the fleet's derivation once
     // the layer has reported it, the CLI's own hooks until then.
     // (`terminalStatus`, the same read the sidebar's rows make: a held plan
     // is the agent waiting on you, never its stale `working`).
     if (pane.kind === "chat" && pane.data.source === "agent") {
+      const agentSessionId = pane.data.sessionId;
       const status = terminalStatus(pane.data.terminalId, { states: termStatuses, attention: terminalKinds, held: heldTermIds });
-      return { status: status === "idle" ? undefined : status };
+      return { title: pane.titleOverride ?? (agentSessionId ? summaries.find(s => s.sessionId === agentSessionId)?.planTitle ?? "Conversation" : "Conversation"), status: status === "idle" ? undefined : status };
     }
     if (pane.kind !== "plan") return {};
     const summary = summaries.find((x) => x.sessionId === pane.data.sessionId);
@@ -2893,6 +2901,29 @@ function App() {
   // narrow is kept for the narrow spell; past the breakpoint the stored
   // preference applies again. A resize never writes the preference.
   const [narrowOpen, setNarrowOpen] = useState<NarrowOpen>(NO_NARROW_OPEN);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [fullCanvas, setFullCanvas] = usePersistedState("redline.fullCanvas", false);
+  const [canvasDrawer, setCanvasDrawer] = usePersistedState("redline.canvasDrawer", { open: false, maximized: false });
+  const canvasDrawerOpen = useWorkbench(wb, state => !!state.drawer?.open);
+  useEffect(() => { if (fullCanvas && canvasDrawerOpen) setFullCanvas(false); }, [fullCanvas, canvasDrawerOpen, setFullCanvas]);
+  const exitFullCanvas = useCallback(() => {
+    setFullCanvas(false);
+    wb.dispatch({ type: "drawer", ...canvasDrawer });
+  }, [setFullCanvas, canvasDrawer]);
+  const toggleFullCanvas = () => {
+    if (fullCanvas) { exitFullCanvas(); return; }
+    const drawer = wb.getState().drawer;
+    setCanvasDrawer({ open: !!drawer?.open, maximized: !!drawer?.maximized });
+    wb.dispatch({ type: "drawer", open: false, maximized: false });
+    setFullCanvas(true);
+  };
+
+  useEffect(() => {
+    const key = (event: KeyboardEvent) => { if (event.metaKey && event.ctrlKey && event.key === "Enter") { event.preventDefault(); toggleFullCanvas(); } };
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
+  });
+
   // What the tab on screen asks of the stage (D40): a split folds the side
   // columns it cannot sit beside, as a narrow window does, and gives them
   // back when it closes.
@@ -2912,19 +2943,22 @@ function App() {
   narrowOpenRef.current = narrowOpen;
   const { docMin: narrowDocMin, overlayFirst: narrowOverlayFirst } = narrowLayoutInputs(pose, narrowOpen);
   const narrowInputs = useMemo(() => ({ docMin: narrowDocMin, overlayFirst: narrowOverlayFirst }), [narrowDocMin, narrowOverlayFirst]);
-  const { sidebarCollapsed, paneCollapsed } = pose;
+  const sidebarCollapsed = fullCanvas || pose.sidebarCollapsed;
+  const paneCollapsed = fullCanvas || pose.paneCollapsed;
   // A folded rail is never fullscreen underneath.
   const paneFullscreen = paneFullscreenPref && !paneCollapsed;
   /** Fold or open a side column: the narrow opening while narrow, else the
    *  user's preference. Every gesture goes through these two. */
   const setRailFolded = useCallback((folded: boolean) => {
+    if (!folded && fullCanvas) exitFullCanvas();
     if (poseRef.current.railNarrow) setNarrowOpen((o) => (o.rail === !folded ? o : { ...o, rail: !folded }));
     else setPaneCollapsed(folded);
-  }, [setPaneCollapsed]);
+  }, [setPaneCollapsed, fullCanvas, exitFullCanvas]);
   const setSidebarFolded = useCallback((folded: boolean) => {
+    if (!folded && fullCanvas) exitFullCanvas();
     if (poseRef.current.sidebarNarrow) setNarrowOpen((o) => (o.sidebar === !folded ? o : { ...o, sidebar: !folded }));
     else setSidebarCollapsed(folded);
-  }, [setSidebarCollapsed]);
+  }, [setSidebarCollapsed, fullCanvas, exitFullCanvas]);
   // A document face on screen: the plate alone, or the tile's plan half.
   const docVisible = stageSurface === "document" || view.hasDocument;
 
@@ -3375,7 +3409,7 @@ function App() {
       openSessionPane({ kind: "chat", data: agent.data });
       return;
     }
-    wb.dispatch({ type: "revealTerminal", ptyId: id, key: state.activeKey });
+    wb.dispatch({ type: "revealTerminal", ptyId: id, key: owner ?? drawerScope(state) });
     requestAnimationFrame(() => {
       terminalsRef.current?.hailTerminal(id);
       if (focus) terminalsRef.current?.focusTerminal(id);
@@ -3685,8 +3719,8 @@ function App() {
         paneCollapsed,
         paneFullscreen,
         // The same inputs the live path (`applyLiveLayout`) measures with.
-        paneEdgeW: RAIL_EDGE_W,
-        sidebarEdgeW: SIDEBAR_EDGE_W,
+        paneEdgeW: fullCanvas ? 0 : RAIL_EDGE_W,
+        sidebarEdgeW: fullCanvas ? 0 : SIDEBAR_EDGE_W,
         sidebarMin: SIDEBAR_MIN_W,
         paneMin: RAIL_MIN_W,
         stageMin,
@@ -3700,7 +3734,7 @@ function App() {
       paneWidth,
       paneCollapsed,
       paneFullscreen,
-      narrowInputs,
+      narrowInputs, fullCanvas,
     ],
   );
 
@@ -3772,9 +3806,9 @@ function App() {
         paneCollapsed: f.paneCollapsed,
         paneFullscreen: f.paneFullscreen,
         // A collapsed rail keeps its edge strip of tab icons in flow.
-        paneEdgeW: RAIL_EDGE_W,
+        paneEdgeW: fullCanvas ? 0 : RAIL_EDGE_W,
         // A collapsed sidebar keeps its icon pose (D18).
-        sidebarEdgeW: SIDEBAR_EDGE_W,
+        sidebarEdgeW: fullCanvas ? 0 : SIDEBAR_EDGE_W,
         // Hard stops (D38): a short stage takes room back from the columns,
         // never below their minimums.
         sidebarMin: SIDEBAR_MIN_W,
@@ -4561,14 +4595,13 @@ function App() {
         const title = list.find((item) => item.sessionId === payload.sessionId)?.planTitle ?? null;
         if (graduated && arrivingLaunch?.chatId) {
           const chatId = arrivingLaunch.chatId;
+          wb.dispatch({ type: "linkConversation", companionId: chatId, sessionId: payload.sessionId });
           const title = list.find(item => item.sessionId === payload.sessionId)?.planTitle ?? "Plan";
           setChatReceipts(previous => ({ ...previous, [chatId]: { ...previous[chatId], instruction: previous[chatId]?.instruction ?? "", status: "done", launchId: payload.launchId ?? undefined, sessionId: payload.sessionId, title } }));
           // The chat turns into its plan in place only while you sit idle
           // in it: the agent picks the moment, minutes later.
           const receipt = `[data-chat-plan-receipt="${CSS.escape(chatId)}"]`;
           if (!writing && dockScopeRef.current === "home" && currentChatIdRef.current === chatId && document.querySelector(receipt)) {
-            const from = boxOf(receipt);
-            if (from) setPlanSwap({ launchId: payload.launchId!, from });
             selectSurfaceRef.current("document");
             focusIntercepted();
           } else {
@@ -4600,8 +4633,6 @@ function App() {
           // off into it — the plan springs out of the composer its sentence
           // left while the door fades where it is — and the caret goes to the
           // plan. Said politely, as any arrival on screen is.
-          const from = boxOf(".rl-frontdoor-focus[data-open='true'] .rl-fd-island");
-          if (from) setPlanSwap({ launchId: payload.launchId!, from });
           setDoorHandoff(true);
           setFrontDoorOpen(false);
           retireDoorLaunchTab(payload.launchId);
@@ -4617,12 +4648,7 @@ function App() {
           // From a resting door tab the plan springs out of its box, and
           // the door tab it came through retires.
           if (payload.launchId && doorLaunchTabRef.current?.launchId === payload.launchId) {
-            const from = boxOf(".rl-frontdoor-focus .rl-fd-island");
-            if (from) setPlanSwap({ launchId: payload.launchId, from });
             retireDoorLaunchTab(payload.launchId);
-          } else if (ownDoorTab) {
-            const from = boxOf(".rl-frontdoor-focus .rl-fd-island");
-            if (from) setPlanSwap({ launchId: payload.launchId!, from });
           }
           // The plan itself, as a tab of the set on screen (D29): its Plan
           // tab comes forward, beside the launch's Agent tab when that is
@@ -5328,7 +5354,7 @@ function App() {
     sessionReady &&
     stageSurface === "document" &&
     displaySections.length > 0;
-  const tocDocked = tocEligible && tocOpen;
+  const tocDocked = !fullCanvas && tocEligible && tocOpen;
 
   // The collapsed rail's "☰ Contents" button yields to the text the same way
   // the zoom control does — but by shedding its label rather than vanishing,
@@ -7696,16 +7722,29 @@ function App() {
     return summaries.filter((s) => s.attachState === "detached").map((s) => sessionTerminals.get(s.sessionId)).filter((t): t is string => !!t && liveTermIds.includes(t));
   }, [summaries, sessionTerminals, liveTermIds]);
   const fleetWatchIds = useStableValue(useMemo(() => [...waitingLaunchIds, ...detachedLiveTerms], [waitingLaunchIds, detachedLiveTerms]));
+  const observedAgentRuns = useRef<Set<string> | null>(null);
+  if (!observedAgentRuns.current) { try { const ids = JSON.parse(localStorage.getItem("redline.observedAgentRuns") ?? "[]"); observedAgentRuns.current = new Set(Array.isArray(ids) ? ids.filter(id => typeof id === "string") : []); } catch { observedAgentRuns.current = new Set(); } }
   const noteLaunchProcs = useCallback(
     (rows: readonly (LaunchProc & { ports?: readonly number[] })[], at: number) => {
       noteFlowLaunch({ type: "procs", rows, at });
+      let changed = false;
+      for (const row of rows) {
+        const agent = !row.fgIsShell && isAgentComm(row.fgComm ?? null, terminalKinds.has(row.id));
+        if (!agent) { changed = observedAgentRuns.current!.delete(row.id) || changed; continue; }
+        if (observedAgentRuns.current!.has(row.id)) continue;
+        observedAgentRuns.current!.add(row.id);
+        changed = true;
+        try { localStorage.setItem(`redline.agentView.${row.id}`, "cli"); } catch { /* optional preference */ }
+        wb.dispatch({ type: "promoteTerminal", terminalId: row.id });
+      }
+      if (changed) try { localStorage.setItem("redline.observedAgentRuns", JSON.stringify([...observedAgentRuns.current!].slice(-1000))); } catch { /* optional preference */ }
       setTermPorts((prev) => {
         const next = new Map(rows.filter((r) => Array.isArray(r.ports) && r.ports.length > 0).map((r) => [r.id, r.ports!] as const));
         const same = next.size === prev.size && [...next].every(([id, ports]) => prev.get(id)?.join(",") === ports.join(","));
         return same ? prev : next;
       });
     },
-    [noteFlowLaunch],
+    [noteFlowLaunch, terminalKinds, wb],
   );
   // Retry on a launch stopped before its plan: its own command, typed again
   // into the same terminal (the same launch, so the plan still finds its
@@ -8924,7 +8963,7 @@ function App() {
     if (focused?.kind === "door") wb.dispatch({ type: "replacePane", paneId: focused.id, pane: { kind: "door", data: { ...focused.data, destination: next } } });
   };
   const renderMonochatComposer = (where: "door" | "chat", accessories?: React.ReactNode, workbench?: ChatWorkbenchComposer) => {
-    const shown = where === "door" ? doorVisible : !!chatPane || chatDocked;
+    const shown = where === "door" ? doorVisible : chatDocked;
     const destination = where === "chat" ? "chat" : frontDoorDest;
     return (
               <FrontDoor
@@ -9354,7 +9393,7 @@ function App() {
           onGoToLatest: () => setViewedVersionNumber(null),
         }
       : null;
-  const planContents = { open: tocOpen, onToggle: tocEligible ? () => setTocOpen(!tocOpen) : null };
+  const planContents = { open: !fullCanvas && tocOpen, onToggle: tocEligible ? () => { if (fullCanvas) exitFullCanvas(); setTocOpen(!tocOpen || fullCanvas); } : null };
   // A restore running or failed shows ITS terminal (the resumed CLI), else
   // the session's; the notices offer it from both the running and the
   // failed notice, as classic's banner did.
@@ -9419,19 +9458,6 @@ function App() {
       : null,
     onViewPrior: setViewedVersionNumber,
   };
-  // The top bar's "what is open · where" (D26): a plan by its name and its
-  // project, a joined room by its title, Home as Home, a launch by its
-  // project while its first plan is on the way.
-  const topBarTitle: { title: string; project: string | null } = (() => {
-    if (joinedActive && joinedInfo) return { title: joinedInfo.title || "Live session", project: null };
-    if (activeSummary) return { title: activeSummary.titleOverride || activeSummary.planTitle || activeSummary.projectName || "Plan", project: activeSummary.projectName || null };
-    if (wbLaunchId) {
-      const launch = flowLaunches.find((l) => l.launchId === wbLaunchId);
-      const project = launch?.projectPath?.split("/").filter(Boolean).pop() ?? null;
-      return { title: "New plan", project };
-    }
-    return { title: "Home", project: null };
-  })();
   // The status bar's two chips that came down from the top bar (D26).
   const footerMemory = { onOpenMemory: () => selectSurface("memory"), onOpenInspector: () => setMemoryInspectorOpen(true) };
   const footerLive = {
@@ -9456,6 +9482,20 @@ function App() {
     onInvite: surfaceEnabled(effectiveWorkspace, "collab") ? () => setInviteOpen(true) : null,
     onMove: openMovePlan,
   };
+  useEffect(() => {
+    if (!pendingPlanAction || pendingPlanAction.sessionId !== activeId || session?.sessionId !== activeId || !sessionReady) return;
+    const action = pendingPlanAction.action;
+    setPendingPlanAction(null);
+    if (action === "submit") void submitReview();
+    else if (action === "approve") void approvePlan();
+    else if (action === "later") void approvePlanLater();
+    else if (action === "reopen") void reopenApproved();
+    else if (action === "share") setShareOpen(true);
+    else if (action === "invite") setInviteOpen(true);
+    else if (action === "restore") void restorePlanSession();
+    else if (action === "talk") flowTalk();
+    else if (action.startsWith("build:")) void buildApproved(action.slice(6));
+  });
   // ── The centre's panes (W6: `workbench/panes/*`) ──────────────────────────
   // The plan body: mounted once, in `planHost`, and the drafter's spring
   // fades it where the door was.
@@ -9534,12 +9574,11 @@ function App() {
         return <DoorPane ctx={ctx} draftKey={pane.data.draftKey} recents={doorRecentItems} onWake={() => wb.dispatch({ type: "focusPane", paneId: pane.id })} onOpenRecent={openDoorRecent} />;
       case "plan":
         return (
-          <PlanPaneView
-            pane={pane}
-            ctx={ctx}
-            host={planHost}
-            holder={singletonHolder(wb.getState(), "plan", planHolder)}
-            bring={setPlanHolder}
+          <ScopedPlan
+            key={pane.data.sessionId}
+            sessionId={pane.data.sessionId} version={pane.data.version}
+            active={ctx.focused && ctx.active} body={planBody.props as PlanBodyProps}
+            onAction={action => { wb.dispatch({ type: "focusPane", paneId: pane.id }); setActiveId(pane.data.sessionId); void loadSession(pane.data.sessionId); setPendingPlanAction({ sessionId: pane.data.sessionId, action }); }}
             chrome={{ sessionId: activeId, session, latestVersion: latest?.versionNumber ?? null, comments: threadComments, viewing: planViewing, contents: planContents, footer: planFooter, notices: planNotices, planMenu, onShowTerminal: planShowTerminal }}
           />
         );
@@ -9548,13 +9587,45 @@ function App() {
       case "browser":
         return <BrowserPaneView host={browserHost} pane={pane} ctx={ctx} holder={browserHeld} bring={setBrowserHolder} />;
       case "chat": {
-        if (pane.data.source === "companion") return <CompanionPane host={chatHost} ctx={ctx} />;
+        if (pane.data.source === "companion") {
+          const id = pane.data.companionId;
+          return <CompanionRoom key={id} companionId={id} initialHarness={id === chatId ? frontDoorBackend : undefined} modelCatalogs={modelCatalogs} expanded cwd={chats.find(c => c.companionId === id)?.projectPath ?? null}
+            projectOptions={projectOptions} lastLaunchProject={lastLaunchProject}
+            onSelectChat={openChat} onClose={() => wb.dispatch({ type: "closePane", paneId: pane.id })}
+            onEmpty={() => { wb.dispatch({ type: "closePane", paneId: pane.id }); refreshChats(); }}
+            onPlan={request => { void continueChatAsPlan(request); }} onRun={request => { void continueChatAsRun(request); }}
+            receipt={chatReceipts[id] ?? null} onQueuePlan={queuedChatPlans.arm}
+            queuedInstruction={queuedChatPlans.queued[id]?.instruction ?? null} onCancelQueuedPlan={() => queuedChatPlans.cancel(id)}
+            onShowTerminal={terminalId => { void showRawTerminal(terminalId); }}
+            onOpenPlan={sessionId => wb.dispatch({ type: "openInActive", pane: { kind: "plan", data: { sessionId, version: null } } })}
+            onFix={applyReadinessFix} onDraft={markdown => { void sendBrowserToDrafter(markdown); }}
+            seed={chatSeed?.companionId === id ? chatSeed.text : null}
+            seedId={chatSeed?.companionId === id ? chatSeed.id : undefined}
+            seedAutoSend={chatSeed?.companionId === id ? chatSeed.autoSend : undefined}
+            seedTarget={chatSeed?.companionId === id ? chatSeed.target : undefined}
+            contextFor={async () => chatAttachment(id, await gatherContext("chat"))}
+            onContextLost={why => forgetSent(chatContextSent.current, id, why)}
+            onReviewChanges={projectPath => { codeReview.setSource("uncommitted"); void codeReview.openReview(projectPath, "uncommitted"); selectSurface("review"); }}
+            seedContext={chatSeed?.companionId === id ? chatSeed.context : null}
+            onSeedConsumed={() => setChatSeed(current => current?.companionId === id ? null : current)} />;
+        }
         const kind = terminalKinds.get(pane.data.terminalId);
         // The wall's own derivation when it has one (a dead agent reads
         // exited there, never its last hook's needs-you); a PTY gone from the
         // live list exited; else the hooks.
         const derived = termStatuses.get(pane.data.terminalId)?.state ?? null;
         const agentTerm = pane.data.terminalId;
+        const agentSid = pane.data.sessionId;
+        const summary = summaries.find(item => item.sessionId === agentSid) ?? null;
+        const mode = summary ? sessionMode({ target: "plan", status: summary.status, held: summary.held, revising: false, revisions: summary.revisions, runState: summary.runState }) : null;
+        const ownFacts = agentSid === activeId ? agentFacts : {
+          activeId: agentSid, backend: summary?.backend ?? null, projectPath: summary?.projectPath ?? null, summary,
+          pendingMarks: summary?.pendingCount ?? 0, planMarkdown: null,
+          planState: mode ? { label: mode.label, kind: mode.kind, held: summary?.held ?? false, toReview: 0 } : null,
+          fallbackModel: summary?.model ? { model: summary.model, effort: summary.effort ?? null } : null,
+        };
+        const scopedAction = (action: PlanAction) => { if (!agentSid) return; wb.dispatch({ type: "focusPane", paneId: pane.id }); setActiveId(agentSid); void loadSession(agentSid); setPendingPlanAction({ sessionId: agentSid, action }); };
+
         // A launch stopped before its plan reads exited too: its Agent pane
         // shows the stopped strip with Retry.
         const ptyGone = (!!liveTermIds && !liveTermIds.includes(agentTerm)) || flowLaunches.some((l) => l.terminalId === agentTerm && l.stopped);
@@ -9562,14 +9633,17 @@ function App() {
           <AgentPaneView
             data={pane.data}
             ctx={ctx}
-            facts={agentFacts}
+            facts={ownFacts}
             launches={flowLaunches}
             liveTermIds={liveTermIds}
             termState={ptyGone ? "exited" : derived ?? (kind === "needs-you" ? "needs-you" : kind === "working" ? "working" : null)}
-            planOpen={view.visibleKinds.includes("plan")}
+            planOpen={shownPanes(wb.getState()).some(item => item.kind === "plan" && item.data.sessionId === agentSid)}
             talking={voiceDocked}
             onCliView={setCliView}
-            handlers={agentPaneHandlers}
+            handlers={{ ...agentPaneHandlers,
+              onOpenPlan: () => { if (agentSid) wb.dispatch({ type: "openInActive", pane: { kind: "plan", data: { sessionId: agentSid, version: null } } }); },
+              onRetryBuild: () => scopedAction("build:same"), onRetryReview: () => scopedAction("restore"), onTalk: () => scopedAction("talk"),
+            }}
           />
         );
       }
@@ -9680,12 +9754,17 @@ function App() {
       <Header
         // The top bar (D26, RLTopBar): what is open and where, the two
         // toggles, the command field, the sessions waiting on you, the gear.
-        title={topBarTitle.title}
-        project={topBarTitle.project}
+        title="Redline"
+        project={null}
         // The harness chip's successor: the harness's name in the project's
         // place, its exit the palette's "Exit …" (none for a boot entry: a
         // flavored build IS its harness, so its name is where you are).
         harnessName={activeHarness ? activeHarness.manifest.name : null}
+        onOpenActivity={() => setActivityOpen(true)}
+        canvas={fullCanvas}
+        onToggleCanvas={toggleFullCanvas}
+        sidebarWidth={layout.sidebarW}
+        onToggleTerminals={() => { if (fullCanvas) exitFullCanvas(); setTerminalMounted(true); wb.dispatch({ type: "drawer", open: !wb.getState().drawer?.open, maximized: false }); }}
         sidebarOpen={!sidebarCollapsed}
         onToggleSidebar={toggleSidebar}
         railOpen={!paneCollapsed}
@@ -9832,7 +9911,7 @@ function App() {
         )}
         {/* The folded sidebar: its icon pose (D18), reserved in flow by
             `computePaneLayout`'s sidebar edge. */}
-        {sidebarCollapsed && (
+        {sidebarCollapsed && !fullCanvas && (
           <Suspense fallback={<div className="shrink-0" style={{ width: `${SIDEBAR_EDGE_W}px` }} />}>
             <SidebarEdge
               place={sidebarPlace}
@@ -9893,8 +9972,8 @@ function App() {
           >
           {/* The Contents rail docks beside a Plan pane on screen (its button
               when closed); another tab has no document to index. */}
-          <PlanContentsRail
-            shown={tocEligible && view.visibleKinds.includes("plan")}
+          <Suspense fallback={null}><PlanContentsRail
+            shown={!fullCanvas && tocEligible && view.visibleKinds.includes("plan")}
             tocOpen={tocOpen}
             setTocOpen={setTocOpen}
             tocWide={tocWide}
@@ -9906,14 +9985,17 @@ function App() {
             tocBtnRef={tocBtnRef}
             docScrollerRef={docScrollerRef}
             displaySections={displaySections}
-          />
+          /></Suspense>
           {/* The workbench: the active set's tabs, each pane its body from
               `workbench/panes/*` in a kind-named boundary (WorkbenchStage).
-              Singleton bodies (the plan, the browser, the companion chat)
-              mount once, in their portals below; a pane shows only a slot. */}
+              Each plan and conversation retains its own body while moving
+              between tabs and splits. */}
           <Suspense fallback={null}>
             <WorkbenchStage
               store={wb}
+              terminalLabels={terminalTitles}
+              sessionLabels={sessionLabels}
+              onNewTerminal={() => { void openTerminal(session?.projectPath ?? null); }}
               renderPane={renderPane}
               describePane={describePane}
               onNewTab={openDoorTab}
@@ -9931,7 +10013,7 @@ function App() {
           {(stageSurface === "document" ? docSurfaceActive : drafterOpen) &&
             plateMode !== "file" &&
             (view.visibleKinds.includes("plan") || view.visibleKinds.includes("drafter")) && (
-            <DocZoomControl
+            <Suspense fallback={null}><DocZoomControl
               zoomCtrlRef={zoomCtrlRef}
               zoomColumn={zoomColumn}
               docZoom={docZoom}
@@ -9943,7 +10025,7 @@ function App() {
               documentRef={documentRef}
               setDocWide={setDocWide}
               setDocMeasure={setDocMeasure}
-            />
+            /></Suspense>
           )}
           </div>
         </div>
@@ -10289,7 +10371,7 @@ function App() {
         )}
         {/* The folded rail: its tabs as icons down a 40px strip (the mic
             among them), reserved in flow by `computePaneLayout`'s edge. */}
-        {paneCollapsed && (
+        {paneCollapsed && !fullCanvas && (
           <Suspense fallback={<div className="shrink-0" style={{ width: `${RAIL_EDGE_W}px` }} />}>
             <RailEdge tabs={railTabs} counts={railCounts} attention={railAttention} talkKey={dockContext?.key ?? null} onOpen={openRailTab} />
           </Suspense>
@@ -10537,7 +10619,7 @@ function App() {
       >
         {renderMonochatComposer("door")}
       </MonochatIsland>
-      {chatId && createPortal(
+      {chatId && !chatPane && createPortal(
             <CompanionRoom
               composer={{ draftKey: FRONT_DOOR_TEXT_KEY, attachments: frontDoorAttachments, onAttachmentsConsumed: () => setFrontDoorAttachments([]), project: frontDoorProject, render: (actions, workbench) => renderMonochatComposer("chat", actions, workbench) }}
               harness={frontDoorBackend}
@@ -10593,10 +10675,6 @@ function App() {
               onContextLost={(why) => forgetSent(chatContextSent.current, chatId, why)}
             />
 , chatHost)}
-      {activeId && createPortal(
-        planSwap ? <SpringSwap key={planSwap.launchId} from={planSwap.from} onArrived={() => setPlanSwap(null)}>{planBody}</SpringSwap> : planBody,
-        planHost,
-      )}
       {browserMounted && createPortal(
                 <BrowserBody
                   {...browserHandlers}
@@ -10638,6 +10716,7 @@ function App() {
                   onNeedsChange={setBrowserNeeds}
                 />
       , browserHost)}
+      {activityOpen && <Suspense fallback={null}><WorkspaceActivity onClose={() => setActivityOpen(false)} /></Suspense>}
       {hookConflicts.dialogOpen && (
         <Suspense fallback={null}>
           <HookConflictModal health={hookConflicts}/>

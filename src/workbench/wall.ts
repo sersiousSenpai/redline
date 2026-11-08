@@ -6,6 +6,7 @@
 // model.ts, which the boot path reads: only lazy chunks import this.
 
 import { MAX_WALL_TILES, activeTabOf, shownPaneIds, type Pane, type WallData, type WorkbenchState } from "./model";
+import { selectedDrawerWall } from "./drawer";
 
 export const EMPTY_WALL: WallData = { tiles: [], focus: 0, zoomed: null, pinned: [] };
 
@@ -73,12 +74,14 @@ export function selectVisibleWalls(state: WorkbenchState): VisibleWalls {
   const set = state.sets[state.activeKey];
   const tab = set ? activeTabOf(set) : null;
   const walls: Pane<"terminals">[] = [];
-  if (set && tab) {
+  if (set && tab && !state.drawer?.maximized) {
     for (const id of shownPaneIds(tab)) {
       const pane = set.panes[id];
       if (pane?.kind === "terminals") walls.push(pane);
     }
   }
+  const drawer = state.drawer?.open ? selectedDrawerWall(state) : null;
+  if (drawer && !walls.some(w => w.id === drawer.id)) walls.push(drawer);
   const focused = tab?.focusedPaneId ?? null;
   const prev = wallsValue;
   const same = prev.focused === focused && prev.walls.length === walls.length && prev.walls.every((w, i) => w === walls[i]);

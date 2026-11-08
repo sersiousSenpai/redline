@@ -100,7 +100,7 @@ export function kindForSurface(surface: Surface, key: SessionKey, session: strin
  *  zoomed (the others stay mounted, hidden), else all of them. */
 export function shownPanes(state: WorkbenchState): AnyPane[] {
   const { set, tab, panes } = activePanes(state);
-  if (!tab?.zoomed || !set) return panes;
+  if (!tab || !set) return panes;
   return shownPaneIds(tab).map((id) => set.panes[id]).filter((p): p is AnyPane => Boolean(p));
 }
 
@@ -197,7 +197,7 @@ export function selectFocusedDoorDestination(state: WorkbenchState): "plan" | "c
 
 /** The active tab is the tile: a document face beside one surface. */
 export function tileOf(state: WorkbenchState): { doc: AnyPane; other: AnyPane } | null {
-  const { panes } = activePanes(state);
+  const panes = shownPanes(state);
   if (panes.length !== 2) return null;
   const doc = panes.find((p) => isDocumentKind(p.kind));
   const other = panes.find((p) => p !== doc);

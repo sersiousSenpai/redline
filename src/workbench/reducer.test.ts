@@ -100,7 +100,7 @@ describe("model", () => {
     const p = (pane: AnyPane) => paneTitle(pane);
     expect(p({ id: "x", kind: "plan", data: { sessionId: "s", version: 3 } })).toBe("Plan v3");
     expect(p({ id: "x", kind: "file", data: { path: "/a/b/c.ts" } })).toBe("c.ts");
-    expect(p({ id: "x", kind: "chat", data: { source: "agent", terminalId: "t", sessionId: null } })).toBe("Agent");
+    expect(p({ id: "x", kind: "chat", data: { source: "agent", terminalId: "t", sessionId: null } })).toBe("Conversation");
     expect(p({ id: "x", kind: "servers", data: {}, titleOverride: "Ports" })).toBe("Ports");
   });
 });
@@ -121,7 +121,7 @@ describe("defaults", () => {
 
     let s: WorkbenchState = { ...emptyWorkbench(), owners: { sh1: "plan:s2", sh2: "plan:s2", other: "home" } };
     s = reduce(s, { type: "selectSession", key: "plan:s2", defaults: { agentTerminalId: "ag" } });
-    expect(tabKinds(s)).toEqual(["plan", "chat", "terminals"]);
+    expect(tabKinds(s)).toEqual(["plan", "terminals"]);
     expect(set(s).activeTabId).toBe(set(s).order[0]);
     const wallPane = Object.values(set(s).panes).find((p) => p.kind === "terminals")!;
     expect(wallPane.kind === "terminals" && wallPane.data.tiles).toEqual(["sh1", "sh2"]);
@@ -139,7 +139,7 @@ describe("defaults", () => {
     let p = reduce(emptyWorkbench(), { type: "selectSession", key: "plan:s1" });
     p = reduce(p, { type: "openTab", pane: file("/x"), tabId: "f" });
     p = reduce(p, { type: "ensureDefaults", key: "plan:s1", defaults: { agentTerminalId: "t9" } });
-    expect(set(p).order).toHaveLength(3);
+    expect(set(p).order).toHaveLength(2);
     expect(set(p).activeTabId).toBe("f");
     // Idempotent: the same terminal never gets a second tab.
     expect(reduce(p, { type: "ensureDefaults", key: "plan:s1", defaults: { agentTerminalId: "t9" } })).toBe(p);
@@ -150,7 +150,7 @@ describe("defaults are filled once per set", () => {
   const agentTabs = (s: WorkbenchState, key: SessionKey) =>
     Object.values(set(s, key).panes).filter((p) => p.kind === "chat" && p.data.source === "agent");
   const agentTabId = (s: WorkbenchState, key: SessionKey) =>
-    set(s, key).order.find((id) => set(s, key).panes[set(s, key).tabs[id].focusedPaneId]?.kind === "chat")!;
+    set(s, key).order.find((id) => paneIdsOf(set(s, key).tabs[id].root).some(pid => set(s, key).panes[pid]?.kind === "chat"))!;
 
   it("an Agent tab the user closed stays closed through every later session switch and terminal-list change", () => {
     let s = reduce(emptyWorkbench(), { type: "selectSession", key: "plan:s1", defaults: { agentTerminalId: "t1" } });
@@ -538,7 +538,7 @@ describe("previews and surfaces", () => {
     expect(set(s).panes[activeTabOf(set(s))!.focusedPaneId].kind).toBe("plan");
     // …and reopens one when it was closed.
     s = reduce(s, { type: "closeTab", tabId: set(s).order[0] });
-    expect(tabKinds(s)).toEqual(["chat", "file", "chat"]);
+    expect(tabKinds(s)).toEqual(["file", "chat"]);
     s = reduce(s, { type: "openSurface", kind: "plan", tabId: "again" });
     expect(set(s).activeTabId).toBe("again");
     expect(set(s).panes[activeTabOf(set(s))!.focusedPaneId].data).toEqual({ sessionId: "s1", version: null });
@@ -613,8 +613,8 @@ describe("sessions", () => {
     expect(ps.panes.dp).toEqual({ id: "dp", kind: "plan", data: { sessionId: "s9", version: null } });
     const agent = Object.values(ps.panes).find((p) => p.kind === "chat")!;
     expect(agent.kind === "chat" && agent.data).toEqual({ source: "agent", terminalId: "t1", sessionId: "s9" });
-    expect(ps.order).toHaveLength(2);
-    expect(ps.activeTabId).toBe("dr");
+    expect(ps.order).toHaveLength(1);
+    expect(paneIdsOf(ps.tabs[ps.activeTabId!].root)).toContain("dp");
   });
 
   it("converts exactly one door — the first in the strip — and leaves any other door a door", () => {
@@ -626,23 +626,23 @@ describe("sessions", () => {
     const ps = set(s, "plan:s1");
     expect(ps.panes.dp2.kind).toBe("plan");
     expect(ps.panes.dp1.kind).toBe("door");
-    expect(tabKinds(s, "plan:s1")).toEqual(["plan", "chat", "door"]);
-    expect(ps.activeTabId).toBe("d2");
+    expect(tabKinds(s, "plan:s1")).toEqual(["plan", "door"]);
+    expect(paneIdsOf(ps.tabs[ps.activeTabId!].root)).toContain("dp2");
   });
 
   it("D1: a launch with only an Agent tab gains a Plan tab first — selected when the user is on that set, left alone when they are elsewhere", () => {
     let s = reduce(emptyWorkbench(), { type: "selectSession", key: "launch:l1", defaults: { agentTerminalId: "t1" } });
     s = reduce(s, { type: "rekeySession", from: "launch:l1", to: "plan:s1", planTabId: "pt" });
-    expect(tabKinds(s, "plan:s1")).toEqual(["plan", "chat"]);
-    expect(set(s, "plan:s1").order[0]).toBe("pt");
-    expect(set(s, "plan:s1").activeTabId).toBe("pt");
+    expect(tabKinds(s, "plan:s1")).toEqual(["plan"]);
+    expect(set(s, "plan:s1").order).toHaveLength(1);
+    expect(set(s, "plan:s1").panes[set(s, "plan:s1").tabs[set(s, "plan:s1").activeTabId!].focusedPaneId].kind).toBe("plan");
 
     let away = reduce(emptyWorkbench(), { type: "selectSession", key: "launch:l2", defaults: { agentTerminalId: "t2" } });
     const agentTab = set(away).activeTabId;
     away = reduce(away, { type: "selectSession", key: HOME_KEY });
     away = reduce(away, { type: "rekeySession", from: "launch:l2", to: "plan:s2" });
     expect(away.activeKey).toBe(HOME_KEY);
-    expect(tabKinds(away, "plan:s2")).toEqual(["plan", "chat"]);
+    expect(tabKinds(away, "plan:s2")).toEqual(["plan"]);
     expect(set(away, "plan:s2").activeTabId).toBe(agentTab);
   });
 
@@ -670,16 +670,17 @@ describe("terminals", () => {
 
     let away: WorkbenchState = { ...home(door(1)), owners: { z: "plan:s1" }, stowed: ["z"] };
     away = reduce(away, { type: "revealTerminal", ptyId: "z" });
-    expect(away.activeKey).toBe("plan:s1");
+    expect(away.activeKey).toBe(HOME_KEY);
     expect(away.stowed).toEqual([]);
-    expect(kinds(away)).toEqual(["terminals"]);
+    expect(away.drawer?.open).toBe(true);
+    expect(away.sets["plan:s1"]?.panes[away.drawer!.paneId!]?.kind).toBe("terminals");
   });
 
   it("revealing under another key is an adoption: the tile leaves its old wall, so no PTY is on two walls", () => {
     let s = home(wall(["a", "b"]));
     s = { ...s, owners: { a: HOME_KEY, b: HOME_KEY } };
     s = reduce(s, { type: "revealTerminal", ptyId: "b", key: "plan:s1", tabId: "w", paneId: "wp" });
-    expect(s.activeKey).toBe("plan:s1");
+    expect(s.activeKey).toBe(HOME_KEY);
     expect(s.owners.b).toBe("plan:s1");
     expect(set(s, HOME_KEY).panes.p1.data).toMatchObject({ tiles: ["a"] });
     expect(set(s, "plan:s1").panes.wp.data).toMatchObject({ tiles: ["b"] });
@@ -738,7 +739,8 @@ describe("terminals", () => {
     // A kept terminal comes back onto a wall on a click.
     const back = reduce(kept, { type: "revealTerminal", ptyId: "a" });
     expect(back.stowed).toEqual(["b"]);
-    expect(kinds(back)).toEqual(["terminals"]);
+    expect(kinds(back)).toEqual(["door"]);
+    expect(back.drawer?.open).toBe(true);
     const gone = reduce(s, { type: "closeWall", paneId: "p2", keep: false });
     expect(gone.owners).toEqual({});
     expect(gone.stowed).toEqual([]);
@@ -770,7 +772,7 @@ describe("terminals", () => {
     s = reduce(s, { type: "revealTerminal", ptyId: "b" });
     s = reduce(s, { type: "prune", liveSessions: [], livePtys: ["a", "b"] });
     s = reduce(s, { type: "reopenClosed" });
-    const reopened = set(s).panes[set(s).tabs[set(s).activeTabId!].focusedPaneId];
+    const reopened = Object.values(set(s).panes).find(p => p.kind === "terminals" && p.data.tiles.includes("a"));
     expect(reopened).toMatchObject({ kind: "terminals", data: { tiles: ["a"] } });
     expect(s.stowed).toEqual([]);
     expect(s.owners.a).toBe(HOME_KEY);
@@ -817,7 +819,7 @@ describe("terminals", () => {
     expect(s.owners).toEqual({ "sh-live": "plan:kept", orphan: HOME_KEY, "lt-live": "launch:fresh" });
     expect(s.stowed).toEqual([]);
     const kept = set(s, "plan:kept");
-    expect(tabKinds(s, "plan:kept")).toEqual(["plan", "chat", "terminals"]);
+    expect(tabKinds(s, "plan:kept")).toEqual(["plan", "terminals"]);
     const w = Object.values(kept.panes).find((p) => p.kind === "terminals")!;
     expect(w.kind === "terminals" && w.data.tiles).toEqual(["sh-live"]);
     expect(kinds(s, HOME_KEY)).toEqual(["door"]);

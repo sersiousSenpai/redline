@@ -83,7 +83,7 @@ export interface SidebarItem {
   chatId?: string;
 }
 
-export type SectionKind = "needs" | "project";
+export type SectionKind = "needs" | "project" | "recent";
 
 export interface SidebarSection {
   /** `needs` · `project:<path>` (`project:` alone for rows with no folder).
@@ -160,6 +160,7 @@ export interface SidebarInput {
 /** Rows a list shows before "Show N more". Needs you never folds: each row
  *  there is something to act on. A project folds at five, Chats at eight. */
 export const SECTION_LIMIT: Record<SectionKind | "chats", number> = {
+  recent: Infinity,
   needs: Infinity,
   project: 5,
   chats: 8,
@@ -369,6 +370,33 @@ export function buildSidebar(input: SidebarInput): SidebarModel {
     collapsed: !chatsOpen,
   };
   return { live, sections, chats, archived };
+}
+
+/** One work item survives chat → launch → plan. Filtering precedes grouping
+ * and disclosure so a closed repository never hides a search result. */
+export function buildSessionList(input: SidebarInput & { grouping: "recent" | "repo"; query: string; includeArchived: boolean }): SidebarModel {
+  const all = sidebarItems(input);
+  const elevated = new Set(all.flatMap(item => item.chatId ? [item.chatId] : []));
+  const labels = projectLabels(all);
+  const words = input.query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  const rows = all.filter(item => {
+    if (item.kind === "chat" && elevated.has(item.id)) return false;
+    if (item.archivedAt !== null && !input.includeArchived) return false;
+    const haystack = [item.title, item.projectPath, item.projectPath && labels.get(item.projectPath)].join(" ").toLocaleLowerCase();
+    return words.every(word => haystack.includes(word));
+  }).map(item => ({ ...item, projectLabel: item.projectPath ? labels.get(item.projectPath) : undefined })).sort(byRecency);
+  const groups = new Map<string, SidebarItem[]>();
+  for (const item of rows) {
+    const key = input.grouping === "repo" ? item.projectPath ?? "" : "recent";
+    groups.set(key, [...(groups.get(key) ?? []), item]);
+  }
+  const sections: SidebarSection[] = [...groups].map(([path, items]) => {
+    const recent = input.grouping === "recent";
+    const id = recent ? "recent" : `project:${path}`;
+    const collapsed = !recent && !words.length && !!input.collapsed?.has(id);
+    return { id, kind: recent ? "recent" : "project", label: recent ? "Sessions" : labels.get(path) ?? (path ? basename(path) : "No repo"), projectPath: recent ? null : path || null, rows: collapsed ? [] : items, hidden: 0, foldable: false, count: items.length, collapsed };
+  });
+  return { live: rows.some(item => item.need), sections, chats: { id: "chats", rows: [], hidden: 0, foldable: false, count: 0, working: 0, collapsed: true }, archived: [] };
 }
 
 // ── A row's status line ─────────────────────────────────────────────────────

@@ -417,7 +417,7 @@ describe("merge by drag and the pane menu (W5)", () => {
     const open = async () => act(async () => host.querySelector<HTMLButtonElement>(".rl-wb-pane-menu")!.click());
     const pick = async (label: string) => act(async () => [...document.body.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((el) => el.textContent?.includes(label))!.click());
     await open();
-    expect([...document.body.querySelectorAll('[role="menuitem"] .rl-row-menu-label')].map((e) => e.textContent)).toEqual(["Split right", "Split down", "Zoom the pane", "Even out the splits", "Move to a new tab", "Close pane"]);
+    expect([...document.body.querySelectorAll('[role="menuitem"] .rl-row-menu-label')].map((e) => e.textContent)).toEqual(["Split right", "Split down", "Swap with New", "Move right of New", "Move below New", "Zoom the pane", "Even out the splits", "Move to a new tab", "Close pane"]);
     await pick("Split down");
     expect(onSplit).toHaveBeenCalledWith("column");
     await open();
@@ -698,4 +698,18 @@ describe("pane minimums in a split (D40)", () => {
     await act(async () => { window.dispatchEvent(pointer("pointerup")); });
     expect(share()).toBeCloseTo(0.5, 5);
   });
+});
+
+
+it("keeps a pane's mounted input and draft when moved into a split and extracted again", async () => {
+  await act(async () => root.render(<WorkbenchStage store={store} renderPane={renderPane} onNewTab={() => {}} />));
+  await act(async () => store.dispatch({ type: "selectTab", tabId: "t2" }));
+  const input = host.querySelector<HTMLInputElement>("[data-pane-input=p2]")!;
+  input.value = "unsent draft";
+  await act(async () => store.dispatch({ type: "placePane", paneId: "p2", targetId: "p1", edge: "right" }));
+  expect(host.querySelector("[data-pane-input=p2]")).toBe(input);
+  expect(input.value).toBe("unsent draft");
+  await act(async () => store.dispatch({ type: "movePaneToTab", paneId: "p2" }));
+  expect(host.querySelector("[data-pane-input=p2]")).toBe(input);
+  expect(input.value).toBe("unsent draft");
 });

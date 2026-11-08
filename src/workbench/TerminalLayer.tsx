@@ -20,7 +20,8 @@ import { TerminalTabs, type PeerWall, type TerminalTabsHandle } from "../compone
 import { rafCoalesce } from "../lib/raf";
 import { stageInsets, useStageDock } from "../lib/stageDock";
 import { releaseHiddenCaret } from "./caret";
-import type { WallData, WorkbenchState } from "./model";
+import type { Pane, WallData, WorkbenchState } from "./model";
+import { drawerScope } from "./drawer";
 import { primaryWall, selectVisibleWalls, wallFrames, type WallFrame } from "./wall";
 import { selectLayoutKey } from "./view";
 import { useWorkbench, type WorkbenchStore } from "./store";
@@ -28,6 +29,13 @@ import { useWorkbench, type WorkbenchStore } from "./store";
 // ── Slots ──────────────────────────────────────────────────────────────────
 
 const slots = new Map<string, HTMLElement>();
+const cliSlots = new Map<string, { terminalId: string; el: HTMLElement }>();
+export function registerCliSlot(terminalId: string, el: HTMLElement): () => void {
+  const key = `cli:${terminalId}`;
+  const slot = { terminalId, el };
+  cliSlots.set(key, slot); slots.set(key, el); publishSlots();
+  return () => { if (cliSlots.get(key) !== slot) return; cliSlots.delete(key); slots.delete(key); publishSlots(); };
+}
 const slotListeners = new Set<() => void>();
 /** Bumped on every registration change. A tree change (⌘\ in a wall, a
  *  closed pane) remounts a wall's slot as a NEW element under the same pane
@@ -91,7 +99,16 @@ const selectActiveKey = (s: WorkbenchState) => s.activeKey;
 
 // Memoized: App renders often, and every prop it passes is stable.
 export const TerminalLayer = memo(forwardRef<TerminalTabsHandle, TerminalLayerProps>(function TerminalLayer({ store, cli = null, sessionLabels, ...rest }, ref) {
-  const visibleWalls = useWorkbench(store, selectVisibleWalls);
+  const rawWalls = useWorkbench(store, selectVisibleWalls);
+  const slotsRev = useSlotsRevision();
+  const visibleWalls = useMemo(() => {
+    const live = [...cliSlots.entries()];
+    const cliIds = new Set(live.map(([, slot]) => slot.terminalId));
+    const walls: Pane<"terminals">[] = rawWalls.walls.map(wall => cliIds.size ? { ...wall, data: { ...wall.data, tiles: wall.data.tiles.filter(id => !cliIds.has(id)) } } : wall).filter(wall => wall.data.tiles.length);
+    for (const [key, slot] of live) walls.push({ id: key, kind: "terminals", data: { tiles: [slot.terminalId], focus: 0, zoomed: null, pinned: [] } });
+    return { walls, focused: rawWalls.focused };
+  }, [rawWalls, slotsRev]);
+  const legacyCli = cliSlots.size === 0 ? cli : null;
   // The wall the one TerminalTabs works on (W5: several may be on screen;
   // D7: still ONE layer, never a portal per terminal). It stays put while
   // focus is in a pane that is no wall, so a click into the plan between
@@ -117,13 +134,12 @@ export const TerminalLayer = memo(forwardRef<TerminalTabsHandle, TerminalLayerPr
   // more (and no CLI view): the layer spans them all.
   const wallIds = visibleWalls.walls.map((w) => w.id).join(" ");
   const slotKey = useSyncExternalStore(subscribeSlots, () => wallIds.split(" ").filter((id) => id && slots.has(id)).join(" "));
-  const multi = !cli && slotKey.includes(" ");
-  const target = cli?.el ?? slot;
+  const multi = !legacyCli && slotKey.includes(" ");
+  const target = legacyCli?.el ?? slot;
   const onScreen = target !== null;
   // Every layout commit re-places the layer: a slot remounted as a new
   // element (the revision) or moved by the tree around it without changing
   // size (the tab's layout key), which no ResizeObserver reports.
-  const slotsRev = useSlotsRevision();
   const layoutKey = useWorkbench(store, selectLayoutKey);
   const placement = `${slotsRev}|${layoutKey}`;
 
@@ -143,7 +159,10 @@ export const TerminalLayer = memo(forwardRef<TerminalTabsHandle, TerminalLayerPr
     });
   }, [multi, frames, visibleWalls, paneId]);
   // A press on another wall's tile makes that wall the one worked on.
-  const onPeerFocus = useCallback((key: string) => store.dispatch({ type: "focusPane", paneId: key }), [store]);
+  const onPeerFocus = useCallback((key: string) => {
+    const paneId = cliSlots.get(key)?.el.closest<HTMLElement>("[data-pane-id]")?.dataset.paneId ?? key;
+    store.dispatch({ type: "focusPane", paneId });
+  }, [store]);
   // Leaving the terminals (another tab, another session, the Agent pane's
   // Chat view) takes the caret with it: xterm's helper textarea, hidden
   // with the layer, would otherwise keep focus — swallowing keys meant
@@ -164,7 +183,7 @@ export const TerminalLayer = memo(forwardRef<TerminalTabsHandle, TerminalLayerPr
   // On this wall while it has room, else a new Terminals tab in the set on
   // screen (the reducer's `showOnWall`).
   const onPlaceTerminal = useCallback(
-    (id: string) => store.dispatch({ type: "revealTerminal", ptyId: id, key: store.getState().activeKey }),
+    (id: string) => store.dispatch({ type: "revealTerminal", ptyId: id, key: drawerScope(store.getState()) }),
     [store],
   );
 
@@ -184,8 +203,9 @@ export const TerminalLayer = memo(forwardRef<TerminalTabsHandle, TerminalLayerPr
         wallKey={paneId}
         wall={pane?.data ?? null}
         onWallChange={onWallChange}
+        onExtractTerminal={(terminalId, title) => store.dispatch({ type: "extractTerminal", terminalId, title })}
         onPlaceTerminal={onPlaceTerminal}
-        solo={cli?.terminalId ?? null}
+        solo={legacyCli?.terminalId ?? (paneId?.startsWith("cli:") && !multi ? paneId.slice(4) : null)}
         others={others}
         collapsed={!onScreen}
         frame={frame}

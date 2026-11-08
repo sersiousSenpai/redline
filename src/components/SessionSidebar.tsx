@@ -28,7 +28,7 @@
 //! so only the rows that changed render.
 
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, FileText, Folder, FolderOpen, Globe, House, MessageSquare, Plus, Server, Terminal, X } from "lucide-react";
+import { ChevronDown, FileText, Folder, FolderOpen, Globe, House, MessageSquare, Plus, Server, Terminal, X } from "lucide-react";
 import { PlanStateMenu, type ManualPlanState } from "./PlanStateMenu";
 import { chatRowActions, planRowActions, RowMenu, RowRename, type RowAction } from "./RowMenu";
 import { Spinner } from "./Spinner";
@@ -42,14 +42,13 @@ import type { PaneStatus } from "../workbench/status";
 import { ownPortChips, projectPortChips, type PortChip, type PortServer } from "../lib/sessionPorts";
 import { keepEqual } from "../lib/keepEqual";
 import {
-  buildSidebar,
+  buildSessionList,
   itemKey,
   rowAge,
   rowStatus,
   type FlowChat,
   type FlowLaunch,
   type NeedReason,
-  type SidebarChats,
   type SidebarItem,
   type SidebarSection,
   type StatusIcon,
@@ -276,17 +275,8 @@ function SessionSidebarBase(props: SessionSidebarProps) {
   // Which sessions are expanded to show their revision tree. The active
   // session auto-expands so its history is visible the moment it's selected.
   const [expanded, setExpanded] = useState<Set<string>>(
-    () => new Set(activeId ? [activeId] : []),
+    () => new Set(),
   );
-  useEffect(() => {
-    if (!activeId) return;
-    setExpanded((prev) => {
-      if (prev.has(activeId)) return prev;
-      const next = new Set(prev);
-      next.add(activeId);
-      return next;
-    });
-  }, [activeId]);
   const toggleExpand = useCallback(
     (id: string) =>
       setExpanded((prev) => {
@@ -307,10 +297,10 @@ function SessionSidebarBase(props: SessionSidebarProps) {
     const list = Array.isArray(prev) ? prev : [];
     return list.includes(id) ? list.filter((x) => x !== id) : [...list, id].slice(-64);
   }), [setCollapsedList]);
-  // Chats is closed until the user opens it, and stays as they left it.
-  const [chatsOpenValue, setChatsOpen] = usePersistedState<boolean>("redline.sidebar.chatsOpen", false);
-  const chatsOpen = chatsOpenValue === true;
-  const toggleChats = useCallback(() => setChatsOpen((prev) => prev !== true), [setChatsOpen]);
+  const [groupingValue, setGrouping] = usePersistedState<"recent" | "repo">("redline.sidebar.grouping", "recent");
+  const grouping = groupingValue === "repo" ? "repo" : "recent";
+  const [query, setQuery] = useState("");
+  const [includeArchived, setIncludeArchived] = useState(false);
   // Every chat→plan link the host has handed over, kept: the host learns one
   // only as the plan arrives, and a chat that became a plan stays one.
   const [keptLinks, setKeptLinks] = usePersistedState<Record<string, string>>("redline.sidebar.chatPlans", {});
@@ -342,8 +332,8 @@ function SessionSidebarBase(props: SessionSidebarProps) {
     return keys.length ? new Set(keys.map((id) => itemKey("plan", id))) : undefined;
   }, [terminals]);
   const model = useMemo(
-    () => buildSidebar({ sessions, chats, launches, needs, working, activeKey, expanded: openSections, pinned, collapsed, chatsOpen, chatPlans: links }),
-    [sessions, chats, launches, needs, working, activeKey, openSections, pinned, collapsed, chatsOpen, links],
+    () => buildSessionList({ sessions, chats, launches, needs, working, activeKey, expanded: openSections, pinned, collapsed, chatPlans: links, grouping, query, includeArchived }),
+    [sessions, chats, launches, needs, working, activeKey, openSections, pinned, collapsed, links, grouping, query, includeArchived],
   );
 
   // Combine selection. Local because nothing outside the sidebar watches it —
@@ -481,7 +471,7 @@ function SessionSidebarBase(props: SessionSidebarProps) {
 
   const empty = model.sections.length === 0 && model.chats.count === 0 && model.archived.length === 0 && !joined;
   const needsSection = model.sections.find((x) => x.kind === "needs");
-  const projects = model.sections.filter((x) => x.kind === "project");
+  const projects = model.sections.filter((x) => x.kind !== "needs");
   const combinable = !!onCombine && !combining && sessions.length >= MIN_COMBINE;
   const places: [SidebarPlace, typeof House, string, boolean][] = [["home", House, "Home", homeCurrent]];
   if (onSelectPlace) places.push(["browser", Globe, "Browser", place === "browser"], ["servers", Server, "Localhost", place === "servers"]);
@@ -516,22 +506,22 @@ function SessionSidebarBase(props: SessionSidebarProps) {
           ))}
         </div>
         {homeTerminals && homeTerminals.length > 0 && (
-          <ul className="rl-sb-terms" aria-label="Home's terminals">
+          <details><summary>Terminals · {homeTerminals.length}</summary><ul className="rl-sb-terms" aria-label="Home's terminals">
             {homeTerminals.map((t) => (
               <TerminalRow key={t.id} sessionId="" terminal={t} onSelect={onSelectTerminal} />
             ))}
-          </ul>
+          </ul></details>
         )}
+      </div>
+      <div className="rl-sb-tools">
+        <input type="search" aria-label="Search sessions" placeholder="Search sessions…" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); setQuery(""); } }} />
+        <div><select aria-label="Organize sessions" value={grouping} onChange={e => setGrouping(e.target.value as "recent" | "repo")}><option value="recent">Recent</option><option value="repo">By repo</option></select>
+        <label><input type="checkbox" checked={includeArchived} onChange={e => setIncludeArchived(e.target.checked)} /> Archived</label></div>
       </div>
       <div className="rl-sb-scroll rl-thin-scroll-y">
         {/* Chats first, right under the Places: one compact header row, in
             view without scrolling, whose list (when opened) pushes the rest
             down. DOM order is the visual order, so Tab walks it the same. */}
-        {model.chats.count > 0 && (
-          <ChatsPart chats={model.chats} open={openSections.has(model.chats.id)} onToggle={toggleSection} onCollapse={toggleChats}>
-            {model.chats.rows.map(row)}
-          </ChatsPart>
-        )}
         {joined && (
           <section className="rl-sb-section" aria-label="Joined session">
             <div className="rl-sb-label"><span>Joined session</span></div>
@@ -551,7 +541,7 @@ function SessionSidebarBase(props: SessionSidebarProps) {
         {(projects.length > 0 || combinable) && (
           <section className="rl-sb-part" data-part="projects" aria-labelledby={projectsLabel}>
             <div className="rl-sb-part-head">
-              <span id={projectsLabel} className="rl-sb-part-label">Projects</span>
+              <span id={projectsLabel} className="rl-sb-part-label">{grouping === "repo" ? "Repositories" : "Sessions"}</span>
               {/* A text button on the label row, not a header control: the
                   header is a closed set of surfaces, and this is an action on
                   the plans under it. Hidden below MIN_COMBINE, where it could
@@ -579,7 +569,7 @@ function SessionSidebarBase(props: SessionSidebarProps) {
         )}
         {empty && (
           <p className="rl-sb-empty">
-            No sessions yet. Start one from <b>Home</b>.
+            {query ? "No matching sessions." : <>No sessions yet. Start one from <b>Home</b>.</>}
           </p>
         )}
         {model.archived.length > 0 && (
@@ -714,45 +704,6 @@ function Section({ section, open, onToggle, onCollapse, onAdd, port, onOpenPort,
         <ul id={listId} className="rl-sb-rows">{children}</ul>
       ))}
       {shown && <Fold id={section.id} hidden={section.hidden} foldable={section.foldable} open={open} onToggle={onToggle} />}
-    </section>
-  );
-}
-
-/** Chats: one flat list at the top, under the Places, closed until opened. Its header
- *  folds it, with its count and, while any of its agents is mid-turn, the
- *  shared Spinner. */
-function ChatsPart({ chats, open, onToggle, onCollapse, children }: {
-  chats: SidebarChats;
-  open: boolean;
-  onToggle: (id: string) => void;
-  onCollapse: () => void;
-  children: ReactNode;
-}) {
-  const labelId = useId();
-  const listId = useId();
-  const shown = !chats.collapsed;
-  return (
-    <section className="rl-sb-part" data-part="chats" aria-labelledby={labelId} data-collapsed={chats.collapsed || undefined}>
-      <button
-        type="button"
-        className="rl-sb-part-head rl-sb-part-toggle"
-        aria-expanded={shown}
-        aria-controls={listId}
-        title={shown ? "Fold chats away" : "Show chats"}
-        onClick={onCollapse}
-      >
-        <span id={labelId} className="rl-sb-part-label">Chats</span>
-        <span className="rl-sb-part-count" aria-label={`${chats.count} ${chats.count === 1 ? "chat" : "chats"}`}>{chats.count}</span>
-        {chats.working > 0 && (
-          <span className="rl-sb-part-working" title={`${chats.working} working`}>
-            <Spinner size={9} />
-            <span className="sr-only">{chats.working} working</span>
-          </span>
-        )}
-        {shown ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
-      </button>
-      {shown && <ul id={listId} className="rl-sb-rows">{children}</ul>}
-      {shown && <Fold id={chats.id} hidden={chats.hidden} foldable={chats.foldable} open={open} onToggle={onToggle} />}
     </section>
   );
 }
@@ -1014,7 +965,7 @@ function SessionRowBase({
   );
   // Only multi-revision sessions get a disclosure affordance — a single
   // revision has no tree to reveal, so the row stays flat.
-  const expandable = session.revisions.length > 1;
+  const expandable = session.revisions.length > 1 || !!terminals?.length;
   const picked = pickedAt >= 0;
   const rowName =
     session.titleOverride || session.planTitle || session.projectName || session.projectPath || session.sessionId;
@@ -1024,7 +975,7 @@ function SessionRowBase({
   const needWord = need ? rowStatus({ kind: "plan", need, working: false, session }).word : null;
 
   return (
-    <li className="rl-session-row relative" data-need={need || termNeeds ? "" : undefined} {...hotBind} onContextMenu={e => { if (!combining && !renaming && !confirming) { e.preventDefault(); setMenuAt({ x: e.clientX, y: e.clientY }); setMenuOpen(true); } }} onKeyDown={e => {
+    <li className="rl-session-row relative" draggable={!combining && !renaming} onDragStart={e => { e.dataTransfer.setData("application/x-redline-surface", JSON.stringify({ kind: "plan", data: { sessionId: session.sessionId, version: null } })); }} data-need={need || termNeeds ? "" : undefined} {...hotBind} onContextMenu={e => { if (!combining && !renaming && !confirming) { e.preventDefault(); setMenuAt({ x: e.clientX, y: e.clientY }); setMenuOpen(true); } }} onKeyDown={e => {
       if (!combining && (e.key === "Backspace" || e.key === "Delete") && (e.target as HTMLElement).tagName !== "INPUT") { e.preventDefault(); setConfirming(true); }
       else if (!combining && !confirming && menuKey(e) && (e.target === rowButton.current || (e.target as HTMLElement).classList.contains("rl-sb-dots"))) { e.preventDefault(); setMenuAt(null); setMenuOpen(true); }
     }}>
@@ -1354,7 +1305,7 @@ function SessionRowBase({
       )}
       {/* The plan's terminals, always: a terminal blocked on you is news
           whether or not the revision tree is open. */}
-      {terminals && terminals.length > 0 && (
+      {expanded && terminals && terminals.length > 0 && (
         <ul className="rl-sb-terms" aria-label="Terminals">
           {terminals.map((t) => (
             <TerminalRow key={t.id} sessionId={session.sessionId} terminal={t} onSelect={onSelectTerminal} />
@@ -1584,6 +1535,8 @@ function LightRowBase({ item, active, handlers, can }: {
   return (
     <li
       className="rl-sb-item"
+      draggable={!renaming}
+      onDragStart={e => e.dataTransfer.setData("application/x-redline-surface", JSON.stringify({ kind: "chat", data: item.kind === "chat" ? { source: "companion", companionId: item.id } : { source: "agent", terminalId: item.id, sessionId: null } }))}
       data-kind={item.kind}
       data-active={active || undefined}
       data-menu={menuOpen || undefined}

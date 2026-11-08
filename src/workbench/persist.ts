@@ -22,6 +22,7 @@ import {
   emptyWorkbench,
   isPaneKind,
   isSessionKey,
+  isSplit,
   normalizeWeights,
   paneIdsOf,
   type AnyPane,
@@ -35,8 +36,10 @@ import {
 } from "./model";
 import type { DiffSource } from "../types";
 import type { WorkbenchStore } from "./store";
+import { joinSessionViews } from "./sessionLayout";
+import { drawerScope, dockAutomaticWalls } from "./drawer";
 
-export const WORKBENCH_KEY = "redline.workbench.v1";
+export const WORKBENCH_KEY = "redline.workbench.v2";
 
 /** App's keys this model replaced; read once by `migrateToWorkbenchOnce`,
  *  then removed by `retireLegacyKeys`. */
@@ -78,7 +81,7 @@ function parsePane(raw: unknown): AnyPane | null {
       if (d.source === "agent" && str(d.terminalId) && d.terminalId) {
         pane = { id: raw.id, kind: "chat", data: { source: "agent", terminalId: d.terminalId, sessionId: str(d.sessionId) && d.sessionId ? d.sessionId : null } };
       } else if (d.source === "companion" && str(d.companionId) && d.companionId) {
-        pane = { id: raw.id, kind: "chat", data: { source: "companion", companionId: d.companionId } };
+        pane = { id: raw.id, kind: "chat", data: { source: "companion", companionId: d.companionId, ...(str(d.sessionId) && d.sessionId ? { sessionId: d.sessionId } : {}) } };
       } else return null;
       break;
     case "terminals": {
@@ -138,7 +141,7 @@ function parseLayout(raw: unknown, panes: Record<string, AnyPane>, seen: Set<str
   });
   if (children.length === 0) return null;
   if (children.length === 1) return children[0];
-  return { split: true, direction, children, weights: normalizeWeights(weights, children.length) };
+  return { split: true, direction, children, weights: normalizeWeights(weights, children.length), ...(str(raw.session) ? { session: raw.session, selected: str(raw.selected) && children.some(c => paneIdsOf(c).includes(raw.selected as string)) ? raw.selected : undefined } : {}) };
 }
 
 function parseTab(raw: unknown, panes: Record<string, AnyPane>): Tab | null {
@@ -152,8 +155,8 @@ function parseTab(raw: unknown, panes: Record<string, AnyPane>): Tab | null {
   const zoomed = ids.length > 1 && raw.zoomed === focusedPaneId ? focusedPaneId : undefined;
   // The stage's own zoom (D40) comes back as the stage's, so a wide enough
   // window still clears it.
-  if (zoomed && raw.autoZoomed === true) return { id: raw.id, root, focusedPaneId, zoomed, autoZoomed: true };
-  return zoomed ? { id: raw.id, root, focusedPaneId, zoomed } : { id: raw.id, root, focusedPaneId };
+  if (zoomed && raw.autoZoomed === true) return { id: raw.id, root, focusedPaneId, zoomed, autoZoomed: true, ...(typeof raw.docked === "boolean" ? { docked: raw.docked } : {}), ...(raw.sessionDetached === true ? { sessionDetached: true } : {}) };
+  return { id: raw.id, root, focusedPaneId, ...(zoomed ? { zoomed } : {}), ...(typeof raw.docked === "boolean" ? { docked: raw.docked } : {}), ...(raw.sessionDetached === true ? { sessionDetached: true } : {}) };
 }
 
 function parseClosed(raw: unknown): ClosedTab | null {
@@ -232,6 +235,8 @@ export function parseWorkbench(raw: unknown): WorkbenchState | null {
   const activeKey = isSessionKey(raw.activeKey) && sets[raw.activeKey] ? raw.activeKey : HOME_KEY;
   return {
     v: WORKBENCH_VERSION,
+    layoutVersion: 2,
+    ...(isRecord(raw.drawer) ? { drawer: { open: raw.drawer.open === true, maximized: raw.drawer.maximized === true, height: typeof raw.drawer.height === "number" && Number.isFinite(raw.drawer.height) ? Math.max(120, Math.min(1200, raw.drawer.height)) : 280, paneId: str(raw.drawer.paneId) ? raw.drawer.paneId : undefined, scope: isSessionKey(raw.drawer.scope) ? raw.drawer.scope : undefined } } : {}),
     activeKey,
     sets,
     mru,
@@ -265,13 +270,20 @@ export function trimSets(state: WorkbenchState, cap = SET_CAP): WorkbenchState {
 /** The stored workbench, or an empty one. Synchronous: the first frame
  *  reads it. */
 export function readWorkbench(storage: Pick<Storage, "getItem">): WorkbenchState {
-  try {
-    const raw = storage.getItem(WORKBENCH_KEY);
-    if (raw == null) return emptyWorkbench();
-    return parseWorkbench(JSON.parse(raw)) ?? emptyWorkbench();
-  } catch {
-    return emptyWorkbench();
+  for (const key of [WORKBENCH_KEY, "redline.workbench.v1"]) {
+    try {
+      const raw = storage.getItem(key);
+      const state = raw && parseWorkbench(JSON.parse(raw));
+      if (state) {
+        const active = state.sets[state.activeKey];
+        const tab = active?.activeTabId ? active.tabs[active.activeTabId] : null;
+        const legacyWall = !state.drawer && tab && !isSplit(tab.root) && tab.docked !== false && active?.panes[tab.root.pane]?.kind === "terminals" ? tab.root.pane : null;
+        const next = dockAutomaticWalls(joinSessionViews(state));
+        return { ...next, layoutVersion: 2, ...(legacyWall ? { drawer: { open: true, maximized: false, height: 280, paneId: legacyWall, scope: drawerScope(next) } } : {}) };
+      }
+    } catch { /* Recover from the previous record if the new one is damaged. */ }
   }
+  return emptyWorkbench();
 }
 
 export function writeWorkbench(storage: Pick<Storage, "setItem">, state: WorkbenchState): boolean {
@@ -372,7 +384,7 @@ const SURFACE_KINDS = ["browser", "drafter", "review", "servers", "memory", "cha
  *  nothing to do. */
 export function migrateToWorkbenchOnce(storage: Pick<Storage, "getItem" | "setItem">, opts: { draftKey?: string; tabIds?: string[]; paneIds?: string[] } = {}): WorkbenchState | null {
   try {
-    if (storage.getItem(WORKBENCH_KEY) != null) return null;
+    if (storage.getItem(WORKBENCH_KEY) != null || storage.getItem("redline.workbench.v1") != null) return null;
   } catch {
     return null;
   }

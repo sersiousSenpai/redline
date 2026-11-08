@@ -78,7 +78,8 @@ describe("panel mask wiring", () => {
   it("responsive poses fold the side columns on a narrow window, and every fold gesture goes through them (D18)", () => {
     // D40: the tab on screen's minimum folds what it cannot sit beside.
     expect(app).toContain("const pose = responsivePose({ winWidth, sidebarCollapsed: sidebarCollapsedPref, paneCollapsed: paneCollapsedPref, narrowOpen, stageMin });");
-    expect(app).toContain("const { sidebarCollapsed, paneCollapsed } = pose;");
+    expect(app).toContain("const sidebarCollapsed = fullCanvas || pose.sidebarCollapsed;");
+    expect(app).toContain("const paneCollapsed = fullCanvas || pose.paneCollapsed;");
     // Gestures edit the narrow opening while narrow, the preference otherwise.
     for (const name of ["revealSidebar", "revealPane", "toggleSidebar", "togglePane"]) {
       const body = app.slice(app.indexOf(`const ${name} = useCallback(`)).split("}, [")[0];
@@ -86,8 +87,8 @@ describe("panel mask wiring", () => {
       expect(body).not.toMatch(/set(Pane|Sidebar)Collapsed\(/);
     }
     // The folded sidebar's icon pose and the folded rail's edge are in flow.
-    expect(app).toContain("sidebarEdgeW: SIDEBAR_EDGE_W,");
-    expect(app).toContain("paneEdgeW: RAIL_EDGE_W,");
+    expect(app).toContain("sidebarEdgeW: fullCanvas ? 0 : SIDEBAR_EDGE_W,");
+    expect(app).toContain("paneEdgeW: fullCanvas ? 0 : RAIL_EDGE_W,");
     // A fullscreen rail hides the native webview under it.
     expect(app.slice(app.indexOf("const browserVisible ="), app.indexOf("openMenuCount === 0;"))).toContain("!paneFullscreen &&");
   });

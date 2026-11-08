@@ -54,6 +54,7 @@ const MENU_FILTER_THRESHOLD = 12;
  *  whole grid (currying per tile would mint N fresh closures per render and
  *  defeat every memo in the dock). */
 export interface TileActions {
+  onExtract?: (id: string, title?: string) => void;
   /** The picking rule, from tile `tile` (see TerminalTabs.pickIntoTile). */
   onPick: (tile: number, id: string) => void;
   /** Close a terminal (kills its shell). The menu stays open — closing
@@ -207,6 +208,7 @@ export function TerminalTileMenu({
         actions.onNewHome(tile);
       },
     },
+    ...(terminalId && actions.onExtract ? [{ key: "extract", run: () => { onClose(); actions.onExtract!(terminalId, self?.label); } }] : []),
     ...(terminalId && actions.onRename ? [{ key: "rename", run: () => setRenaming(true) }] : []),
     ...(terminalId && actions.onCopyIds
       ? [{ key: "copy", run: () => { onClose(); actions.onCopyIds!(terminalId); } }]
@@ -402,6 +404,7 @@ export function TerminalTileMenu({
                 Rename…
               </FooterRow>
             )}
+            {actions.onExtract && <FooterRow selected={activeKey === "extract"} onClick={() => { onClose(); actions.onExtract!(terminalId, self?.label); }}>Move to workspace tab</FooterRow>}
             {actions.onCopyIds && (
               <FooterRow
                 selected={activeKey === "copy"}

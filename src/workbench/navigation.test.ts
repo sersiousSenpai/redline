@@ -85,13 +85,13 @@ describe("opening a session's pane in the active set", () => {
 
   it("opens in whichever set is on screen: a session opened as a workspace takes another session's plan as a tab", () => {
     let s = reduce(homeWithDoor(), { type: "selectSession", key: planKey("s1"), defaults: { agentTerminalId: "pty1" } });
-    expect(strip(s)).toEqual(["plan:s1", "agent:pty1@s1"]);
+    expect(strip(s)).toEqual(["plan:s1"]);
     s = reduce(s, { type: "openInActive", pane: plan("s2"), tabId: "t-s2" });
     expect(s.activeKey).toBe(planKey("s1"));
-    expect(strip(s)).toEqual(["plan:s1", "plan:s2", "agent:pty1@s1"]);
+    expect(strip(s)).toEqual(["plan:s1", "plan:s2"]);
     expect(stageView(s).activeId).toBe("s2");
     // Its own Agent tab in front: the set's session again.
-    s = reduce(s, { type: "selectTabIndex", index: 2 });
+    s = reduce(s, { type: "selectTabIndex", index: 0 });
     expect(stageView(s).activeId).toBe("s1");
   });
 
@@ -100,7 +100,7 @@ describe("opening a session's pane in the active set", () => {
     s = reduce(s, { type: "openInActive", pane: agent("pty1", "s1"), tabId: "a1" });
     s = reduce(s, { type: "openInActive", pane: chat("c1") });
     s = reduce(s, { type: "openInActive", pane: plan("s1") });
-    expect(strip(s)).toEqual(["door", "plan:s1", "agent:pty1@s1", "chat:c1"]);
+    expect(strip(s)).toEqual(["door", "plan:s1", "chat:c1"]);
   });
 
   it("an Agent tab is its session's while it is in front; a launch's is no session's yet", () => {
@@ -130,7 +130,7 @@ describe("a plan arriving (D1 under D29)", () => {
   it("lands beside the Agent tab in the set on screen, in front when the Agent tab was", () => {
     const s = launchInHome(true);
     expect(s.activeKey).toBe(HOME_KEY);
-    expect(strip(s)).toEqual(["door", "plan:s1", "agent:pty-l@s1"]);
+    expect(strip(s)).toEqual(["door", "plan:s1"]);
     expect(front(s).kind).toBe("plan");
     expect(stageView(s).activeId).toBe("s1");
     // The session's own set exists behind the strip, for "Open as workspace".
@@ -140,7 +140,7 @@ describe("a plan arriving (D1 under D29)", () => {
 
   it("lands without moving anything when the user is on another tab", () => {
     const s = launchInHome(false);
-    expect(strip(s)).toEqual(["door", "plan:s1", "agent:pty-l@s1"]);
+    expect(strip(s)).toEqual(["door", "plan:s1"]);
     expect(front(s).kind).toBe("door");
     // And a second open of it (the arrival's own setActiveId) only focuses it.
     const opened = reduce(s, { type: "openInActive", pane: plan("s1") });
@@ -152,7 +152,7 @@ describe("a plan arriving (D1 under D29)", () => {
     let s = reduce(homeWithDoor(), { type: "selectSession", key: launchKey("l1"), defaults: { agentTerminalId: "pty-l" } });
     s = reduce(s, { type: "rekeySession", from: launchKey("l1"), to: planKey("s1") });
     expect(s.activeKey).toBe(planKey("s1"));
-    expect(strip(s)).toEqual(["plan:s1", "agent:pty-l@s1"]);
+    expect(strip(s)).toEqual(["plan:s1"]);
   });
 });
 
@@ -161,11 +161,11 @@ describe("a session that leaves", () => {
     let s = emptyWorkbench();
     s = reduce(s, { type: "openInActive", pane: plan("s1") });
     s = reduce(s, { type: "openInActive", pane: agent("pty1", "s1") });
-    expect(strip(s)).toEqual(["plan:s1", "agent:pty1@s1"]);
+    expect(strip(s)).toEqual(["plan:s1"]);
     s = reduce(s, { type: "dropSessionPanes", sessionIds: ["s1"] });
     expect(strip(s)).toEqual(["door"]);
     // ⌘⇧T remembers them like any closed tab.
-    expect(s.sets[HOME_KEY]!.closed.length).toBe(2);
+    expect(s.sets[HOME_KEY]!.closed.length).toBe(1);
   });
 
   it("prune closes a Plan tab whose session no longer exists, only when told which do", () => {

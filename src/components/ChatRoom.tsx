@@ -83,6 +83,7 @@ export interface ChatRoomProps {
    *  being handed a copy that would re-render its owner on every keystroke. */
   composer?: { draftKey: string; attachments?: string[]; onAttachmentsConsumed?: () => void; project?: ProjectChoice; render: (actions: ReactNode, workbench: ChatWorkbenchComposer) => ReactNode };
   harness?: BackendChoice;
+  initialHarness?: BackendChoice;
   modelCatalogs?: ModelCatalogs;
   onHarnessChange?: (harness: BackendChoice) => void;
   onNeedModels?: () => void;
@@ -148,6 +149,7 @@ const NO_PROJECTS: ProjectOption[] = [];
 export function ChatRoom({
   composer,
   harness,
+  initialHarness,
   modelCatalogs, onHarnessChange, onNeedModels, onRun, onReviewChanges,
   target,
   modelControls,
@@ -190,7 +192,7 @@ export function ChatRoom({
   const [notice, setNotice] = useState<string | null>(null);
   const [mode, setMode] = usePersistedState<ChatMode>(`rl.chatMode.${companionId}`, "chat");
   const [assignee, setAssignee] = usePersistedState<BuildAssignee>(`rl.chatAssignee.${companionId}`, "chat");
-  const [localHarness, setLocalHarness] = usePersistedState<BackendChoice>(`rl.chatHarness.${companionId}`, defaultChoice());
+  const [localHarness, setLocalHarness] = usePersistedState<BackendChoice>(`rl.chatHarness.${companionId}`, initialHarness ?? defaultChoice());
   const selectedHarness = harness ?? localHarness;
   const provider = backendLabel(selectedHarness.backend);
   const changeHarness = (next: BackendChoice) => { setLocalHarness(next); onHarnessChange?.(next); };

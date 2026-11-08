@@ -17,7 +17,7 @@
 // poll resuming). Singleton bodies never mount inside a tab — only their
 // slots do (`SingletonSlot`).
 
-import { lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { createContext, useContext, lazy, memo, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Columns2, Equal, Maximize2, Minimize2, Rows2, SquareArrowOutUpRight, X } from "lucide-react";
 
@@ -25,7 +25,7 @@ import { ErrorBoundary } from "../components/ErrorBoundary";
 import { RowMenu, type RowAction } from "../components/RowMenu";
 import { rafCoalesce } from "../lib/raf";
 import { beginResizeSession, endResizeSession } from "../lib/resizeSession";
-import { activeTabOf, isSplit, layoutMinWidth, normalizeWeights, paneIdsOf, paneTitle, type AnyPane, type LayoutNode, type Tab, type TabSet } from "./model";
+import { activeTabOf, isSplit, layoutMinWidth, normalizeWeights, paneIdsOf, paneTitle, shownPaneIds, type AnyPane, type PaneInit, type LayoutNode, type Tab, type TabSet } from "./model";
 import { focusPaneKeyOf, isEqualizeKey } from "../lib/keymap";
 import { dropTargetAt, paneBoxes, type DropTarget } from "./drop";
 import { MIN_SPLIT_SHARE, type WorkbenchAction } from "./reducer";
@@ -34,6 +34,7 @@ import type { PaneStatus } from "./status";
 import { useWorkbench, type WorkbenchStore } from "./store";
 import type { TabStripItem } from "./TabStrip";
 import { PANE_PRESS_EVENT } from "../lib/pressRelease";
+import { TerminalDrawer } from "./TerminalDrawer";
 
 /** Lazy, with a null fallback and warmed as this module evaluates: the strip
  *  is the first thing a tab switch paints, and nothing on the boot path
@@ -44,6 +45,7 @@ if (typeof window !== "undefined") void loadTabStrip().catch(() => {});
 
 /** How many tabs beyond the active one stay mounted. */
 export const KEPT_TABS = 3;
+const WorkspaceContext = createContext<WorkbenchStore | null>(null);
 
 export interface PaneContext {
   /** The pane is in the active tab, after the deferred frame: the pane's
@@ -73,6 +75,9 @@ export interface WorkbenchStageProps {
   right?: ReactNode;
   /** ⌘T: App opens the door tab (it knows the active pane's destination). */
   onNewTab: () => void;
+  onNewTerminal?: () => void;
+  terminalLabels?: ReadonlyMap<string, string>;
+  sessionLabels?: ReadonlyMap<string, string>;
   /** A tab's ×: App closes it (it asks first when a wall in it is still
    *  running). Absent, the tab just closes. */
   onCloseTab?: (tabId: string) => void;
@@ -92,9 +97,10 @@ export interface WorkbenchStageProps {
 const selectSet = (s: ReturnType<WorkbenchStore["getState"]>): TabSet | null => s.sets[s.activeKey] ?? null;
 const selectKey = (s: ReturnType<WorkbenchStore["getState"]>) => s.activeKey;
 
-export function WorkbenchStage({ store, renderPane, describePane, onSplitDragging, right, onNewTab, onCloseTab, onSplit, onClosePane, room, onNoRoom }: WorkbenchStageProps) {
+export function WorkbenchStage({ store, renderPane, describePane, onSplitDragging, right, onNewTab, onNewTerminal, terminalLabels, sessionLabels, onCloseTab, onSplit, onClosePane, room, onNoRoom }: WorkbenchStageProps) {
   const set = useWorkbench(store, selectSet);
   const activeKey = useWorkbench(store, selectKey);
+  const drawerMaximized = useWorkbench(store, s => !!s.drawer?.open && !!s.drawer.maximized);
   const activeTabId = set?.activeTabId ?? null;
   // The tab whose panes count as visible: one deferred frame behind the
   // DOM, so a switch paints before the panes react to it.
@@ -110,6 +116,27 @@ export function WorkbenchStage({ store, renderPane, describePane, onSplitDraggin
     keptRef.current.set(activeKey, trimmed);
     return trimmed;
   }, [set, activeKey, activeTabId]);
+
+  // Bodies live in stable per-pane portals. Layout changes move their host
+  // nodes, preserving editors, drafts and scroll offsets across reparenting.
+  const paneHosts = useRef(new Map<string, HTMLDivElement>());
+  const retained = kept.flatMap(tabId => {
+    const tab = set?.tabs[tabId];
+    if (!tab || !set) return [];
+    const shown = new Set(shownPaneIds(tab));
+    return paneIdsOf(tab.root).flatMap(id => {
+      const pane = set.panes[id]; if (!pane) return [];
+      let host = paneHosts.current.get(id);
+      if (!host) { host = document.createElement("div"); host.className = "rl-wb-pane-runtime"; paneHosts.current.set(id, host); }
+      const active = tabId === activeTabId && shown.has(id) && !drawerMaximized;
+      return [{ pane, host, ctx: { active, focused: tab.focusedPaneId === id, visible: active && tabId === visibleTabId } }];
+    });
+  });
+  useEffect(() => {
+    const live = new Set(retained.map(item => item.pane.id));
+    for (const [id, host] of paneHosts.current) if (!live.has(id)) { host.remove(); paneHosts.current.delete(id); }
+  });
+  const renderSlot = (pane: AnyPane) => <RetainedPaneSlot host={paneHosts.current.get(pane.id)!} />;
 
   const dispatch = store.dispatch;
   // A merge measured against the stage's room (D40): refused, it leaves the
@@ -256,6 +283,48 @@ export function WorkbenchStage({ store, renderPane, describePane, onSplitDraggin
   );
   const onResize = useCallback((tabId: string, path: number[], weights: number[]) => dispatch({ type: "resizeSplit", tabId, path, weights }), [dispatch]);
 
+  const [paneDrop, setPaneDrop] = useState<{ paneId: string; edge: "left" | "right" | "top" | "bottom" | "center"; zone: {left:number;top:number;width:number;height:number} } | null>(null);
+  useEffect(() => { const clear = () => setPaneDrop(null); window.addEventListener("dragend", clear); return () => window.removeEventListener("dragend", clear); }, []);
+  const nativeTarget = (x: number, y: number) => {
+    const current = store.getState().sets[store.getState().activeKey];
+    if (!current?.activeTabId) return null;
+    const boxes = paneBoxes(tabsRef.current, current.activeTabId, true);
+    const target = dropTargetAt(boxes, x, y);
+    if (!target) return null;
+    const box = boxes[target.paneId];
+    const fx = (x - box.left) / box.width, fy = (y - box.top) / box.height;
+    return fx > .25 && fx < .75 && fy > .25 && fy < .75 ? { ...target, edge: "center" as const, zone: box } : target;
+  };
+  useEffect(() => {
+    const ours = (event: DragEvent) => [...(event.dataTransfer?.types ?? [])].some(type => type === "application/x-redline-pane" || type === "application/x-redline-surface");
+    const over = (event: DragEvent) => {
+      if (!ours(event)) return;
+      const target = nativeTarget(event.clientX, event.clientY);
+      setPaneDrop(target);
+      if (target) { event.preventDefault(); if (event.dataTransfer) event.dataTransfer.dropEffect = "move"; }
+    };
+    const dropPane = (event: DragEvent) => {
+      if (!ours(event) || !event.dataTransfer) return;
+      const target = nativeTarget(event.clientX, event.clientY); setPaneDrop(null); endDragSession();
+      if (!target) return;
+      event.preventDefault();
+      let paneId = event.dataTransfer.getData("application/x-redline-pane");
+      if (!paneId) {
+        try {
+          const pane = JSON.parse(event.dataTransfer.getData("application/x-redline-surface")) as PaneInit;
+          if (pane.kind !== "plan" && pane.kind !== "chat") return;
+          store.dispatch({ type: "openInActive", pane });
+          const current = store.getState().sets[store.getState().activeKey];
+          paneId = current?.activeTabId ? current.tabs[current.activeTabId].focusedPaneId : "";
+        } catch { return; }
+      }
+      if (paneId) store.dispatch({ type: "placePane", paneId, targetId: target.paneId, edge: target.edge });
+    };
+    const start = (event: DragEvent) => { if (ours(event) && !dragSession.current) { dragSession.current = true; beginResizeSession(); } };
+    window.addEventListener("dragstart", start); window.addEventListener("dragover", over); window.addEventListener("drop", dropPane); window.addEventListener("dragend", endDragSession);
+    return () => { window.removeEventListener("dragstart", start); window.removeEventListener("dragover", over); window.removeEventListener("drop", dropPane); window.removeEventListener("dragend", endDragSession); };
+  });
+
   const tabs: TabStripItem[] = useMemo(() => {
     if (!set) return [];
     // The tour's anchors: the first Agent and terminals tab.
@@ -268,11 +337,11 @@ export function WorkbenchStage({ store, renderPane, describePane, onSplitDraggin
     };
     return set.order.flatMap((id) => {
       const tab = set.tabs[id];
-      if (!tab) return [];
+      if (!tab || tab.docked) return [];
       const panes = paneIdsOf(tab.root).map((p) => set.panes[p]).filter((p): p is AnyPane => Boolean(p));
       // The tab wears its focused pane's identity, and the worst status of
       // all its panes.
-      const lead = set.panes[tab.focusedPaneId] ?? panes[0];
+      const lead = isSplit(tab.root) && tab.root.session ? panes.find(p => p.kind === "plan") ?? panes[0] : set.panes[tab.focusedPaneId] ?? panes[0];
       if (!lead) return [];
       const described = panes.map((p) => describePane?.(p) ?? {});
       const statuses = described.map((d) => d.status).filter((s): s is PaneStatus => Boolean(s));
@@ -285,7 +354,7 @@ export function WorkbenchStage({ store, renderPane, describePane, onSplitDraggin
 
   if (!set) return <div className="rl-wb-stage" />;
   return (
-    <div className="rl-wb-stage" data-wb-key={activeKey}>
+    <WorkspaceContext.Provider value={store}><div className="rl-wb-stage" data-wb-key={activeKey}>
       <Suspense fallback={<div className="rl-wb-strip" aria-hidden />}>
         <TabStrip
           tabs={tabs}
@@ -309,7 +378,8 @@ export function WorkbenchStage({ store, renderPane, describePane, onSplitDraggin
           }
         />
       </Suspense>
-      <div className="rl-wb-tabs" ref={tabsRef}>
+      <div className="rl-wb-tabs" ref={tabsRef} style={drawerMaximized ? { display: "none" } : undefined}>
+        {paneDrop && createPortal(<div className="rl-wb-drop-zone" data-drop-edge={paneDrop.edge} style={paneDrop.zone} aria-hidden />, document.body)}
         {kept.map((tabId) => {
           const tab = set.tabs[tabId];
           if (!tab) return null;
@@ -320,8 +390,8 @@ export function WorkbenchStage({ store, renderPane, describePane, onSplitDraggin
               tab={tab}
               panes={set.panes}
               active={active}
-              visible={active && tabId === visibleTabId}
-              renderPane={renderPane}
+              visible={active && tabId === visibleTabId && !drawerMaximized}
+              renderPane={renderSlot}
               onFocusPane={onFocusPane}
               onResize={onResize}
               onSplitDragging={onSplitDragging}
@@ -342,8 +412,21 @@ export function WorkbenchStage({ store, renderPane, describePane, onSplitDraggin
             document.body,
           )}
       </div>
-    </div>
+      {retained.map(({pane, host, ctx}) => createPortal(<ErrorBoundary region={pane.kind} fallback={(error, reset) => <PaneFallback region={pane.kind} error={error} reset={reset} />}>{renderPane(pane, ctx)}</ErrorBoundary>, host, pane.id))}
+      <TerminalDrawer store={store} onNew={onNewTerminal} terminalLabels={terminalLabels} sessionLabels={sessionLabels} />
+    </div></WorkspaceContext.Provider>
   );
+}
+
+function RetainedPaneSlot({ host }: { host: HTMLDivElement }) {
+  const slot = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const node = slot.current;
+    if (!node || !host) return;
+    node.appendChild(host);
+    return () => { if (host.parentNode === node) node.removeChild(host); };
+  }, [host]);
+  return <div ref={slot} className="rl-wb-pane-runtime" />;
 }
 
 const selectFocusedTab = (s: ReturnType<WorkbenchStore["getState"]>) => {
@@ -362,6 +445,9 @@ function PaneMenu({ store, onSplit, onClosePane }: { store: WorkbenchStore; onSp
     const split = isSplit(tab.root);
     const paneId = tab.focusedPaneId;
     const out: RowAction[] = [];
+    const focused = store.getState().sets[store.getState().activeKey]?.panes[paneId];
+    if (focused?.kind === "chat" && focused.data.source === "agent") out.push({ label: "Move CLI to terminal drawer", onSelect: () => store.dispatch({ type: "demoteAgent", paneId }) });
+    if (focused?.kind === "terminals") out.push({ label: "Move to terminal drawer", onSelect: () => store.dispatch({ type: "dockPane", paneId, docked: true }) });
     if (onSplit) {
       out.push(
         { label: "Split right", icon: <Columns2 size={14} aria-hidden />, shortcut: "⌘D", onSelect: () => onSplit("row") },
@@ -369,6 +455,13 @@ function PaneMenu({ store, onSplit, onClosePane }: { store: WorkbenchStore; onSp
       );
     }
     if (split) {
+      const current = store.getState().sets[store.getState().activeKey];
+      for (const targetId of shownPaneIds(tab).filter(id => id !== paneId)) {
+        const title = current?.panes[targetId] ? paneTitle(current.panes[targetId]) : "pane";
+        out.push({ label: `Swap with ${title}`, onSelect: () => store.dispatch({ type: "placePane", paneId, targetId, edge: "center" }) });
+        out.push({ label: `Move right of ${title}`, onSelect: () => store.dispatch({ type: "placePane", paneId, targetId, edge: "right" }) });
+        out.push({ label: `Move below ${title}`, onSelect: () => store.dispatch({ type: "placePane", paneId, targetId, edge: "bottom" }) });
+      }
       out.push(
         { label: tab.zoomed ? "Put the tab back" : "Zoom the pane", icon: tab.zoomed ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />, shortcut: "⌘⇧↩", divided: out.length > 0, onSelect: () => store.dispatch({ type: "zoomPane" }) },
         { label: "Even out the splits", icon: <Equal size={14} aria-hidden />, shortcut: "⌘⌥=", onSelect: () => store.dispatch({ type: "equalize" }) },
@@ -461,6 +554,7 @@ function LayoutView({ node, path, tab, panes, active, visible, renderPane, onFoc
   onResize: (tabId: string, path: number[], weights: number[]) => void;
   onSplitDragging?: (dragging: boolean) => void;
 }) {
+  const store = useContext(WorkspaceContext);
   if (!isSplit(node)) {
     const pane = panes[node.pane];
     if (!pane) return null;
@@ -480,8 +574,24 @@ function LayoutView({ node, path, tab, panes, active, visible, renderPane, onFoc
     );
   }
   const children = node.children.map((child, i) => (
-    <LayoutView key={i} node={child} path={[...path, i]} tab={tab} panes={panes} active={active} visible={visible} renderPane={renderPane} onFocusPane={onFocusPane} onResize={onResize} onSplitDragging={onSplitDragging} />
+    <LayoutView key={paneIdsOf(child).join(":")} node={child} path={[...path, i]} tab={tab} panes={panes} active={active && (!node.session || !node.selected || paneIdsOf(child).includes(node.selected))} visible={visible && (!node.session || !node.selected || paneIdsOf(child).includes(node.selected))} renderPane={renderPane} onFocusPane={onFocusPane} onResize={onResize} onSplitDragging={onSplitDragging} />
   ));
+  if (node.session) {
+    const ids = paneIdsOf(node);
+    const select = (paneId?: string) => store?.dispatch({ type: "sessionView", session: node.session!, paneId });
+    return <div className="rl-session-views">
+      <div className="rl-session-view-tabs" role="toolbar" aria-label="Session views">
+        {ids.map(id => {
+          const pane = panes[id];
+          const agent = pane?.kind === "chat" && pane.data.source === "agent";
+          const label = pane?.kind === "plan" ? "Plan" : pane?.kind === "chat" ? (agent ? "Conversation" : ids.some(other => panes[other]?.kind === "chat" && (panes[other] as Extract<AnyPane, {kind:"chat"}>).data.source === "agent") ? "Earlier conversation" : "Conversation") : pane ? paneTitle(pane) : "View";
+          return <button key={id} type="button" title={label} data-tour={agent ? "agent-tab" : undefined} aria-pressed={node.selected === id} onClick={() => select(id)}>{label}</button>;
+        })}
+        <button type="button" aria-pressed={!node.selected} onClick={() => select()} title="Show plan and conversation side by side"><Columns2 size={14} /> Side by side</button>
+      </div>
+      <SplitView column={false} selected={node.selected ? node.children.findIndex(child => paneIdsOf(child).includes(node.selected!)) : undefined} weights={node.weights} mins={node.children.map(child => layoutMinWidth(child, panes))} onWeightsChange={weights => onResize(tab.id, path, weights)} onDraggingChange={onSplitDragging}>{children}</SplitView>
+    </div>;
+  }
   return (
     <SplitView
       column={node.direction === "column"}
@@ -537,6 +647,9 @@ function PaneBox({ paneId, kind, focused, zoomed, onFocusPane, children }: {
       // is shown), never a Tab stop.
       tabIndex={-1}
     >
+      <button className="rl-pane-grip" type="button" draggable aria-label="Move pane" title="Drag to an edge to split, or the center to swap"
+        onDragStart={event => { event.dataTransfer.setData("application/x-redline-pane", paneId); event.dataTransfer.effectAllowed = "move"; }}
+        onDragEnd={() => window.dispatchEvent(new Event("redline:pane-drag-ended"))}>⠿</button>
       {children}
     </div>
   );
@@ -571,7 +684,8 @@ const DIVIDER = 1;
  *  on release. A drag holds a resize session (`lib/resizeSession`), so every
  *  native webview shows its snapshot meanwhile, and `onDraggingChange` tells
  *  App. A double-click evens the pair. */
-export function SplitView({ column, weights, mins, onWeightsChange, onDraggingChange, children }: {
+export function SplitView({ column, weights, mins, selected, onWeightsChange, onDraggingChange, children }: {
+  selected?: number;
   column: boolean;
   weights: readonly number[];
   /** Each child's hard stop across the split, px (D40; a row split's): a
@@ -662,7 +776,7 @@ export function SplitView({ column, weights, mins, onWeightsChange, onDraggingCh
   };
   const out: ReactNode[] = [];
   children.forEach((child, i) => {
-    if (i > 0) {
+    if (i > 0 && selected === undefined) {
       const gap = i - 1;
       out.push(
         <div
@@ -685,7 +799,8 @@ export function SplitView({ column, weights, mins, onWeightsChange, onDraggingCh
           cells.current[i] = el;
         }}
         className="rl-wb-split-cell flex flex-col overflow-hidden min-w-0 min-h-0"
-        style={{ flexGrow: shares[i], flexShrink: 1, flexBasis: 0, minWidth: mins?.[i] ? `${mins[i]}px` : undefined }}
+        inert={selected !== undefined && selected !== i}
+        style={{ display: selected !== undefined && selected !== i ? "none" : undefined, flexGrow: selected === undefined ? shares[i] : 1, flexShrink: 1, flexBasis: 0, minWidth: selected === undefined && mins?.[i] ? `${mins[i]}px` : undefined }}
       >
         {child}
       </div>,

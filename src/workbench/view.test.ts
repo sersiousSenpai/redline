@@ -64,7 +64,7 @@ describe("stageView", () => {
     let s = apply([{ type: "openTab", pane: agent, tabId: "a" }]);
     expect(stageView(s)).toMatchObject({ surface: "document", hasDocument: false, visibleKinds: ["chat"] });
     s = reduce(s, { type: "revealTerminal", ptyId: "sh" });
-    expect(stageView(s)).toMatchObject({ surface: "document", hasDocument: false, visibleKinds: ["terminals"] });
+    expect(stageView(s)).toMatchObject({ surface: "document", hasDocument: false, visibleKinds: ["chat"] });
     s = reduce(s, { type: "openTab", pane: room, tabId: "r" });
     expect(stageView(s)).toMatchObject({ surface: "chat", hasDocument: false });
     expect(selectVisibleCompanion(s)).toBe("c");

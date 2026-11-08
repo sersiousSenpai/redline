@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { SessionSummary } from "../types";
 import {
   buildSidebar,
+  buildSessionList,
   itemKey,
   planChats,
   planRowMode,
@@ -422,5 +423,18 @@ describe("Chats from the daemon's own payloads", () => {
     const model = buildSidebar({ sessions, chats });
     expect(model.sections.map((s) => s.label)).toEqual(["wb-final-repo", "qwallah"]);
     expect(model.chats.count).toBe(3);
+  });
+});
+
+describe("the mixed session list", () => {
+  it("sorts activity globally, including chats and launches, without need-based promotion", () => {
+    const result = buildSessionList({ sessions: [plan("old", { updatedAt: 1 }), plan("new", { updatedAt: 40, projectPath: "/another" })], chats: [chat("c", { updatedAt: 30 })], launches: [launch("l", { startedAt: 20 })], needs: { "plan:old": "Question" }, grouping: "recent", query: "", includeArchived: false });
+    expect(result.sections).toHaveLength(1);
+    expect(result.sections[0].rows.map(row => row.key)).toEqual(["plan:new", "chat:c", "launch:l", "plan:old"]);
+  });
+  it("searches names and paths across collapsed repo groups and respects archives", () => {
+    const result = buildSessionList({ sessions: [plan("a", { planTitle: "Restore CLI", projectPath: "/code/redline" }), plan("b", { archivedAt: 1 })], collapsed: new Set(["project:/code/redline"]), grouping: "repo", query: "REDLINE cli", includeArchived: false });
+    expect(result.sections[0].rows.map(row => row.id)).toEqual(["a"]);
+    expect(result.sections[0].collapsed).toBe(false);
   });
 });

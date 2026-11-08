@@ -33,7 +33,7 @@ describe("terminal attention wiring", () => {
     const start = app.indexOf("const showTerminal = useCallback(");
     const show = app.slice(start, app.indexOf("}, []);", start));
     // D29: never a switch of the strip — the wall is in the set on screen.
-    expect(show).toContain('wb.dispatch({ type: "revealTerminal", ptyId: id, key: state.activeKey })');
+    expect(show).toContain('wb.dispatch({ type: "revealTerminal", ptyId: id, key: owner ?? drawerScope(state) })');
     // A session's agent terminal is its Agent tab, where its questions are,
     // opened as a tab of the set on screen.
     expect(show).toContain('openSessionPane({ kind: "chat", data: agent.data })');
@@ -67,7 +67,7 @@ describe("terminal attention wiring", () => {
   it("one status vocabulary: the fleet's states reach the tab dots and the sidebar's terminal rows, never a second derivation", () => {
     expect(app).toContain("onStatesChange={setTermStatuses}");
     const describe = app.slice(app.indexOf("const describePane = useCallback("), app.indexOf("// The strip's right-hand cluster"));
-    expect(describe).toContain('if (pane.kind === "terminals") return { status: wallStatus(pane.data.tiles, termStatuses) };');
+    expect(describe).toContain("status: wallStatus(pane.data.tiles, termStatuses)");
     const rows = app.slice(app.indexOf("const sidebarTerminals = useMemo("), app.indexOf("// The memoized sidebar and browser pane"));
     // Rows, the Agent tab's dot and the row spinners all read one helper,
     // the fleet's derivation first, a held plan as needing you.

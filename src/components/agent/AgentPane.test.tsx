@@ -150,7 +150,9 @@ describe("AgentPane", () => {
     const facts = app.slice(app.indexOf("const agentFacts = {"), app.indexOf("};", app.indexOf("const agentFacts = {")));
     expect(facts).toContain("planState: activeAgentPlanState,");
     expect(facts).toContain("fallbackModel: activeAgentModel,");
-    expect(app).toContain("handlers={agentPaneHandlers}");
+    expect(app).toContain("facts={ownFacts}");
+    expect(app).toContain('onRetryReview: () => scopedAction("restore")');
+    expect(app).toContain("setPendingPlanAction({ sessionId: agentSid, action })");
     expect(app).toContain("const agentPaneHandlers = useStableHandlers({");
   });
 

@@ -162,6 +162,7 @@ interface TerminalTabsProps {
    *  wall: the host places it — on this wall while it has room, else in a
    *  new tab — and the new wall data comes back through `wall`. */
   onPlaceTerminal?: (id: string) => void;
+  onExtractTerminal?: (id: string, title?: string) => void;
   onTabsChange: (count: number) => void;
   /** The live terminal ids, whenever that SET changes (not on every cwd or
    *  title update). A host driving a specific terminal — the front door
@@ -420,6 +421,7 @@ export const TerminalTabs = memo(
       wall,
       onWallChange,
       onPlaceTerminal,
+      onExtractTerminal,
       onTabsChange,
       onTabIdsChange,
       onAdopted,
@@ -652,6 +654,8 @@ export const TerminalTabs = memo(
   const tileElsRef = useRef(new Map<string, HTMLElement>());
   const focusIdxRef = useRef(focusIdx);
   focusIdxRef.current = focusIdx;
+  const extractRef = useRef(onExtractTerminal);
+  extractRef.current = onExtractTerminal;
   const onPlaceRef = useRef(onPlaceTerminal);
   onPlaceRef.current = onPlaceTerminal;
   const sessionActionRef = useRef(onSessionAction);
@@ -2000,6 +2004,7 @@ export const TerminalTabs = memo(
   };
   const tileActions = useMemo<TileActions>(
     () => ({
+      onExtract: (id, title) => extractRef.current?.(id, title),
       onPick: (tile, id) => handlersRef.current.showInTile(tile, id),
       onCloseTerminal: (id) => handlersRef.current.requestCloseTerminal(id),
       onNewHere: (tile) => handlersRef.current.newHere(tile),

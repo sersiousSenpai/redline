@@ -22,6 +22,7 @@ import { lazy, memo, Suspense, useCallback, useLayoutEffect, useRef, useState, t
 import { FilePenLine, GitFork, History } from "lucide-react";
 
 import { modeLabel, modelChipLabel } from "./convo/status";
+import { registerCliSlot } from "../../workbench/TerminalLayer";
 import { ResumePill } from "../ResumePill";
 import type { ConvoActions, ConvoFacts } from "./SessionConversation";
 import type { SessionConversationProps } from "./SessionConversation";
@@ -52,7 +53,8 @@ export interface AgentPaneProps extends Omit<SessionConversationProps, "layout" 
 function AgentPane(p: AgentPaneProps) {
   const { terminalId, visible, cliAvailable, onCliView, onFork, ...convo } = p;
   const { harness, projectPath = null, sessionId = null } = p;
-  const [view, setView] = useState<AgentView>("chat");
+  const [view, setView] = useState<AgentView>(() => { try { return localStorage.getItem(`redline.agentView.${terminalId}`) === "cli" ? "cli" : "chat"; } catch { return "chat"; } });
+  useLayoutEffect(() => { if (terminalId) try { localStorage.setItem(`redline.agentView.${terminalId}`, view); } catch { /* storage unavailable */ } }, [terminalId, view]);
   const [cliBox, setCliBox] = useState<HTMLDivElement | null>(null);
   const showingCli = view === "cli" && cliAvailable && !!terminalId;
   // CLI → Chat hands the caret to the field now shown, the Chat view's
@@ -77,8 +79,9 @@ function AgentPane(p: AgentPaneProps) {
   // hands it back, and so does toggling to Chat or losing the PTY.
   useLayoutEffect(() => {
     if (!showingCli || !visible || !cliBox || !terminalId) return;
+    const unregister = registerCliSlot(terminalId, cliBox);
     onCliView({ terminalId, el: cliBox });
-    return () => onCliView(null);
+    return () => { unregister(); onCliView(null); };
   }, [showingCli, visible, cliBox, terminalId, onCliView]);
   const cliReady = cliAvailable && !!terminalId;
   const header = useCallback((facts: ConvoFacts, actions: ConvoActions): ReactNode => (

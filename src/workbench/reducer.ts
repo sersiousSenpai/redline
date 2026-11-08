@@ -41,7 +41,10 @@ import {
   type TabSet,
   type WorkbenchState,
 } from "./model";
+import { placePane, type PaneDropEdge } from "./movePane";
 import { normalizeWall, sameWall } from "./wall";
+import { joinSessionViews, mapSession, revealFocusedViews } from "./sessionLayout";
+import { dockAutomaticWalls, drawerScope } from "./drawer";
 
 // The door draft keys live in model.ts (a leaf persist.ts can read without
 // this module); re-exported for the callers that learnt them here.
@@ -73,6 +76,14 @@ export interface PaneRect {
 export type OpenFileMode = "preview" | "pin" | "tab";
 
 export type WorkbenchAction =
+  | { type: "extractTerminal"; terminalId: string; title?: string }
+  | { type: "linkConversation"; companionId: string; sessionId: string }
+  | { type: "promoteTerminal"; terminalId: string }
+  | { type: "demoteAgent"; paneId: string }
+  | { type: "placePane"; paneId: string; targetId: string; edge: PaneDropEdge }
+  | { type: "drawer"; open?: boolean; maximized?: boolean; height?: number; paneId?: string }
+  | { type: "dockPane"; paneId: string; docked: boolean }
+  | { type: "sessionView"; session: string; paneId?: string }
   | { type: "selectSession"; key: SessionKey; defaults?: DefaultsContext }
   | { type: "rekeySession"; from: SessionKey; to: SessionKey; planTabId?: string }
   | {
@@ -361,7 +372,7 @@ function removePane(node: LayoutNode, paneId: string): LayoutNode | null {
   });
   if (children.length === 0) return null;
   if (children.length === 1) return children[0];
-  return { ...node, children, weights: normalizeWeights(weights, children.length) };
+  return { ...node, children, selected: node.selected === paneId ? paneIdsOf(children[0])[0] : node.selected, weights: normalizeWeights(weights, children.length) };
 }
 
 function equalizeNode(node: LayoutNode): LayoutNode {
@@ -386,10 +397,10 @@ function insertBeside(
   // A node of the split's own direction joins as its children (a merged
   // tab's row beside a pane of a row is one row, not a row in a row).
   const parts: { node: LayoutNode; weight: number }[] =
-    isSplit(leaf) && leaf.direction === direction
+    isSplit(leaf) && !leaf.session && leaf.direction === direction
       ? leaf.children.map((node, i) => ({ node, weight: leaf.weights[i] ?? 1 / leaf.children.length }))
       : [{ node: leaf, weight: 1 }];
-  if (parent && isSplit(parent) && parent.direction === direction && index !== undefined) {
+  if (parent && isSplit(parent) && !parent.session && parent.direction === direction && index !== undefined) {
     const children = parent.children.slice();
     const weights = parent.weights.slice();
     const share = (weights[index] ?? 1 / children.length) / 2;
@@ -679,14 +690,14 @@ function fillDefaults(
   const agent = defaults?.agentTerminalId ?? (launchIdOf(key) ? (ownedPtys(state, key)[0] ?? null) : null);
   const sessionId = sessionIdOf(key);
   const filledBefore = agent !== null && (set.agentsFilled ?? []).includes(agent);
-  if (set.order.length === 0) {
+  if (!set.order.some(id => !set.tabs[id]?.docked)) {
     if (key === HOME_KEY) {
       set = addTab(set, { kind: "door", data: { draftKey: defaults?.draftKey ?? DEFAULT_DOOR_DRAFT_KEY } }, ids()).set;
     } else if (sessionId) {
       set = addTab(set, { kind: "plan", data: { sessionId, version: null } }, ids()).set;
       if (agent && !filledBefore) set = addTab(set, { kind: "chat", data: { source: "agent", terminalId: agent, sessionId } }, ids(), undefined, false).set;
       const tiles = ownedPtys(state, key).filter((p) => p !== agent).slice(0, MAX_WALL_TILES);
-      if (tiles.length) set = addTab(set, { kind: "terminals", data: { tiles, focus: 0, zoomed: null, pinned: [] } }, ids(), undefined, false).set;
+      if (tiles.length && !panesOfKind(set, "terminals").length) set = addTab(set, { kind: "terminals", data: { tiles, focus: 0, zoomed: null, pinned: [] } }, ids(), undefined, false).set;
     } else if (launchIdOf(key) && agent) {
       set = addTab(set, { kind: "chat", data: { source: "agent", terminalId: agent, sessionId: null } }, ids()).set;
     }
@@ -825,7 +836,92 @@ function dropPanesWhere(set: TabSet, drop: (pane: AnyPane) => boolean): TabSet {
 // ── The reducer ────────────────────────────────────────────────────────────
 
 export function reduce(state: WorkbenchState, action: WorkbenchAction): WorkbenchState {
+  let next = reduceAction(state, action);
+  if (next !== state) next = dockAutomaticWalls(next);
+  if (action.type === "revealTerminal") {
+    const wall = Object.values(next.sets).flatMap(set => set ? Object.values(set.panes) : []).find(p => p.kind === "terminals" && p.data.tiles.includes(action.ptyId));
+    const previous = state.sets[state.activeKey];
+    const current = next.sets[state.activeKey];
+    const docked = !!wall && Object.values(next.sets).some(set => set && Object.values(set.tabs).some(tab => tab.docked && paneIdsOf(tab.root).includes(wall.id)));
+    if (docked && previous?.activeTabId && current?.tabs[previous.activeTabId]) next = { ...next, activeKey: state.activeKey, sets: { ...next.sets, [state.activeKey]: { ...current, activeTabId: previous.activeTabId } } };
+    if (wall && docked) next = { ...next, drawer: { open: true, maximized: false, height: next.drawer?.height ?? 280, paneId: wall.id, scope: drawerScope(next) } };
+  }
+  if (action.type === "openSurface" && action.kind === "terminals") {
+    next = { ...next, drawer: { open: true, height: next.drawer?.height ?? 280, maximized: false, scope: drawerScope(next) } };
+  }
+  if (["promoteTerminal", "selectSession", "ensureDefaults", "rekeySession", "openInActive", "openSurface", "followAgent"].includes(action.type)) next = joinSessionViews(next);
+  const set = next.sets[next.activeKey];
+  if (set) {
+    const revealed = revealFocusedViews(set);
+    if (revealed !== set) next = { ...next, sets: { ...next.sets, [next.activeKey]: revealed } };
+  }
+  return next;
+}
+
+function reduceAction(state: WorkbenchState, action: WorkbenchAction): WorkbenchState {
   switch (action.type) {
+    case "extractTerminal": {
+      const stripped = Object.fromEntries(Object.entries(state.sets).map(([key, set]) => [key, set && stripSetTiles(set, id => id === action.terminalId)]));
+      const next = { ...state, sets: stripped };
+      return reduceAction(next, { type: "openTab", pane: { kind: "terminals", data: { tiles: [action.terminalId], focus: 0, zoomed: null, pinned: [] }, titleOverride: action.title || "Terminal" } });
+    }
+    case "linkConversation": {
+      let next = state;
+      for (const key of Object.keys(state.sets) as SessionKey[]) {
+        const set = next.sets[key]!;
+        const chat = Object.values(set.panes).find(p => p.kind === "chat" && p.data.source === "companion" && p.data.companionId === action.companionId);
+        if (!chat || chat.kind !== "chat") continue;
+        next = putSet(next, key, { ...set, panes: { ...set.panes, [chat.id]: { ...chat, data: { ...chat.data, sessionId: action.sessionId } } } });
+        if (!Object.values(set.panes).some(p => p.kind === "plan" && p.data.sessionId === action.sessionId)) next = reduceAction(next, { type: "openTab", key, pane: { kind: "plan", data: { sessionId: action.sessionId, version: null } }, activate: false });
+      }
+      return joinSessionViews(next);
+    }
+    case "promoteTerminal": {
+      const key = state.owners[action.terminalId];
+      if (!key) return state; // Only the managed PTY fleet, never headless helpers.
+      if (Object.values(state.sets).some(set => set && Object.values(set.panes).some(p => p.kind === "chat" && p.data.source === "agent" && p.data.terminalId === action.terminalId))) return state;
+      const result = reduceAction(state, { type: "openTab", key, pane: { kind: "chat", data: { source: "agent", terminalId: action.terminalId, sessionId: sessionIdOf(key) } } });
+      return result.activeKey === key ? result : { ...result, activeKey: state.activeKey };
+    }
+    case "demoteAgent": {
+      const key = (Object.keys(state.sets) as SessionKey[]).find(key => state.sets[key]?.panes[action.paneId]);
+      const pane = key && state.sets[key]?.panes[action.paneId];
+      if (!key || !pane || pane.kind !== "chat" || pane.data.source !== "agent") return state;
+      const next = putSet(state, key, dropPane(state.sets[key]!, pane.id, false));
+      return reduce(next, { type: "revealTerminal", ptyId: pane.data.terminalId });
+    }
+    case "placePane": return placePane(state, action.paneId, action.targetId, action.edge);
+    case "drawer": {
+      const { type: _type, ...changes } = action;
+      return { ...state, drawer: { open: state.drawer?.open ?? false, maximized: state.drawer?.maximized ?? false, height: state.drawer?.height ?? 280, ...state.drawer, ...changes, scope: drawerScope(state) } };
+    }
+    case "dockPane": {
+      const key = (Object.keys(state.sets) as SessionKey[]).find(k => state.sets[k]?.panes[action.paneId]);
+      if (!key) return state;
+      let next = state;
+      let set = next.sets[key]!;
+      let tab = tabHolding(set, action.paneId);
+      if (!tab || set.panes[action.paneId]?.kind !== "terminals") return state;
+      if (isSplit(tab.root)) {
+        next = reduceAction(next, { type: "movePaneToTab", key, paneId: action.paneId });
+        set = next.sets[key]!;
+        tab = tabHolding(set, action.paneId)!;
+      }
+      const tabs = { ...set.tabs, [tab.id]: { ...tab, docked: action.docked } };
+      next = { ...next, sets: { ...next.sets, [key]: { ...set, tabs, activeTabId: action.docked ? set.order.find(id => id !== tab!.id && !tabs[id]?.docked) ?? null : tab.id } } };
+      if (!action.docked) {
+        if (key !== state.activeKey) next = reduceAction(next, { type: "moveTab", from: key, to: state.activeKey, tabId: tab.id });
+        return next;
+      }
+      return { ...next, drawer: { ...next.drawer, open: true, maximized: false, height: next.drawer?.height ?? 280, paneId: action.paneId, scope: drawerScope(next) } };
+    }
+    case "sessionView": {
+      const set = state.sets[state.activeKey];
+      const tab = set && activeTabOf(set);
+      if (!set || !tab) return state;
+      const root = mapSession(tab.root, action.session, action.paneId);
+      return putSet(state, state.activeKey, { ...set, tabs: { ...set.tabs, [tab.id]: { ...tab, root, focusedPaneId: action.paneId ?? tab.focusedPaneId, zoomed: undefined, autoZoomed: undefined } } });
+    }
     case "selectSession": {
       const next = fillDefaults(state, action.key, action.defaults, undefined, undefined);
       if (next.activeKey === action.key && next.mru[0] === action.key) return next;
@@ -930,7 +1026,8 @@ export function reduce(state: WorkbenchState, action: WorkbenchAction): Workbenc
     case "openTab": {
       const key = keyOf(state, action.key);
       const set = setOf(state, key) ?? emptyTabSet();
-      const { set: next } = addTab(set, action.pane, { tabId: action.tabId, paneId: action.paneId }, action.at, action.activate ?? true);
+      const added = addTab(set, action.pane, { tabId: action.tabId, paneId: action.paneId }, action.at, action.activate ?? true);
+      const next = action.pane.kind === "terminals" ? { ...added.set, tabs: { ...added.set.tabs, [added.tabId]: { ...added.set.tabs[added.tabId], docked: false } } } : added.set;
       return putSet(state, key, next);
     }
 
@@ -1017,19 +1114,21 @@ export function reduce(state: WorkbenchState, action: WorkbenchAction): Workbenc
     case "selectTabIndex": {
       const key = keyOf(state, action.key);
       const set = setOf(state, key);
-      if (!set || set.order.length === 0) return state;
-      const index = action.index < 0 || action.index >= set.order.length ? set.order.length - 1 : action.index;
-      const tabId = set.order[index];
+      const order = set?.order.filter(id => !set.tabs[id]?.docked) ?? [];
+      if (!set || order.length === 0) return state;
+      const index = action.index < 0 || action.index >= order.length ? order.length - 1 : action.index;
+      const tabId = order[index];
       return set.activeTabId === tabId ? state : putSet(state, key, { ...set, activeTabId: tabId });
     }
 
     case "cycleTab": {
       const key = keyOf(state, action.key);
       const set = setOf(state, key);
-      if (!set || set.order.length < 2) return state;
-      const i = Math.max(0, set.order.indexOf(set.activeTabId ?? ""));
-      const n = set.order.length;
-      const tabId = set.order[(((i + action.delta) % n) + n) % n];
+      const order = set?.order.filter(id => !set.tabs[id]?.docked) ?? [];
+      if (!set || order.length < 2) return state;
+      const i = Math.max(0, order.indexOf(set.activeTabId ?? ""));
+      const n = order.length;
+      const tabId = order[(((i + action.delta) % n) + n) % n];
       return putSet(state, key, { ...set, activeTabId: tabId });
     }
 
@@ -1187,6 +1286,7 @@ export function reduce(state: WorkbenchState, action: WorkbenchAction): Workbenc
       if ("paneId" in action) {
         const tab = tabHolding(set, action.paneId);
         if (!tab) return state;
+        if (tab.docked) return state;
         if (tab.id === set.activeTabId && tab.focusedPaneId === action.paneId) return state;
         return putSet(state, key, {
           ...set,
@@ -1256,7 +1356,7 @@ export function reduce(state: WorkbenchState, action: WorkbenchAction): Workbenc
         tabs: {
           ...set.tabs,
           [from.id]: { ...from, root, focusedPaneId: left.includes(from.focusedPaneId) ? from.focusedPaneId : left[0] },
-          [tabId]: { id: tabId, root: { pane: action.paneId }, focusedPaneId: action.paneId },
+          [tabId]: { id: tabId, root: { pane: action.paneId }, focusedPaneId: action.paneId, docked: false, sessionDetached: true },
         },
       });
     }

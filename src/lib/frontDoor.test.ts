@@ -262,11 +262,11 @@ describe("chat context wiring", () => {
     // W6: App mounts the room through the chat pane's `CompanionRoom`.
     const start = app.indexOf("<CompanionRoom");
     expect(start).toBeGreaterThan(-1);
-    expect(app.indexOf("<CompanionRoom", start + 1)).toBe(-1);
+    expect(app.match(/<CompanionRoom\b/g)).toHaveLength(2);
     const mount = app.slice(start, app.indexOf("/>", app.indexOf("onSeedConsumed=", start)));
-    expect(mount).toContain('contextFor={async () => chatAttachment(chatId, await gatherContext("chat"))}');
-    expect(mount).toContain("onContextLost={(why) => forgetSent(chatContextSent.current, chatId, why)}");
-    expect(mount).toContain("seedContext={chatSeed?.companionId === chatId ? chatSeed.context : null}");
+    expect(mount).toContain('contextFor={async () => chatAttachment(id, await gatherContext("chat"))}');
+    expect(mount).toContain("onContextLost={why => forgetSent(chatContextSent.current, id, why)}");
+    expect(mount).toContain("seedContext={chatSeed?.companionId === id ? chatSeed.context : null}");
   });
 
   it("a chat started from the composer seeds what was attached as the sentence left", () => {
@@ -400,9 +400,9 @@ describe("a companion chat is a pane, and the one room follows it", () => {
     const chat = readFileSync(join(process.cwd(), "src/workbench/panes/chat.tsx"), "utf8");
     expect(app.match(/<ChatRoom\b/g)).toBe(null);
     expect(chat.match(/<ChatRoom\b/g)).toHaveLength(1);
-    expect(app.match(/<CompanionRoom\b/g)).toHaveLength(1);
-    expect(app).toMatch(/\{chatId && createPortal\(\s*<CompanionRoom\b[\s\S]*?\/>\s*, chatHost\)\}/);
-    expect(app).toContain("<CompanionPane host={chatHost} ctx={ctx} />");
+    expect(app.match(/<CompanionRoom\b/g)).toHaveLength(2);
+    expect(app).toMatch(/\{chatId && !chatPane && createPortal\(\s*<CompanionRoom\b[\s\S]*?\/>\s*, chatHost\)\}/);
+    expect(app).toContain("<CompanionRoom key={id} companionId={id}");
     expect(chat).toContain('<SingletonSlot host={host} name="conversation" active={ctx.visible} />');
     // The pane on screen is the open conversation.
     expect(app).toContain("if (chatPane && chatPane !== chatId) setChatId(chatPane);");
