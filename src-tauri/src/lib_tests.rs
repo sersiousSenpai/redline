@@ -1980,3 +1980,20 @@ fn a_surface_switch_never_waits_for_the_writer() {
         .collect();
     assert_eq!(kinds, ["memory", "browser", "servers", "memory"]);
 }
+
+#[test]
+fn embedded_build_approval_enters_permission_request_for_auto_mode() {
+    let payload = json!({"tool_name":"ExitPlanMode", "tool_input":{}});
+    let approved = answer_for_terminal_build(approval_response("approved"), &payload, true);
+    assert_eq!(approved.hook_specific_output.permission_decision, "ask");
+    assert!(approved.hook_specific_output.updated_input.is_none());
+    let external = answer_for_terminal_build(approval_response("approved"), &payload, false);
+    assert_eq!(external.hook_specific_output.permission_decision, "allow");
+    assert_eq!(external.hook_specific_output.updated_input, Some(json!({})));
+    for decision in [allow_response("paused"), deny_response("revise")] {
+        let expected = decision.hook_specific_output.permission_decision;
+        let response = answer_for_terminal_build(decision, &payload, true);
+        assert_eq!(response.hook_specific_output.permission_decision, expected);
+        assert!(response.hook_specific_output.updated_input.is_none());
+    }
+}

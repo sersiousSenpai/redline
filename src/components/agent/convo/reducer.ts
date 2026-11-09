@@ -25,6 +25,7 @@
 //!   bottom (`trim`).
 
 import type {
+  ActivitySnapshot,
   ConvoAsk,
   ConvoAskOutcome,
   ConvoBatch,
@@ -113,6 +114,8 @@ export interface PlanFact {
 }
 
 export interface ConvoFacts {
+  activity: (Stamped<ActivitySnapshot> & { revisionId: string; observedAt: number }) | null;
+  activityBoundary: EventKey | null;
   bound: Stamped<BoundFact> | null;
   mode: Stamped<ConvoMode> | null;
   model: Stamped<ModelFact> | null;
@@ -158,6 +161,8 @@ export type ConvoAction =
   | { type: "trim" };
 
 const EMPTY_FACTS: ConvoFacts = {
+  activity: null,
+  activityBoundary: null,
   bound: null,
   mode: null,
   model: null,
@@ -256,15 +261,35 @@ function ingest(state: ConvoState, incoming: readonly ConvoEvent[]): ConvoState 
   }
   if (changed.length === 0) return state;
   const seqs = seq ?? state.seq;
+  // Full activity snapshots replace one another, rather than filling the
+  // transcript ring with 100-action payloads at every observation.
+  const latestActivity = [...byId.values()].filter(event => event.kind === "activity")
+    .sort((a, b) => {
+      const ah = /^host:(\d+)$/.exec(a.id), bh = /^host:(\d+)$/.exec(b.id);
+      return b.epoch - a.epoch || (ah && bh ? Number(bh[1]) - Number(ah[1]) : b.ts - a.ts || compareKeys(keyOf(b, seqs), keyOf(a, seqs)));
+    })[0];
+  for (const [id, event] of byId) if (event.kind === "activity" && event !== latestActivity) byId.delete(id);
   const events = [...byId.values()].sort((a, b) => compareKeys(keyOf(a, seqs), keyOf(b, seqs)));
   changed.sort((a, b) => compareKeys(keyOf(a, seqs), keyOf(b, seqs)));
   const facts = applyFacts(state.facts, changed, seqs);
   const sends = absorb(settleSends(state.sends, changed), events);
-  return { ...state, events, seq: seqs, nextSeq, facts, sends };
+  const keptSeq = Object.fromEntries(events.map(event => [event.id, seqs[event.id]]));
+  return { ...state, events, seq: keptSeq, nextSeq, facts, sends };
 }
 
 function sameEvent(a: ConvoEvent, b: ConvoEvent): boolean {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
+}
+
+/** Child updates can share a transcript offset. Host revision identity breaks
+ * same-millisecond ties when subscribe and live channel delivery race. */
+function newerActivity(previous: ConvoFacts["activity"], event: ConvoEvent, key: EventKey): boolean {
+  if (!previous) return true;
+  if (key.epoch !== previous.key.epoch) return key.epoch > previous.key.epoch;
+  const current = /^host:(\d+)$/.exec(event.id);
+  const before = /^host:(\d+)$/.exec(previous.revisionId);
+  if (current && before) return Number(current[1]) >= Number(before[1]);
+  return event.ts > previous.observedAt || (event.ts === previous.observedAt && compareKeys(key, previous.key) >= 0);
 }
 
 /** The sticky facts, each moved only by an event newer than the one that
@@ -280,7 +305,17 @@ function applyFacts(
   for (const event of changed) {
     const key = keyOf(event, seq);
     switch (event.kind) {
+      case "activity":
+        if ((!next.activityBoundary || compareKeys(key, next.activityBoundary) >= 0) && newerActivity(next.activity, event, key) && (!next.bound || next.bound.value.sessionId === event.activity.sessionId))
+          next = { ...next, activity: { key, value: event.activity, revisionId: event.id, observedAt: event.ts } };
+        break;
+      case "epoch":
+        if (!next.activityBoundary || compareKeys(key, next.activityBoundary) > 0)
+          next = { ...next, activityBoundary: key, activity: next.activity && next.activity.value.epoch >= event.epoch ? next.activity : null };
+        break;
       case "bound":
+        if (newer(next.bound, key) && next.activity && next.activity.value.sessionId !== event.sessionId)
+          next = { ...next, activity: null, activityBoundary: key };
         if (newer(next.bound, key))
           next = {
             ...next,

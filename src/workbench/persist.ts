@@ -36,7 +36,7 @@ import {
 } from "./model";
 import type { DiffSource } from "../types";
 import type { WorkbenchStore } from "./store";
-import { joinSessionViews } from "./sessionLayout";
+import { joinSessionViews, normalizeWorkTabs } from "./sessionLayout";
 import { drawerScope, dockAutomaticWalls } from "./drawer";
 
 export const WORKBENCH_KEY = "redline.workbench.v2";
@@ -79,7 +79,7 @@ function parsePane(raw: unknown): AnyPane | null {
       break;
     case "chat":
       if (d.source === "agent" && str(d.terminalId) && d.terminalId) {
-        pane = { id: raw.id, kind: "chat", data: { source: "agent", terminalId: d.terminalId, sessionId: str(d.sessionId) && d.sessionId ? d.sessionId : null } };
+        pane = { id: raw.id, kind: "chat", data: { source: "agent", terminalId: d.terminalId, sessionId: str(d.sessionId) && d.sessionId ? d.sessionId : null, ...(d.view === "chat" || d.view === "cli" ? { view: d.view } : {}) } };
       } else if (d.source === "companion" && str(d.companionId) && d.companionId) {
         pane = { id: raw.id, kind: "chat", data: { source: "companion", companionId: d.companionId, ...(str(d.sessionId) && d.sessionId ? { sessionId: d.sessionId } : {}) } };
       } else return null;
@@ -155,8 +155,8 @@ function parseTab(raw: unknown, panes: Record<string, AnyPane>): Tab | null {
   const zoomed = ids.length > 1 && raw.zoomed === focusedPaneId ? focusedPaneId : undefined;
   // The stage's own zoom (D40) comes back as the stage's, so a wide enough
   // window still clears it.
-  if (zoomed && raw.autoZoomed === true) return { id: raw.id, root, focusedPaneId, zoomed, autoZoomed: true, ...(typeof raw.docked === "boolean" ? { docked: raw.docked } : {}), ...(raw.sessionDetached === true ? { sessionDetached: true } : {}) };
-  return { id: raw.id, root, focusedPaneId, ...(zoomed ? { zoomed } : {}), ...(typeof raw.docked === "boolean" ? { docked: raw.docked } : {}), ...(raw.sessionDetached === true ? { sessionDetached: true } : {}) };
+  if (zoomed && raw.autoZoomed === true) return { id: raw.id, root, focusedPaneId, ...(str(raw.home) && ids.includes(raw.home) ? { home: raw.home } : {}), zoomed, autoZoomed: true, ...(typeof raw.docked === "boolean" ? { docked: raw.docked } : {}), ...(raw.sessionDetached === true ? { sessionDetached: true } : {}) };
+  return { id: raw.id, root, focusedPaneId, ...(str(raw.home) && ids.includes(raw.home) ? { home: raw.home } : {}), ...(zoomed ? { zoomed } : {}), ...(typeof raw.docked === "boolean" ? { docked: raw.docked } : {}), ...(raw.sessionDetached === true ? { sessionDetached: true } : {}) };
 }
 
 function parseClosed(raw: unknown): ClosedTab | null {
@@ -222,7 +222,7 @@ export function parseWorkbench(raw: unknown): WorkbenchState | null {
     for (const [key, value] of Object.entries(raw.sets)) {
       if (!isSessionKey(key)) continue;
       const set = parseSet(value);
-      if (set) sets[key] = set;
+      if (set) sets[key] = normalizeWorkTabs(set);
     }
   }
   if (!sets.home) sets.home = emptyTabSet();

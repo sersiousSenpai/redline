@@ -474,7 +474,7 @@ fn a_card_arms_only_for_a_watched_bound_session() {
     assert_eq!(rx.try_recv().unwrap(), json!({"decision": "allow"}));
     flush_all(&mut term);
     let got = delivered(&batches);
-    assert!(got.ends_with(&["ask_opened".to_string(), "ask_closed".to_string()]), "{got:?}");
+    assert!(got.iter().filter(|k|k.as_str()!="activity").cloned().collect::<Vec<_>>().ends_with(&["ask_opened".to_string(), "ask_closed".to_string()]), "{got:?}");
     let closed = lock(&batches).last().unwrap()["events"].as_array().unwrap().last().cloned().unwrap();
     assert_eq!((closed["askId"].as_str(), closed["outcome"].as_str()), (Some("a3"), Some("allow")));
     assert_eq!(term.answer("a3", |_| Ok((json!({}), "allow"))), None, "answered once");
@@ -644,9 +644,10 @@ fn a_snapshot_is_the_recent_tail_headed_by_its_binding() {
     let (events, has_older) = term.snapshot(ready());
     assert!(has_older);
     assert_eq!(events.first().map(|e| kinds(std::slice::from_ref(e))[0].clone()).as_deref(), Some("bound"), "the binding, though older than the tail");
-    assert_eq!(events.len(), 1 + SNAPSHOT_EVENTS + 1, "bound + 200 + readiness");
+    assert_eq!(events.len(), 1 + SNAPSHOT_EVENTS + 2, "bound + 200 + readiness + activity");
     assert_eq!(events[1].id, "e50");
-    assert_eq!(events.last().unwrap().body, Body::Readiness { ready: true, blocker: None });
+    assert_eq!(events[events.len()-2].body, Body::Readiness { ready: true, blocker: None });
+    assert!(matches!(events.last().unwrap().body, Body::Activity{..}));
 }
 
 #[test]
@@ -771,4 +772,214 @@ fn titles_of_lists_bound_terminals_with_a_title() {
     let titles = titles_of(&state);
     assert_eq!(titles.len(), 1);
     assert_eq!((titles[0].terminal_id.as_str(), titles[0].session_id.as_str(), titles[0].title.as_str()), ("t-named", "s1", "Fix the login flow"));
+}
+
+#[test]
+fn activity_snapshot_survives_ring_eviction_and_timeout_is_not_success() {
+    let mut term = Term::default();
+    term.activity.reset("s", 0);
+    term.activity.fact(activity::Fact::Agent {
+        id: "child".into(),
+        launch: Some("tool".into()),
+        turn: Some("turn".into()),
+        task: Some("Inspect".into()),
+        status: "working".into(),
+        summary: None,
+        ts: 1,
+    });
+    term.emit(vec![ConvoEvent {
+        id: "large".into(),
+        epoch: 0,
+        offset: 2,
+        ts: 2,
+        body: Body::AssistantText {
+            text: "x".repeat(tail::RING_BYTES + 1),
+            model: None,
+        },
+    }]);
+    term.emit(vec![ConvoEvent {
+        id: "small".into(),
+        epoch: 0,
+        offset: 3,
+        ts: 3,
+        body: Body::Thinking,
+    }]);
+    let (snapshot, _) = term.snapshot(None);
+    let Body::Activity { activity } = &snapshot.last().unwrap().body else {
+        panic!("snapshot missing activity")
+    };
+    assert_eq!(
+        activity
+            .agents
+            .iter()
+            .find(|a| a.id == "child")
+            .unwrap()
+            .status,
+        "working"
+    );
+    term.working = true;
+    term.ended_by_host();
+    let s = term.activity.snapshot.as_ref().unwrap();
+    assert!(!s.source_available);
+    assert_eq!(
+        s.agents.iter().find(|a| a.id == "main").unwrap().status,
+        "unknown"
+    );
+    assert_eq!(
+        s.agents.iter().find(|a| a.id == "child").unwrap().status,
+        "working"
+    );
+}
+
+#[test]
+fn linked_child_tail_updates_without_parent_rows_and_does_not_leak_reasoning() {
+    let dir = scratch("child-activity");
+    let path = dir.join("parent.jsonl");
+    std::fs::write(&path, include_str!("fixtures/claude_agents.jsonl")).unwrap();
+    let child = dir.join("parent/subagents/agent-child.jsonl");
+    std::fs::create_dir_all(child.parent().unwrap()).unwrap();
+    let mut source = tail::ClaudeSource::new(path, 0);
+    let mut activity = activity::Activity::default();
+    activity.reset("s", 0);
+    for f in source.poll(1).facts {
+        activity.fact(f);
+    }
+    assert!(
+        !activity
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .agents
+            .iter()
+            .find(|a| a.id == "child")
+            .unwrap()
+            .source_available
+    );
+    std::fs::write(&child,format!("{}\n",json!({"type":"assistant","isSidechain":true,"uuid":"child-final","timestamp":"2026-11-09T00:00:00Z","message":{"id":"child-msg","stop_reason":"end_turn","content":[{"type":"thinking","thinking":"hidden reasoning"},{"type":"text","text":"Found capture flow"}],"usage":{"input_tokens":10,"output_tokens":5}}}))).unwrap();
+    let read = source.poll(2);
+    assert!(
+        read.events.is_empty(),
+        "child prose must not enter parent conversation"
+    );
+    for f in read.facts {
+        activity.fact(f);
+    }
+    let child = activity
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .agents
+        .iter()
+        .find(|a| a.id == "child")
+        .unwrap();
+    assert_eq!(child.status, "completed");
+    assert_eq!(child.summary.as_deref(), Some("Found capture flow"));
+    assert_eq!(child.usage.as_ref().unwrap().total_tokens, Some(15));
+    assert!(child.source_available);
+    let serialized = serde_json::to_string(activity.snapshot.as_ref().unwrap()).unwrap();
+    assert!(!serialized.contains("hidden reasoning"));
+    for f in source.poll(3).facts {
+        activity.fact(f);
+    }
+    assert_eq!(
+        activity
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .agents
+            .iter()
+            .find(|a| a.id == "child")
+            .unwrap()
+            .usage
+            .as_ref()
+            .unwrap()
+            .total_tokens,
+        Some(15)
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn background_command_notifications_never_create_delegated_agents() {
+    let read =
+        tail::ClaudeSource::new(Path::new(FIXTURES).join("task_notification.jsonl"), 0).poll(0);
+    assert!(!read
+        .facts
+        .iter()
+        .any(|f| matches!(f, activity::Fact::Agent { .. })));
+}
+
+#[test]
+fn older_activity_pages_have_stable_equal_timestamp_cursor_and_keep_command() {
+    let mut a = activity::Activity::default();
+    a.reset("s", 0);
+    for i in 0..230 {
+        let id = format!("tool-{i:03}");
+        a.event(
+            "main",
+            &ConvoEvent {
+                id: id.clone(),
+                epoch: 0,
+                offset: i,
+                ts: 1,
+                body: Body::ToolUse {
+                    tool_use_id: id,
+                    name: "Read".into(),
+                    summary: "src/file.rs".into(),
+                },
+            },
+        );
+    }
+    a.event(
+        "main",
+        &ConvoEvent {
+            id: "result".into(),
+            epoch: 0,
+            offset: 231,
+            ts: 2,
+            body: Body::ToolResult {
+                tool_use_id: "tool-000".into(),
+                is_error: false,
+                preview: "file contents".into(),
+            },
+        },
+    );
+    let mut cursor = (i64::MAX, None);
+    let mut ids = Vec::new();
+    loop {
+        let page = a.page(Some("main"), cursor.0, cursor.1.as_deref());
+        if page.actions.is_empty() {
+            break;
+        }
+        let first = &page.actions[0];
+        cursor = (first.action.ts, Some(first.action.id.clone()));
+        ids.extend(page.actions.iter().map(|a| a.action.id.clone()));
+        if !page.has_older {
+            assert_eq!(first.action.detail.as_deref(), Some("src/file.rs"));
+            assert_eq!(first.action.preview.as_deref(), Some("file contents"));
+            break;
+        }
+    }
+    assert_eq!(ids.len(), 230);
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 230);
+}
+
+#[test]
+fn completed_child_cursors_release_capacity_for_later_children() {
+    let dir = scratch("child-cursor-rotation");
+    let path = dir.join("parent.jsonl");
+    std::fs::write(&path, "").unwrap();
+    let mut source = tail::ClaudeSource::new(path.clone(), 0);
+    for i in 0..35 {
+        let id = format!("child{i}");
+        let child = dir.join(format!("parent/subagents/agent-{id}.jsonl"));
+        std::fs::create_dir_all(child.parent().unwrap()).unwrap();
+        std::fs::write(child,format!("{}\n",json!({"type":"assistant","isSidechain":true,"message":{"id":format!("msg{i}"),"stop_reason":"end_turn","content":[{"type":"text","text":"done"}]}}))).unwrap();
+        writeln!(std::fs::OpenOptions::new().append(true).open(&path).unwrap(),"{}",json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":format!("launch{i}"),"content":"launched"}]},"toolUseResult":{"agentId":id,"status":"async_launched","isAsync":true}})).unwrap();
+        let read = source.poll(i);
+        assert!(read.facts.iter().any(|f|matches!(f,activity::Fact::Agent{id:child,status,..} if child==&id && status=="completed")),"child {i} was not observed");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

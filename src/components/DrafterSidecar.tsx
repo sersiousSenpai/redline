@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
+import { useFileDropTarget } from "../hooks/useFileDropTarget";
+import { appendFileContext } from "../lib/fileDropPaths";
 import { useEffect, useRef, useState } from "react";
 
 import type { DraftComment, ThreadMessage } from "../types";
@@ -204,6 +206,8 @@ function DraftCommentCard({
 export function DraftThread({ draftId, commentId }: { draftId: string; commentId: string }) {
   const monochat = useMonochat();
   const [draft, setDraft] = useSharedDraft(`rl.draftThread.${draftId}.${commentId}`);
+  const dropRef = useRef<HTMLDivElement>(null);
+  useFileDropTarget(dropRef, paths => setDraft(current => appendFileContext(current, paths)));
 
   const turn = useAgentTurn<ThreadMessage>({
     surface: "fork",
@@ -305,7 +309,7 @@ export function DraftThread({ draftId, commentId }: { draftId: string; commentId
           retrying={turn.retrying}
         />
       )}
-      <div className="flex items-end gap-1">
+      <div ref={dropRef} className="flex items-end gap-1">
         <textarea
           value={draft}
           onChange={(e) => setDraft(e.target.value)}

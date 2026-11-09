@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
+import { usePlanCommentFocus } from "../hooks/usePlanCommentFocus";
+import { scrollPlanTarget } from "../lib/scrollPlanTarget";
 import {
   memo,
   useCallback,
@@ -595,49 +597,7 @@ function PlanEditorBase({
     editor.commands.bindMarginNoteClick(onHighlightClick ?? null);
   }, [editor, onHighlightClick]);
 
-  // Mirror the external focused-comment state into the extension storage so
-  // the matching decoration gets the `--focused` modifier (and scroll the
-  // highlight into view). Falls back to scrolling the comment's *block* when
-  // there's no in-doc highlight to scroll to — covers comments without a
-  // stored selection and comments whose `blockId` no longer matches any
-  // block in the current revision (orphan case).
-  useEffect(() => {
-    if (!editor) return;
-    editor.commands.focusCommentHighlight(focusedCommentId ?? null);
-    if (!focusedCommentId) return;
-    // Visible acknowledgement of the focus gesture: a brief background flash
-    // on the scrolled-to element. Remove → reflow → re-add so a re-click on
-    // an already-flashed element restarts the animation; a timer clears the
-    // class afterwards so it can't linger on a node the effect never revisits.
-    const flash = (el: HTMLElement) => {
-      el.classList.remove("rl-focus-flash");
-      void el.offsetWidth;
-      el.classList.add("rl-focus-flash");
-      window.setTimeout(() => el.classList.remove("rl-focus-flash"), 1300);
-    };
-    const dom = editor.view.dom.querySelector(
-      `[data-comment-id="${cssEscape(focusedCommentId)}"]`,
-    );
-    if (dom instanceof HTMLElement) {
-      dom.scrollIntoView({ block: "center", behavior: "smooth" });
-      flash(dom);
-      return;
-    }
-    const target = (comments ?? []).find((c) => c.id === focusedCommentId);
-    const targetBlockId = target?.blockId;
-    if (!targetBlockId) return;
-    let scrolled = false;
-    editor.state.doc.forEach((node, pos) => {
-      if (scrolled) return;
-      if (node.attrs?.blockId !== targetBlockId) return;
-      const dom = editor.view.nodeDOM(pos);
-      if (dom instanceof HTMLElement) {
-        dom.scrollIntoView({ block: "center", behavior: "smooth" });
-        flash(dom);
-        scrolled = true;
-      }
-    });
-  }, [editor, focusedCommentId, focusNonce, comments]);
+  usePlanCommentFocus(editor, comments, focusedCommentId, focusNonce);
 
   // Click on any highlight → fire the parent's callback. Re-binds when the
   // parent's handler identity changes so a stale closure can't capture an
@@ -669,7 +629,7 @@ function PlanEditorBase({
     const at = editor.view.domAtPos(m.from);
     const el =
       at.node instanceof HTMLElement ? at.node : at.node.parentElement;
-    el?.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (el) scrollPlanTarget(el);
   }, [editor]);
 
   const runSearch = useCallback(
@@ -734,16 +694,6 @@ function PlanEditorBase({
       <EditorContent editor={editor} />
     </div>
   );
-}
-
-/** Minimal CSS.escape polyfill — Tauri WebViews support it but TS lib defs
- *  may flag it as `any`. Comment ids are `c-NNN`, so plain concatenation is
- *  safe; this keeps the query bulletproof if the id format ever changes. */
-function cssEscape(s: string): string {
-  if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
-    return CSS.escape(s);
-  }
-  return s.replace(/["\\\n]/g, "\\$&");
 }
 
 /** The document surface reconciles a large tree, so it is memoized: a divider

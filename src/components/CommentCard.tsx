@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
+import { feedbackDraftKey, useFeedbackDraft } from "../hooks/useFeedbackDraft";
 import { researchStatus } from "../lib/planSearch";
 import { memo, useEffect, useRef, useState } from "react";
 import type { Comment, CommentStatus, UpdateCommentRequest } from "../types";
@@ -53,10 +54,10 @@ interface CommentCardProps {
   onAcceptSuggestion?: (comment: Comment) => void;
   /** Reopen this resolution, optionally attaching a follow-up note that rides
    *  back to Claude (as continuity) on the next Submit. */
-  onReopen: (id: string, note?: string) => void;
+  onReopen: (id: string, note?: string) => unknown;
   /** Promote a question into a plan-driving directive — the reviewer resolved
    *  their question into a decision Claude must apply. */
-  onPromote: (id: string, directive: string) => void;
+  onPromote: (id: string, directive: string) => unknown;
   /** True while a submit_review / approve_plan invoke is mid-flight. The only
    *  state that should disable Accept/Reopen — outside of this brief window,
    *  including the entire "Claude is revising" wait, resolution is always
@@ -181,9 +182,10 @@ export const CommentCard = memo(function CommentCard({
   // read-only — it anchors the selection and must not change.
   const canEditDraft =
     !!onUpdate && comment.status === "draft" && !comment.author;
-  const [editOpen, setEditOpen] = useState(false);
-  const [bodyDraft, setBodyDraft] = useState("");
-  const [revisedDraft, setRevisedDraft] = useState("");
+  const draftKey = feedbackDraftKey("comment", sessionId, comment.id);
+  const [editOpen, setEditOpen] = useFeedbackDraft(`${draftKey}.editOpen`, false);
+  const [bodyDraft, setBodyDraft, clearBodyDraft] = useFeedbackDraft(`${draftKey}.body`, comment.body === "(edit)" ? "" : comment.body);
+  const [revisedDraft, setRevisedDraft, clearRevisedDraft] = useFeedbackDraft(`${draftKey}.revised`, comment.edit?.revised ?? "");
   // The text just saved here, shown until the `comment` prop catches up: the
   // comments-changed reload lands a beat after Save, and the old text used to
   // flash back in between. Any change to the prop's text clears it (by value —
@@ -195,8 +197,6 @@ export const CommentCard = memo(function CommentCard({
   const body = pendingEdit?.body ?? comment.body;
   const edit = pendingEdit?.edit ?? comment.edit;
   const openEdit = () => {
-    setBodyDraft(body === "(edit)" ? "" : body);
-    setRevisedDraft(edit?.revised ?? "");
     setCollapsed(false);
     setEditOpen(true);
   };
@@ -210,7 +210,8 @@ export const CommentCard = memo(function CommentCard({
     setEditOpen(false);
     void Promise.resolve(onUpdate?.(comment.id, update)).then((landed) => {
       if (landed === false) setPendingEdit(null);
-    });
+      else { clearBodyDraft(); clearRevisedDraft(); }
+    }).catch(err => { setPendingEdit(null); console.error("failed to edit feedback", err); });
   };
   // Edit-kind: the revised text is the payload, the note is optional.
   // Everything else: the body is the payload.
@@ -220,36 +221,41 @@ export const CommentCard = memo(function CommentCard({
 
   // Inline "reopen with a follow-up note" composer. Seeded from any pending
   // note so reopening an already-reopened card edits the same note.
-  const [reopenOpen, setReopenOpen] = useState(false);
-  const [noteDraft, setNoteDraft] = useState(comment.reopenNote ?? "");
+  const [reopenOpen, setReopenOpen] = useFeedbackDraft(`${draftKey}.reopenOpen`, false);
+  const [noteDraft, setNoteDraft, clearNoteDraft] = useFeedbackDraft(`${draftKey}.noteDraft`, comment.reopenNote ?? "");
   // Collapsed-by-default trail of earlier reopen rounds.
   const [historyOpen, setHistoryOpen] = useState(false);
   const openReopen = () => {
-    setNoteDraft(comment.reopenNote ?? "");
     setCollapsed(false);
     setReopenOpen(true);
   };
-  const confirmReopen = () => {
-    onReopen(comment.id, noteDraft.trim() || undefined);
-    setReopenOpen(false);
+  const confirmReopen = async () => {
+    try {
+      if (await onReopen(comment.id, noteDraft.trim() || undefined) === false) return;
+      clearNoteDraft(); setReopenOpen(false);
+    } catch (err) { console.error("failed to reopen feedback", err); }
   };
 
   // "Make this a change" — promote a question into a directive. Seeded from any
   // pending note (e.g. a decision escalated from the Discuss thread) so the
   // reviewer just confirms. Unlike a reopen note, the directive is required.
-  const [promoteOpen, setPromoteOpen] = useState(false);
-  const [directiveDraft, setDirectiveDraft] = useState(comment.reopenNote ?? "");
+  const [promoteOpen, setPromoteOpen] = useFeedbackDraft(`${draftKey}.promoteOpen`, false);
+  const [directiveDraft, setDirectiveDraft, clearDirectiveDraft] = useFeedbackDraft(`${draftKey}.directiveDraft`, comment.reopenNote ?? "");
   const openPromote = () => {
-    setDirectiveDraft(comment.reopenNote ?? "");
     setCollapsed(false);
     setPromoteOpen(true);
   };
-  const confirmPromote = () => {
+  const confirmPromote = async () => {
     const directive = directiveDraft.trim();
     if (!directive) return;
-    onPromote(comment.id, directive);
-    setPromoteOpen(false);
+    try {
+      if (await onPromote(comment.id, directive) === false) return;
+      clearDirectiveDraft(); setPromoteOpen(false);
+    } catch (err) { console.error("failed to promote feedback", err); }
   };
+  useEffect(() => {
+    if (editOpen || reopenOpen || promoteOpen) setCollapsed(false);
+  }, [editOpen, reopenOpen, promoteOpen]);
   // Edit comments default to a compact one-line word-diff; the full
   // before/after is one click away. Keeps a flurry of small edits from
   // flooding the pane.

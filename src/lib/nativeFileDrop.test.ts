@@ -192,6 +192,24 @@ describe("native file drop router", () => {
     expect(b.onHover.mock.calls).toEqual([[true], [false]]);
   });
 
+  it("supplies the same scoped highlight for every registered surface", async () => {
+    const a = target("terminal");
+    const b = target("composer");
+    await settle();
+    expect(a.el.hasAttribute("data-file-drop-target")).toBe(true);
+    stack = [a.el];
+    native({ type: "enter", paths: ["/tmp/a"], position: at });
+    expect(a.el.classList.contains("is-drop-target")).toBe(true);
+    stack = [b.el];
+    native({ type: "over", position: at });
+    expect(a.el.classList.contains("is-drop-target")).toBe(false);
+    expect(b.el.classList.contains("is-drop-target")).toBe(true);
+    native({ type: "drop", paths: ["/tmp/a"], position: at });
+    expect(b.el.classList.contains("is-drop-target")).toBe(false);
+    unregister.splice(0).forEach(un => un());
+    expect(a.el.hasAttribute("data-file-drop-target")).toBe(false);
+  });
+
   it("clears a target's hover when it unregisters mid-drag", async () => {
     const a = target("a");
     await settle();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
-//! Turns file-promise drags onto the main webview into real files.
+//! Resolves modern file URLs and file-promise drags onto the main webview.
 //!
 //! A screenshot's floating thumbnail doesn't exist on disk yet. Its drag
 //! carries an `NSFilePromise` ("I will write it wherever you tell me") rather
@@ -14,7 +14,8 @@
 //! main webview only, a drag from another app that carries no file paths is
 //! still handed to wry first (its empty `drop` ends every hover), and then:
 //!
-//! - its promises are received into `<cache>/drops/<millis>/`, and once every
+//! - `public.file-url` items are read as NSURLs and delivered as real paths;
+//! - otherwise its promises are received into `<cache>/drops/<millis>/`, and once every
 //!   promised file has landed (or `PROMISE_TIMEOUT` passes with at least one
 //!   in) the paths go to the frontend as `PROMISED_DROP_EVENT`, positioned
 //!   where the drop happened, so the drop router (src/lib/nativeFileDrop.ts)
@@ -319,6 +320,12 @@ mod native {
                 types.push(promised);
             }
         }
+        // wry 0.55 only reads the legacy filenames type. A source may offer
+        // only public.file-url; AppKit must still invite this view to accept it.
+        let file_url = NSString::from_str("public.file-url");
+        if !types.contains(&file_url) {
+            types.push(file_url);
+        }
         view.registerForDraggedTypes(&NSArray::from_retained_slice(&types));
         tracing::info!(class = %name, "promised_drop: resolving file promises dropped on the main webview");
     }
@@ -387,9 +394,7 @@ mod native {
             return None;
         }
         let pasteboard = info.draggingPasteboard();
-        #[allow(deprecated)]
-        let files = NSArray::from_slice(&[unsafe { NSFilenamesPboardType }]);
-        if pasteboard.availableTypeFromArray(&files).is_some() {
+        if wry_reads_files(&pasteboard) {
             return None;
         }
         let at = info.draggingLocation();
@@ -400,9 +405,56 @@ mod native {
         Some((pasteboard, position))
     }
 
+    /// If wry can deliver paths, let it do so once. Merely advertising the
+    /// legacy type is insufficient: some sources return an empty filenames
+    /// list but still carry usable public.file-url objects.
+    fn wry_reads_files(pasteboard: &NSPasteboard) -> bool {
+        #[allow(deprecated)]
+        let legacy = unsafe { NSFilenamesPboardType };
+        pasteboard
+            .propertyListForType(legacy)
+            .and_then(|value| value.downcast::<NSArray>().ok())
+            .is_some_and(|paths| !paths.is_empty())
+    }
+
+    /// AppKit decodes percent escapes and file-reference URLs for us. Reading
+    /// NSURL objects also preserves multiple items; stringForType alone only
+    /// returns the first. Web links are not local attachments.
+    fn file_url_paths(pasteboard: &NSPasteboard) -> Vec<PathBuf> {
+        let classes = NSArray::<AnyClass>::from_slice(&[NSURL::class()]);
+        // SAFETY: NSURL implements NSPasteboardReading; no options asks for
+        // the documented defaults. Each returned object is checked below.
+        let objects = unsafe { pasteboard.readObjectsForClasses_options(&classes, None) };
+        let mut paths = Vec::new();
+        for item in objects.iter().flat_map(|items| items.iter()) {
+            let Ok(url) = item.downcast::<NSURL>() else {
+                continue;
+            };
+            if !url.isFileURL() {
+                continue;
+            }
+            if let Some(path) = url.filePathURL().and_then(|file| file.path()) {
+                let path = PathBuf::from(path.to_string());
+                if path.is_absolute() && !paths.contains(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        paths
+    }
+
     /// Start turning what the drag carried into files. False when it carried
     /// nothing that could become one.
     fn resolve(hook: &'static Hook, pasteboard: &NSPasteboard, position: DropPosition) -> bool {
+        let paths = file_url_paths(pasteboard);
+        if !paths.is_empty() {
+            tracing::debug!(
+                files = paths.len(),
+                "promised_drop: delivering public.file-url fallback"
+            );
+            deliver(hook, paths, position);
+            return true;
+        }
         let classes = NSArray::<AnyClass>::from_slice(&[NSFilePromiseReceiver::class()]);
         // SAFETY: `NSFilePromiseReceiver` implements `NSPasteboardReading`,
         // and no options is the documented default.
@@ -596,6 +648,92 @@ mod native {
             assert!(defining_class(&NSObject::new(), sel!(performDragOperation:)).is_none());
         }
 
+        #[test]
+        fn modern_file_url_pasteboard_decodes_real_paths() {
+            autoreleasepool(|_| {
+                // Unique pasteboards never replace the user's clipboard.
+                let board = NSPasteboard::pasteboardWithUniqueName();
+                board.clearContents();
+                assert!(board.setString_forType(
+                    &NSString::from_str("file:///tmp/a%20file%20%23%25%E2%9C%93.txt"),
+                    &NSString::from_str("public.file-url"),
+                ));
+                // AppKit may synthesize the legacy filenames type for a
+                // private pasteboard; exercise the modern decoder directly.
+                // This proves decoding, not real-drag AppKit delivery.
+                assert_eq!(
+                    file_url_paths(&board),
+                    vec![PathBuf::from("/tmp/a file #%✓.txt")]
+                );
+                board.clearContents();
+            });
+        }
+
+        #[test]
+        fn modern_urls_keep_multiple_files_and_ignore_web_links() {
+            use objc2_app_kit::NSPasteboardWriting;
+            autoreleasepool(|_| {
+                let board = NSPasteboard::pasteboardWithUniqueName();
+                board.clearContents();
+                let a = NSURL::fileURLWithPath(&NSString::from_str("/tmp/first file.txt"));
+                let b = NSURL::fileURLWithPath(&NSString::from_str("/tmp/second.txt"));
+                let web =
+                    NSURL::URLWithString(&NSString::from_str("https://example.com/page")).unwrap();
+                let objects: Vec<&ProtocolObject<dyn NSPasteboardWriting>> = vec![
+                    ProtocolObject::from_ref(&*a),
+                    ProtocolObject::from_ref(&*b),
+                    ProtocolObject::from_ref(&*web),
+                ];
+                assert!(board.writeObjects(&NSArray::from_slice(&objects)));
+                assert_eq!(
+                    file_url_paths(&board),
+                    vec![
+                        PathBuf::from("/tmp/first file.txt"),
+                        PathBuf::from("/tmp/second.txt")
+                    ]
+                );
+                board.clearContents();
+                assert!(file_url_paths(&board).is_empty());
+            });
+        }
+
+        #[test]
+        fn legacy_files_bypass_fallback_even_when_modern_url_is_present() {
+            autoreleasepool(|_| {
+                let board = NSPasteboard::pasteboardWithUniqueName();
+                board.clearContents();
+                assert!(board.setString_forType(
+                    &NSString::from_str("file:///tmp/file.txt"),
+                    &NSString::from_str("public.file-url")
+                ));
+                #[allow(deprecated)]
+                let legacy = unsafe { NSFilenamesPboardType };
+                let files = NSArray::from_slice(&[&*NSString::from_str("/tmp/file.txt")]);
+                // SAFETY: the legacy filenames property list is an array of NSString paths.
+                assert!(unsafe { board.setPropertyList_forType(&files, legacy) });
+                assert!(wry_reads_files(&board));
+                board.clearContents();
+            });
+        }
+
+        #[test]
+        fn an_empty_legacy_filenames_list_does_not_block_fallback() {
+            autoreleasepool(|_| {
+                let board = NSPasteboard::pasteboardWithUniqueName();
+                board.clearContents();
+                #[allow(deprecated)]
+                let legacy = unsafe { NSFilenamesPboardType };
+                let files = NSArray::<NSString>::new();
+                // SAFETY: an empty NSString array is a valid filenames list.
+                assert!(unsafe { board.setPropertyList_forType(&files, legacy) });
+                assert!(board
+                    .availableTypeFromArray(&NSArray::from_slice(&[legacy]))
+                    .is_some());
+                assert!(!wry_reads_files(&board));
+                board.clearContents();
+            });
+        }
+
         /// A 1×1 RGBA PNG.
         const ONE_PIXEL_PNG: &[u8] = &[
             0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48,
@@ -708,7 +846,10 @@ mod tests {
         // A drop that already delivered has nothing left to give up on.
         let mut done = Arrivals::default();
         done.expect(1);
-        assert_eq!(done.settle(Some("/d/a.png".into())), Some(vec!["/d/a.png".into()]));
+        assert_eq!(
+            done.settle(Some("/d/a.png".into())),
+            Some(vec!["/d/a.png".into()])
+        );
         assert!(!done.abandon());
     }
 

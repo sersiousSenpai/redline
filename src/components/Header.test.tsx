@@ -64,7 +64,7 @@ describe("the top bar (RLTopBar)", () => {
     const kids = [...bar.children] as HTMLElement[];
     expect(kids).toHaveLength(5);
     expect(kids[0].getAttribute("aria-label")).toBe("Hide sidebar");
-    expect(bar.style.paddingLeft).toBe("247px");
+    expect(bar.style.paddingLeft).toBe("84px");
     expect(bar.querySelector(".rl-topbar-title")).toBeNull();
     expect(bar.textContent).not.toMatch(/Auth plan|redline/);
     expect(kids[1].className).toBe("rl-topbar-centre");

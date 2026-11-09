@@ -51,6 +51,7 @@
   color: var(--color-ink-4);
   cursor: pointer;
 }
+.rl-sb-collapse { margin-left: auto; }
 .rl-sb-place:hover { background: var(--color-fill-1); color: var(--color-ink-2); }
 /* The current Place wears the row-selection fill, as a selected row does. */
 .rl-sb-place[aria-current] { background: var(--color-fill-2); color: var(--color-ink); }

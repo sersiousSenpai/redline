@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
+import { terminalDropText } from "../lib/fileDropPaths";
 import { dropListener } from "../lib/dropListener";
 import { scheduleAttach } from "../lib/attachStagger";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
@@ -98,16 +99,6 @@ export function viewportAtBottom(term: { buffer: { active: { viewportY: number; 
 export function keepBottom(term: { buffer: { active: { viewportY: number; baseY: number } }; scrollToBottom(): void }, wasAtBottom: boolean): void {
   if (wasAtBottom && !viewportAtBottom(term)) term.scrollToBottom();
 }
-
-function shellQuote(p: string): string {
-  return `'${p.replace(/'/g, `'\\''`)}'`;
-}
-
-// No quoting holds a control character: typed at the prompt, a newline in a
-// file name is Enter. A name like that (one another app chose for a file it
-// promised) is never typed.
-// eslint-disable-next-line no-control-regex
-const CONTROL_CHAR = /[\u0000-\u001f\u007f]/;
 
 // Per-id ordering covers spawn/attach/detach/kill. Unmount releases the view,
 // preserving the shell for StrictMode, HMR and full webview reloads; only an
@@ -701,9 +692,8 @@ export const TerminalView = memo(function TerminalView({
     // us real absolute paths instead. Type them quoted at the prompt (no
     // Enter, so they're editable).
     const unregisterDrop = registerFileDropTarget(host, (dropped) => {
-      const paths = dropped.filter((p) => !CONTROL_CHAR.test(p));
-      if (!visibleRef.current || paths.length === 0) return;
-      const text = paths.map(shellQuote).join(" ") + " ";
+      const text = terminalDropText(dropped);
+      if (!visibleRef.current || !text) return;
       onUserInputRef.current?.(id);
       void invoke("pty_write", { id, data: text }).catch(() => {});
       termRef.current?.focus();
@@ -1050,7 +1040,7 @@ export const TerminalView = memo(function TerminalView({
         display: visible ? "block" : "none",
       }}
     >
-      <div ref={hostRef} className="h-full w-full" />
+      <div ref={hostRef} className="h-full w-full" data-file-drop-hint="Drop to paste the path" />
     </div>
   );
 });

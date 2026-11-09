@@ -6,18 +6,10 @@
 //! ready card's counts, and the composer's model chip. Pure — the reducer's
 //! view (./reducer.ts) and the terminal's derived state in, strings out.
 //!
-//! **The working row, first match wins:**
-//! 1. *Needs you* — an ask is open (or the terminal's own hook says so).
-//! 2. *A tool verb* — "Reading docs/x.md", the step running now.
-//! 3. *Writing the plan* — plan mode, and the turn has already said what it
-//!    will do: the plan is one tool call the transcript shows only once it is
-//!    whole, so whatever follows (a thought included) is composing it.
-//! 4. *Thinking* — the newest thing the turn did was think.
-//! 5. *Writing the plan* — plan mode, a turn running, no tool running and no
-//!    plan proposed yet: the model is composing it.
-//! 6. *Plan ready* — the latest turn proposed a plan nobody has answered.
-//!
-//! A running turn that matches none of these is just *Working*.
+//! Status prefers a reported ask/review hold, then an observed tool or
+//! thinking marker. Otherwise the fallback is Working. Plan mode and prose
+//! do not establish that the agent is writing a plan. Independent child
+//! lifecycle and usage are rendered from the activity snapshot.
 
 import { resolveFileLink } from "../../../lib/fileLinks";
 import { foldSteps, type StepRow } from "../../../lib/replySteps";
@@ -59,8 +51,8 @@ const TOOLS: Record<string, ToolWords> = {
   exec_command: { present: "Running", past: "Ran", target: "text", group: "run" },
   WebFetch: { present: "Fetching", past: "Fetched", target: "url", group: "web" },
   WebSearch: { present: "Searching the web for", past: "Searched the web for", target: "text", group: "search-web" },
-  Task: { present: "Running an agent:", past: "Ran an agent:", target: "text", group: "agent" },
-  Agent: { present: "Running an agent:", past: "Ran an agent:", target: "text", group: "agent" },
+  Task: { present: "Starting an agent:", past: "Started an agent:", target: "text", group: "agent" },
+  Agent: { present: "Starting an agent:", past: "Started an agent:", target: "text", group: "agent" },
   TodoWrite: { present: "Updating the todo list", past: "Updated the todo list", target: "none", group: "other" },
   Skill: { present: "Using the skill", past: "Used the skill", target: "text", group: "other" },
 };
@@ -159,6 +151,7 @@ export function toolRows(
   const row = (tool: ToolItem, more = 0, steps: ToolItem[] = [tool]): ToolRow => {
     const phrase = toolPhrase(tool.name, tool.summary, "past", options.projectPath);
     const words = wordsFor(tool.name);
+    if (words.group === "agent" && tool.status !== "done") phrase.verb = "Requested an agent:";
     const target = oneLine(tool.summary).trim();
     const path =
       words.target === "path" && (words.group === "read" || words.group === "edit") && target && !/\s/.test(target)
@@ -195,16 +188,17 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
  *  steps added up to, in the order each kind first appeared. Files count
  *  once however often they were touched. */
 export function stepsSummary(items: readonly TurnItem[]): string | null {
-  const groups = new Map<ToolWords["group"], { calls: number; targets: Set<string> }>();
+  const groups = new Map<ToolWords["group"], { calls: number; targets: Set<string>; confirmed: number }>();
   for (const item of items) {
     if (item.kind !== "tool" || isCardTool(item.name)) continue;
     const group = wordsFor(item.name).group;
-    const entry = groups.get(group) ?? { calls: 0, targets: new Set<string>() };
+    const entry = groups.get(group) ?? { calls: 0, targets: new Set<string>(), confirmed: 0 };
     entry.calls++;
+    if (item.status === "done") entry.confirmed++;
     entry.targets.add(oneLine(item.summary));
     groups.set(group, entry);
   }
-  const phrase = (group: ToolWords["group"], { calls, targets }: { calls: number; targets: Set<string> }) => {
+  const phrase = (group: ToolWords["group"], { calls, targets, confirmed }: { calls: number; targets: Set<string>; confirmed: number }) => {
     switch (group) {
       case "read":
         return `read ${plural(targets.size, "file", "files")}`;
@@ -219,7 +213,7 @@ export function stepsSummary(items: readonly TurnItem[]): string | null {
       case "search-web":
         return calls === 1 ? "searched the web" : `searched the web ${calls} times`;
       case "agent":
-        return `ran ${plural(calls, "agent", "agents")}`;
+        return confirmed === calls ? `started ${plural(calls, "agent", "agents")}` : `requested ${plural(calls, "agent launch", "agent launches")}`;
       default:
         return `used ${plural(calls, "tool", "tools")}`;
     }
@@ -349,18 +343,9 @@ export function workingStatus(
       const phrase = toolPhrase(tool.name, tool.summary, "present", options.projectPath);
       return { kind: "tool", label: phrase.target ? `${phrase.verb} ${phrase.target}` : phrase.verb, since };
     }
-    // In plan mode the plan is one tool call the transcript only shows once
-    // it is whole, so after the turn has said what it will do, the model is
-    // composing it — a thought between there and the plan is part of that.
-    // A plan approved (the session says it is building, or this turn's own
-    // plan came back approved) is being built, whatever mode the transcript
-    // last named: the CLI leaves plan mode without a line saying so until
-    // its next turn, and "Writing the plan" over a build is a lie.
-    const building = options.building || turn.items.some((item) => item.kind === "plan" && item.plan.outcome === "approved");
-    const said = turn.items.some((item) => item.kind === "prose");
-    if (view.mode === "plan" && said) return building ? { kind: "working", label: "Building", since } : { kind: "writing-plan", label: "Writing the plan", since };
+    if (options.building) return { kind: "working", label: "Building", since };
+    // Prose and plan mode do not prove which action the agent is taking.
     if (turn.items[turn.items.length - 1]?.kind === "thinking") return { kind: "thinking", label: "Thinking", since };
-    if (view.mode === "plan") return building ? { kind: "working", label: "Building", since } : { kind: "writing-plan", label: "Writing the plan", since };
   }
   if (held) return { kind: "plan-ready", label: "Plan ready", since: null };
   if (turn || options.term === "working") return { kind: "working", label: "Working", since };

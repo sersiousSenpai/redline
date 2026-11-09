@@ -53,6 +53,8 @@
 //! and every command App invoked that the fake backend has no handler for.
 //! There are no reference boards for the workbench: nothing is composited.
 
+import { CHAIN_SCENES, chainDrives } from "./chain-visual-scenes.mjs";
+import { ACTIVITY_SCENES, activityDrives } from "./activity-visual-scenes.mjs";
 import { createServer } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -76,7 +78,7 @@ function flag(name, fallback) {
   return v && !v.startsWith("--") ? v : true;
 }
 const list = (v) => String(v).split(",").map((s) => s.trim()).filter(Boolean);
-const ALL_SCENES = ["home", "door-tab", "plan", "agent", "agent-cli", "browser", "browser-newtab", "sidebar", "chat", "sidebar-click", "door-recents", "tour", "tour-no-wall", "tile", "drafter", "rail-plan-discussion", "rail-plan-talk", "rail-plan-files", "rail-plan-changes", "rail-browser-talk", "rail-browser-files", "rail-browser-changes", "rail-folded", "quick-open", "file-pane", "rail-file-talk", "rail-home-talk", "plan-split-door", "split-plan-browser", "split-three", "split-two-walls", "merge-drop", "plan-detached", "door-min", "door-under-browser"];
+const ALL_SCENES = [...CHAIN_SCENES, ...ACTIVITY_SCENES, "home", "door-tab", "plan", "agent", "agent-cli", "browser", "browser-newtab", "sidebar", "chat", "sidebar-click", "door-recents", "tour", "tour-no-wall", "tile", "drafter", "rail-plan-discussion", "rail-plan-talk", "rail-plan-files", "rail-plan-changes", "rail-browser-talk", "rail-browser-files", "rail-browser-changes", "rail-folded", "quick-open", "file-pane", "rail-file-talk", "rail-home-talk", "plan-split-door", "split-plan-browser", "split-three", "split-two-walls", "merge-drop", "plan-detached", "door-min", "door-under-browser"];
 const SCENES = list(flag("scene", ALL_SCENES.join(",")));
 const THEMES = list(flag("theme", "aurora"));
 const sizeFlag = flag("size", null);
@@ -97,6 +99,8 @@ for (const s of SCENES) if (!ALL_SCENES.includes(s)) throw new Error(`Unknown sc
  *  scene that reads best at one size, the sizes it runs at when --size is
  *  not given. */
 const SCENE = {
+  ...Object.fromEntries(CHAIN_SCENES.map(scene => [scene, { board: "workbench" }])),
+  ...Object.fromEntries(ACTIVITY_SCENES.map(scene => [scene, { board: "activity" }])),
   home: { board: "workbench" },
   "door-tab": { board: "workbench" },
   plan: { board: "workbench" },
@@ -161,7 +165,7 @@ const SELECT_PLAN = [
 // Agent tab comes along from its terminal's row under it.
 const OPEN_AGENT = [
   ...SELECT_PLAN,
-  { do: "click", css: [".rl-sb .rl-session-row .rl-sb-term-row"], why: "the roadmap's agent terminal, under its row: its Agent tab" },
+  { do: "click", css: [".rl-session-view-tabs button[data-tour=agent-tab]", ".rl-sb .rl-session-row .rl-sb-term-row"], why: "the roadmap's agent terminal, under its row: its Agent tab" },
   { do: "waitFor", expr: "!!document.querySelector('.rl-agent-pane .rl-convo')", timeout: 15000, why: "the session's conversation in the Agent pane" },
 ];
 /** The tab body on screen. */
@@ -195,6 +199,7 @@ const PLAN_FILES = [
   { do: "click", within: ".rl-rail", text: "jobs", up: ".rl-file-row", why: "open src/jobs" },
 ];
 const DRIVES = {
+  ...activityDrives(OPEN_AGENT),
   "rail-plan-discussion": [...SELECT_PLAN, ...RAIL_TAB("discussion"), { do: "waitFor", expr: "!!document.querySelector('.rl-rail[data-rail-tab=discussion] .rl-fb-pile')", timeout: 8000, why: "the Discussion piles" }],
   "rail-plan-talk": [...SELECT_PLAN, ...RAIL_TAB("talk")],
   "rail-plan-files": PLAN_FILES,
@@ -418,7 +423,7 @@ const DRIVES = {
     { do: "waitFor", expr: "document.querySelectorAll('.rl-sb .rl-sb-dots').length === 1 && !!document.querySelector('.rl-sb .rl-session-row > .rl-sb-dots')", timeout: 3000, why: "its ⋯ alone is out, at the row's far edge (D37)" },
     { do: "snapshot", name: "hover", why: "a hovered plan row: the chip, then its ⋯" },
     { do: "eval", expr: "(() => { const h = document.querySelector('.rl-sb .rl-sb-part[data-part=chats] > .rl-sb-part-toggle'); if (h && h.getAttribute('aria-expanded') === 'false') h.click(); })()", why: "open Chats (closed until opened)" },
-    { do: "rightClick", within: ".rl-sb .rl-sb-part[data-part=chats]", text: CHAT_ROW, up: "button", why: "right-click the chat's row" },
+    { do: "rightClick", within: ".rl-sb", text: CHAT_ROW, up: "button", why: "right-click the chat's row" },
     { do: "waitFor", expr: "[...document.querySelectorAll('.rl-row-menu .rl-row-menu-label')].map(l => l.textContent).join() === 'Open chat,Rename,Archive,Delete chat'", timeout: 3000, why: "the row's menu at the pointer, its items unchanged" },
     { do: "snapshot", name: "menu", why: "the chat row's menu from a right-click" },
     { do: "key", key: "Escape", why: "close the menu" },
@@ -430,9 +435,9 @@ const DRIVES = {
   chat: [
     ...AT_HOME,
     { do: "eval", expr: "(() => { const h = document.querySelector('.rl-sb .rl-sb-part[data-part=chats] > .rl-sb-part-toggle'); if (h && h.getAttribute('aria-expanded') === 'false') h.click(); })()", why: "open Chats (closed until opened)" },
-    { do: "click", within: ".rl-sb .rl-sb-part[data-part=chats]", text: CHAT_ROW, up: "button", why: "the chat's sidebar row, in Chats" },
-    { do: "waitFor", expr: "!!document.querySelector('.rl-wb-tab-body:not([data-hidden]) [data-chat-room] [data-compact-composer] .rl-fd-input')", timeout: 15000, why: "the chat pane, its compact composer" },
-    { do: "waitFor", expr: COMPOSER_PLACED("[data-chat-room]"), timeout: 8000, why: "centred in the pane at the design's measure, pinned to its bottom" },
+    { do: "click", within: ".rl-sb", text: CHAT_ROW, up: "button", why: "the chat's sidebar row, in Chats" },
+    { do: "waitFor", expr: "!!document.querySelector('.rl-wb-tab-body:not([data-hidden]) [data-chat-room] [data-chat-composer] textarea')", timeout: 15000, why: "the chat pane, its native composer" },
+    { do: "waitFor", expr: "(() => { const c=document.querySelector('[data-chat-room] [data-chat-composer]'), h=document.querySelector('[data-chat-room]'); if (!c || !h) return false; const r=c.getBoundingClientRect(), b=h.getBoundingClientRect(); return r.width > 0 && r.left >= b.left && r.right <= b.right+1 && Math.abs(r.bottom-b.bottom)<2; })()", timeout: 8000, why: "centred in the pane at the design's measure, pinned to its bottom" },
     { do: "waitFor", expr: "!document.querySelector('.rl-monochat-notch, .rl-monochat-float, .rl-statusbar-pill') && !/Working|In review/.test(document.querySelector('.rl-statusbar').textContent)", timeout: 3000, why: "no pill and no status words in the status bar (D27)" },
   ],
   // The door's recents jump back as tabs of the set on screen (D29), as
@@ -455,12 +460,14 @@ const DRIVES = {
     { do: "click", within: ".rl-sb", text: PLAN_ROW, up: "button", why: "the roadmap's row" },
     { do: "waitFor", expr: `document.querySelector('.rl-wb-stage').dataset.wbKey === 'home' && ${STRIP}.length === window.__qaTabsBefore + 1 && ${STRIP}.some(t => t.getAttribute('aria-selected') === 'true' && /Din roadmap/.test(t.title))`, timeout: 15000, why: "a Plan tab in Home's strip, in front; the strip did not switch" },
     { do: "eval", expr: "(() => { const h = document.querySelector('.rl-sb .rl-sb-part[data-part=chats] > .rl-sb-part-toggle'); if (h && h.getAttribute('aria-expanded') === 'false') h.click(); })()", why: "open Chats (closed until opened)" },
-    { do: "click", within: ".rl-sb .rl-sb-part[data-part=chats]", text: CHAT_ROW, up: "button", why: "the chat's row" },
+    { do: "click", within: ".rl-sb", text: CHAT_ROW, up: "button", why: "the chat's row" },
     { do: "waitFor", expr: `document.querySelector('.rl-wb-stage').dataset.wbKey === 'home' && ${STRIP}.length === window.__qaTabsBefore + 2`, timeout: 15000, why: "its chat tab beside the plan, still Home" },
     { do: "click", within: ".rl-sb", text: PLAN_ROW, up: "button", why: "the roadmap's row again" },
     { do: "waitFor", expr: `${STRIP}.length === window.__qaTabsBefore + 2 && ${STRIP}.some(t => t.getAttribute('aria-selected') === 'true' && /Din roadmap/.test(t.title))`, timeout: 8000, why: "its tab comes forward: no second Plan tab" },
   ],
 };
+Object.assign(DRIVES, chainDrives(DRIVES.drafter, SELECT_PLAN));
+
 // W5 fix 1: a door split down under the page (⌘⇧D with the page focused)
 // is FOCUSED and has the island — the composer on its plate — though the
 // tab's surface is the browser's; it was an empty plate.

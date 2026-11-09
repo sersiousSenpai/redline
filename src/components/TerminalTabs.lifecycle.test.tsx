@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
 import { setTerminalAsking } from "../lib/openAsks";
-import { act, createRef, StrictMode } from "react";
+import { act, createRef, StrictMode, useContext } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ windowFocused: true, focusChanged: null as null | ((event: { payload: boolean }) => void), notify: vi.fn(), invoke: vi.fn(), inventory: [] as { id: string; cwd: string | null; pid: number | null; alive: boolean; kept?: boolean; persist?: boolean; startedAt?: number; exit?: number; meta?: unknown }[], closeHandler: null as null | ((event: { preventDefault: () => void }) => void), quitSettings: { helperActive: true, keepOnQuit: true, askOnQuit: true }, cwd: null as string | null, listeners: new Map<string, (event: { payload: unknown }) => void>(), attention: [] as unknown[], procs: [] as unknown[] }));
+const mocks = vi.hoisted(() => ({ menuIds: [] as string[], windowFocused: true, focusChanged: null as null | ((event: { payload: boolean }) => void), notify: vi.fn(), invoke: vi.fn(), inventory: [] as { id: string; cwd: string | null; pid: number | null; alive: boolean; kept?: boolean; persist?: boolean; startedAt?: number; exit?: number; meta?: unknown }[], closeHandler: null as null | ((event: { preventDefault: () => void }) => void), quitSettings: { helperActive: true, keepOnQuit: true, askOnQuit: true }, cwd: null as string | null, listeners: new Map<string, (event: { payload: unknown }) => void>(), attention: [] as unknown[], procs: [] as unknown[] }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/plugin-notification", () => ({ isPermissionGranted: async () => true, requestPermission: async () => "granted", sendNotification: mocks.notify }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, handler: (event: { payload: unknown }) => void) => { mocks.listeners.set(name, handler); return () => { if (mocks.listeners.get(name) === handler) mocks.listeners.delete(name); }; } }));
@@ -21,9 +21,10 @@ vi.mock("./TerminalView", async () => {
   const { enqueuePtyOp } = await import("../lib/ptyFence");
   return { enqueuePtyOp, focusTerminalView: () => {}, TerminalView: ({ id, visible, onUserInput, onInterrupt, onUserData }: { id: string; visible: boolean; onUserInput: (id: string) => void; onInterrupt: (id: string) => void; onUserData: (id: string, data: string) => void }) => <div data-terminal-id={id} data-visible={visible}><button data-type={id} onClick={() => { onUserInput(id); onUserData(id, "y"); }}>Type</button><button data-nav={id} onClick={() => { onUserInput(id); onUserData(id, "\x1b[B"); }}>Down</button><button data-esc={id} onClick={() => { onUserInput(id); onInterrupt(id); }}>Esc</button></div> };
 });
-vi.mock("./TerminalTileHeader", () => ({ TerminalTileHeader: ({ identity, tile, focused, zoomed, state, port, workText, pinned, actions }: { identity: { id: string }; tile: number; focused: boolean; zoomed: boolean; state: string; port: number | null; workText: string | null; pinned: boolean; actions: { onPick: (tile: number, id: string) => void; onRename?: (id: string, name: string) => void; onCloseTerminal: (id: string) => void; onNewHome: (tile: number) => void; onFocusTile: (tile: number) => void; onZoomTile: (tile: number) => void; onTogglePin: (id: string) => void; onDragStart: (id: string, e: unknown) => void } }) => <header data-header-id={identity.id} data-focused={focused} data-zoomed={zoomed} data-state={state} data-port={port ?? ""} data-work={workText ?? ""} data-pinned={pinned}><button data-pin={identity.id} onClick={() => actions.onTogglePin(identity.id)}>Pin</button><button data-pick={identity.id} onClick={() => actions.onPick(tile, (globalThis as { __pick?: string }).__pick!)}>Pick</button><button data-rename={identity.id} onClick={() => actions.onRename?.(identity.id, "api server")}>Rename</button><span data-label={identity.id}>{(identity as { label?: string }).label}</span><span data-drag={identity.id} onPointerDown={(e) => actions.onDragStart(identity.id, e)}>Drag</span><button data-close={identity.id} onClick={() => actions.onCloseTerminal(identity.id)}>Close</button><button data-new={identity.id} onClick={() => actions.onNewHome(tile)}>New home</button><button data-focus={identity.id} onClick={() => actions.onFocusTile(tile)}>Focus</button><button data-zoom={identity.id} onClick={() => actions.onZoomTile(tile)}>Zoom</button></header> }));
+vi.mock("./TerminalTileHeader", () => ({ TerminalTileHeader: ({ identity, tile, focused, zoomed, state, port, workText, pinned, actions }: { identity: { id: string }; tile: number; focused: boolean; zoomed: boolean; state: string; port: number | null; workText: string | null; pinned: boolean; actions: { onPick: (tile: number, id: string) => void; onRename?: (id: string, name: string) => void; onCloseTerminal: (id: string) => void; onNewHome: (tile: number) => void; onFocusTile: (tile: number) => void; onZoomTile: (tile: number) => void; onTogglePin: (id: string) => void; onDragStart: (id: string, e: unknown) => void } }) => (mocks.menuIds = useContext(TerminalMenuDataContext).rows.map(row => row.id), <header data-header-id={identity.id} data-focused={focused} data-zoomed={zoomed} data-state={state} data-port={port ?? ""} data-work={workText ?? ""} data-pinned={pinned}><button data-pin={identity.id} onClick={() => actions.onTogglePin(identity.id)}>Pin</button><button data-pick={identity.id} onClick={() => actions.onPick(tile, (globalThis as { __pick?: string }).__pick!)}>Pick</button><button data-rename={identity.id} onClick={() => actions.onRename?.(identity.id, "api server")}>Rename</button><span data-label={identity.id}>{(identity as { label?: string }).label}</span><span data-drag={identity.id} onPointerDown={(e) => actions.onDragStart(identity.id, e)}>Drag</span><button data-close={identity.id} onClick={() => actions.onCloseTerminal(identity.id)}>Close</button><button data-new={identity.id} onClick={() => actions.onNewHome(tile)}>New home</button><button data-focus={identity.id} onClick={() => actions.onFocusTile(tile)}>Focus</button><button data-zoom={identity.id} onClick={() => actions.onZoomTile(tile)}>Zoom</button></header>) }));
 
 import { TerminalTabs, type PeerWall, type TerminalTabsHandle, type WallFrame } from "./TerminalTabs";
+import { TerminalMenuDataContext } from "./TerminalTileMenu";
 import { TERMINAL_WORKSPACE_KEY } from "../lib/terminalWorkspace";
 import { __resetTerminalSwapForTest } from "../lib/terminalSwap";
 import { lastMeasure, resetMeasuresForTest } from "../workbench/perf";
@@ -50,7 +51,7 @@ const click = async (selector: string) => {
 let walls: Record<string, WallData> = {};
 let wallKey: string | null = "w1";
 let changes: [string, WallData][] = [];
-type MountProps = { onTabIdsChange?: (ids: string[]) => void; onAdopted?: (list: readonly unknown[]) => void; heldTerminalIds?: ReadonlySet<string>; heldPlanTitles?: ReadonlyMap<string, string>; onStatesChange?: (states: ReadonlyMap<string, { state: string; label: string }>) => void; collapsed?: boolean; onNeedsYouChange?: (count: number) => void; onFocusedCwd?: (id: string, cwd: string) => void; onActiveTabChange?: (id: string) => void; solo?: string | null; frame?: WallFrame | null; peers?: PeerWall[]; onPeerFocus?: (key: string) => void; watchIds?: string[]; onProcs?: (rows: readonly unknown[], at: number) => void };
+type MountProps = { boundTerminalIds?: readonly string[]; onTabIdsChange?: (ids: string[]) => void; onAdopted?: (list: readonly unknown[]) => void; heldTerminalIds?: ReadonlySet<string>; heldPlanTitles?: ReadonlyMap<string, string>; onStatesChange?: (states: ReadonlyMap<string, { state: string; label: string }>) => void; collapsed?: boolean; onNeedsYouChange?: (count: number) => void; onFocusedCwd?: (id: string, cwd: string) => void; onActiveTabChange?: (id: string) => void; solo?: string | null; frame?: WallFrame | null; peers?: PeerWall[]; onPeerFocus?: (key: string) => void; watchIds?: string[]; onProcs?: (rows: readonly unknown[], at: number) => void };
 let props: MountProps = {};
 const order = () => (wallKey ? walls[wallKey]?.tiles ?? [] : []);
 function view() {
@@ -66,6 +67,7 @@ function view() {
         onTabsChange={() => {}}
         onTabIdsChange={props.onTabIdsChange}
         onAdopted={props.onAdopted}
+        boundTerminalIds={props.boundTerminalIds}
         heldTerminalIds={props.heldTerminalIds}
         heldPlanTitles={props.heldPlanTitles}
         collapsed={props.collapsed ?? false}
@@ -958,5 +960,26 @@ describe("terminals that outlive the app (PTY helper)", () => {
     const quit = [...document.body.querySelectorAll("button")].find((b) => b.textContent === "Quit")!;
     await act(async () => quit.click());
     expect(mocks.invoke).toHaveBeenCalledWith("app_quit", { stopTerminals: false });
+  });
+});
+
+
+describe("bound PTYs stay in Agent CLI", () => {
+  it("filters wall choices and stale picks without detaching the running PTY", async () => {
+    await mount();
+    const free = await open();
+    const agent = await open(true);
+    const original = host.querySelector(`[data-terminal-id="${agent}"]`);
+    await mount({ boundTerminalIds: [agent] });
+    expect(mocks.menuIds).toContain(free);
+    expect(mocks.menuIds).not.toContain(agent);
+    const before = ptyLifecycle().length;
+    (globalThis as { __pick?: string }).__pick = agent;
+    await click(`[data-pick="${free}"]`);
+    expect(order()).toEqual([free]);
+    await mount({ boundTerminalIds: [agent], solo: agent });
+    expect(host.querySelector(`[data-terminal-id="${agent}"]`)).toBe(original);
+    expect(original?.getAttribute("data-visible")).toBe("true");
+    expect(ptyLifecycle()).toHaveLength(before);
   });
 });

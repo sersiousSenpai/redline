@@ -116,6 +116,7 @@ describe("CommentComposer — Send vs Save", () => {
     await typeInto(host.querySelector("textarea")!, "Batch this one");
     await press({ metaKey: true, altKey: true });
     expect(onSubmit.mock.calls[0][1]).toEqual({ discuss: false });
+    await typeInto(host.querySelector("textarea")!, "Another note");
     await act(async () => quietSave()!.click());
     expect(onSubmit.mock.calls[1][1]).toEqual({ discuss: false });
   });
@@ -232,6 +233,9 @@ describe("CommentComposer — attachments without a hint line", () => {
     expect(host.textContent).not.toContain("Drop to attach");
     expect(invokeMock).toHaveBeenCalledWith("import_attachment", { sessionId: "s", srcPath: "/Users/me/Desktop/shot.png" });
     expect(host.textContent).toContain("shot.png");
+    await act(async () => root.render(null));
+    await mount("feedback", onSubmit);
+    expect(host.textContent).toContain("shot.png");
     await typeInto(host.querySelector("textarea")!, "Make it look like this");
     await press({ metaKey: true });
     expect(onSubmit.mock.calls[0][0]).toMatchObject({ attachments: [shot] });
@@ -291,4 +295,46 @@ describe("CommentComposer — native file drops", () => {
     await drag({ type: "drop", paths: ["/Users/me/Desktop/shot.png"], position: { x: 900, y: 900 } });
     expect(vi.mocked(invoke).mock.calls.some(([cmd]) => cmd === "import_attachment")).toBe(false);
   });
+});
+
+it("restores revised text, note and scope after navigating away", async () => {
+  await mount("edit");
+  const fields = host.querySelectorAll("textarea");
+  await typeInto(fields[0], ""); // deliberate deletion must not re-seed original text
+  await typeInto(fields[1], "Please remove this");
+  await act(async () => root.render(null));
+  await mount("edit");
+  expect(host.querySelectorAll("textarea")[0].value).toBe("");
+  expect(host.querySelectorAll("textarea")[1].value).toBe("Please remove this");
+  await mount("feedback");
+  await typeInto(host.querySelector("textarea")!, "Across the whole plan");
+  await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === "structural")!.click());
+  await act(async () => root.render(null));
+  const submit = await mount("feedback");
+  expect(host.querySelector("textarea")!.value).toBe("Across the whole plan");
+  await press({ metaKey: true });
+  expect(submit.mock.calls[0][0]).toMatchObject({ scope: "structural" });
+});
+
+it("does not erase newer words when an earlier save completes", async () => {
+  let finish!: () => void;
+  const save = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
+  await mount("question", save);
+  await typeInto(host.querySelector("textarea")!, "Sent question");
+  await press({ metaKey: true });
+  await typeInto(host.querySelector("textarea")!, "Next unsent question");
+  await act(async () => finish());
+  await act(async () => root.render(null));
+  await mount("question");
+  expect(host.querySelector("textarea")!.value).toBe("Next unsent question");
+});
+
+it("keeps a draft when the parent reports a failed save", async () => {
+  await act(async () => root.render(createElement(CommentComposer, {
+    type: "question", sessionId: "failed-save", anchorId: "A", selectedText: "words", charStart: 0, charEnd: 5,
+    onSubmit: async () => false, onCancel: () => {},
+  })));
+  await typeInto(host.querySelector("textarea")!, "Keep on failure");
+  await press({ metaKey: true });
+  expect(host.querySelector("textarea")!.value).toBe("Keep on failure");
 });

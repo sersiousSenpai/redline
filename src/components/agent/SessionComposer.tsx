@@ -26,8 +26,12 @@
 //!   runs and there's text (the CLI takes type-ahead); Stop on an empty box
 //!   while a turn runs.
 
+import { useFileDropTarget } from "../../hooks/useFileDropTarget";
+import { fileDropPaths } from "../../lib/fileDropPaths";
+import { composePrompt } from "../../lib/launch";
+import "./SessionComposerDrop.css";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AudioLines, Check, FilePenLine, Folder, Mic, Sparkles } from "lucide-react";
+import { AudioLines, Check, FilePenLine, Folder, Mic, Sparkles, X } from "lucide-react";
 import { Panel, useClickPopover } from "../popover";
 import { SendStopButton, sendState } from "../SendStopButton";
 import { useDictationComposer } from "../../lib/dictationComposer";
@@ -79,6 +83,9 @@ export function SessionComposer(props: SessionComposerProps) {
   const { terminalId, layout, working, onSend, onStop, onShowTerminal } = props;
   const [text, setText] = useState("");
   const frameRef = useRef<HTMLDivElement>(null);
+  const [attachments, setAttachments] = useState<string[]>([]);
+  useFileDropTarget(frameRef, paths => setAttachments(current => fileDropPaths([...current, ...paths])));
+  useEffect(() => { setAttachments([]); }, [props.sessionId, terminalId]);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const [hint, setHint] = useState<string | null>(null);
   const stage = layout === "stage";
@@ -115,8 +122,9 @@ export function SessionComposer(props: SessionComposerProps) {
 
   const submit = () => {
     if (!text.trim()) return;
-    onSend(text);
+    onSend(composePrompt(text, attachments));
     setText("");
+    setAttachments([]);
   };
   const switched = (result: SwitchResult) => setHint(result.status === "terminal" ? "Switch in terminal" : null);
   const talk = () => {
@@ -129,6 +137,12 @@ export function SessionComposer(props: SessionComposerProps) {
   return (
     // On the stage it is the compact composer (D27), the chat pane's box.
     <div ref={frameRef} className={`rl-convo-composer rl-glass rl-glass-sheet${stage ? " rl-compact-composer" : ""}`} data-layout={layout} data-compact-composer={stage || undefined}>
+      {attachments.length > 0 && <div className="rl-convo-attachments" aria-label="Attached files">
+        {attachments.map(path => <span key={path} className="rl-convo-attachment" title={path}>
+          <span>{path.split("/").pop() || path}</span>
+          <button type="button" aria-label={`Remove ${path}`} onClick={() => setAttachments(current => current.filter(item => item !== path))}><X size={12} aria-hidden /></button>
+        </span>)}
+      </div>}
       <textarea
         ref={fieldRef}
         className="rl-convo-field"

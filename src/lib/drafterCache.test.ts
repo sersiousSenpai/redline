@@ -238,7 +238,7 @@ describe("drafter mount wiring", () => {
 
   it("mounts from resolveDrafterMountDoc, and the keyed remount survives", () => {
     // W6: the drafter's body is the drafter pane's (workbench/panes).
-    const pane = readFileSync(join(process.cwd(), "src/workbench/panes/drafter.tsx"), "utf8");
+    const pane = readFileSync(join(process.cwd(), "src/workbench/panes/drafterImpl.tsx"), "utf8");
     expect(pane).toContain("resolveDrafterMountDoc(");
     expect(pane).toContain("doc={drafterMount.doc}");
     // Load-bearing: TipTap captures content at creation.

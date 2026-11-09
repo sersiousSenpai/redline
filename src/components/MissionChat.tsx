@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
+import { useFileDropTarget } from "../hooks/useFileDropTarget";
+import { appendFileContext } from "../lib/fileDropPaths";
 import { useMemo, useEffect, useRef, useState } from "react";
 import { Copy, Pin, Target, X } from "lucide-react";
 import type { Mission, MissionFinding, MissionMessage } from "../types";
@@ -519,12 +521,14 @@ function Composer({
   onStop,
 }: {
   draft: string;
-  setDraft: (s: string) => void;
+  setDraft: (next: string | ((previous: string) => string)) => void;
   streaming: boolean;
   onSend: () => void;
   onStop: () => void;
 }) {
   const taRef = useRef<HTMLTextAreaElement>(null);
+  const dropRef = useRef<HTMLDivElement>(null);
+  useFileDropTarget(dropRef, paths => setDraft(current => appendFileContext(current, paths)));
   const autosize = () => {
     const el = taRef.current;
     if (!el) return;
@@ -533,7 +537,7 @@ function Composer({
   };
   useEffect(autosize, [draft]);
   return (
-    <div className="flex items-end gap-1.5">
+    <div ref={dropRef} className="flex items-end gap-1.5">
       <textarea
         ref={taRef}
         value={draft}

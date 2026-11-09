@@ -8,6 +8,7 @@ import type {
   Section,
 } from "../types";
 import { createAnchorDisplay } from "../lib/anchorDisplay";
+import { feedbackDraftKey, useFeedbackDraft } from "../hooks/useFeedbackDraft";
 import { useAutoGrow } from "../hooks/useAutoGrow";
 import { useAttachmentCapture } from "../hooks/useAttachmentCapture";
 import { useDictationComposer } from "../lib/dictationComposer";
@@ -40,7 +41,7 @@ interface CommentComposerProps {
   onCancel: () => void;
   /** `discuss`: the comment was SENT — save it and start its discussion in
    *  the same press. False for the quiet "Save" (⌥⌘⏎) and for every edit. */
-  onSubmit: (request: NewCommentRequest, opts: { discuss: boolean }) => Promise<void>;
+  onSubmit: (request: NewCommentRequest, opts: { discuss: boolean }) => Promise<void | boolean>;
 }
 
 const TYPE_LABELS: Record<CommentType, string> = {
@@ -93,9 +94,10 @@ export function CommentComposer({
         : null,
     [sections, anchorId, selectedText, subBlockId],
   );
-  const [body, setBody] = useState("");
-  const [scope, setScope] = useState<CommentScope>("local");
-  const [revised, setRevised] = useState(presetRevised ?? selectedText);
+  const key = feedbackDraftKey("selection", sessionId, anchorId, subBlockId, charStart, charEnd, selectedText, type, presetRevised);
+  const [body, setBody, clearBody] = useFeedbackDraft(`${key}.body`, "");
+  const [scope, setScope, clearScope] = useFeedbackDraft<CommentScope>(`${key}.scope`, "local");
+  const [revised, setRevised, clearRevised] = useFeedbackDraft(`${key}.revised`, presetRevised ?? selectedText);
   const [saving, setSaving] = useState(false);
   // Auto-grow the composer fields so a multi-line selection opens fully sized —
   // no cramped inner scroll. `revisedRef` fits the "Revised" edit field to the
@@ -106,7 +108,7 @@ export function CommentComposer({
   const bodyRef = useAutoGrow<HTMLTextAreaElement>(body);
   // Drag a screenshot onto the composer, or ⌘V one in: "make it look like
   // this" is the feedback this unlocks.
-  const files = useAttachmentCapture(sessionId);
+  const files = useAttachmentCapture(sessionId, key);
   // Dictated into (the hold key): its fields keep the words, polished.
   useDictationComposer(files.hostRef, { polish: true });
   // A cross-out: the composer was opened pre-set to delete the span.
@@ -165,7 +167,9 @@ export function CommentComposer({
                 attachments,
               }
             : { type, anchorId, body: body.trim(), selection, attachments };
-      await onSubmit(req, { discuss: sends && discuss });
+      const result = await onSubmit(req, { discuss: sends && discuss });
+      if (result === false) return;
+      clearBody(); clearScope(); clearRevised(); files.clear();
     } finally {
       setSaving(false);
     }

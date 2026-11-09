@@ -5009,7 +5009,7 @@ html[data-rl-tile-drag] * {
    curtain state they let it spill OVER the document column, painted above. */
 .rl-sidebar-clip,
 .rl-pane-clip {
-  overflow: hidden;
+  overflow: clip;
   /* Matches the overflow above, so this is free — and it stops a side pane's
      width change from invalidating layout across the rest of the row. */
   contain: layout paint;

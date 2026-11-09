@@ -548,3 +548,25 @@ fn codex_live_mirror_probe() {
     }
     println!("PROBE {}", json!({"join_ms": join_ms, "history": first.polled.events.len(), "live": k, "answered": answered}));
 }
+
+#[test]
+fn read_only_child_history_keeps_in_progress_tools_open() {
+    let mut map = Mapper::new("child", 0);
+    let entry = json!({"turnId":"turn","startedAtMs":10,"item":{"id":"command","type":"commandExecution","command":"cargo test","status":"inProgress"}});
+    let first = map.listed(&[entry.clone()], 10);
+    assert!(first.iter().any(|e| matches!(e.body, Body::ToolUse { .. })));
+    assert!(!first
+        .iter()
+        .any(|e| matches!(e.body, Body::ToolResult { .. })));
+    assert!(
+        map.listed(&[entry.clone()], 11).is_empty(),
+        "unchanged read is idempotent"
+    );
+    let mut ended = entry;
+    ended["item"]["status"] = json!("completed");
+    ended["completedAtMs"] = json!(12);
+    assert!(map
+        .listed(&[ended], 12)
+        .iter()
+        .any(|e| matches!(e.body, Body::ToolResult { .. })));
+}

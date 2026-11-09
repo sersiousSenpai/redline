@@ -66,7 +66,7 @@ describe("the tour's anchors", () => {
     // One of each, on the first such tab only.
     expect(at("agent-tab")).toHaveLength(1);
     expect(at("agent-tab")[0].tagName).toBe("BUTTON");
-    expect(at("agent-tab")[0].getAttribute("title")).toBe("Conversation");
+    expect(at("agent-tab")[0].getAttribute("title")).toBe("Agent");
     expect(at("terminals-tab")).toHaveLength(1);
     expect(at("terminals-tab")[0].getAttribute("role")).toBe("toolbar");
   });

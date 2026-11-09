@@ -24,20 +24,14 @@
 //!   for an hour.
 //! - A card arms only while the terminal is bound to the asking session and
 //!   a conversation is subscribed (`convo::open_ask`); otherwise `{}`.
-//! - ExitPlanMode's PreToolUse hook (`/v1/plan`) owns the plan, and its
-//!   approval now carries the call's own input as `updatedInput`, which is
-//!   what spares it the CLI's "Ready to code? Would you like to proceed?"
-//!   prompt (lib.rs `answer_for_build`). Measured 2026-10-28 on claude
-//!   2.1.312 (fresh and `--resume`): an `allow` WITHOUT `updatedInput` —
-//!   PreToolUse or PermissionRequest alike — leaves that prompt up for a
-//!   person; WITH it the prompt never shows. So the PermissionRequest that
-//!   comes with the prompt (when something else raised it) is answered here
-//!   with `updatedInput` too: approved in Redline a moment before
-//!   ([`note_plan_approved`]) it is allowed at once, with the payload's own
-//!   mode switch when it offers one (it offered none on 2.1.312); otherwise
-//!   it becomes a card ("Ready to build this plan?") whose Yes carries the
-//!   input as well. A PermissionRequest for AskUserQuestion (it fires when
-//!   the question was released to the TUI) passes through.
+//! - ExitPlanMode's PreToolUse hook (`/v1/plan`) holds the review. For an
+//!   embedded terminal, approval returns `ask` so this PermissionRequest
+//!   handler can apply session-scoped auto mode. Only a recent, one-use
+//!   Redline approval permits the automatic reply. That reply carries both
+//!   the original `updatedInput` (satisfies the tool's required interaction)
+//!   and `updatedPermissions` (the documented mode-update mechanism).
+//!   External terminals keep PreToolUse allow + updatedInput. An unapproved
+//!   PermissionRequest becomes a card; AskUserQuestion passes through.
 //!
 //! A hold that ends without a stage answer (the connection dropped, the
 //! hold ran out) closes its card through [`AskGuard`], modelled on the
@@ -108,7 +102,8 @@ impl Request {
 
     /// The CLI asking leave to build a plan Redline just approved.
     fn is_approved_plan_exit(&self) -> bool {
-        self.kind == Kind::Permission && self.tool_name == "ExitPlanMode" && take_plan_approved(&self.session_id)
+        self.kind == Kind::Permission && self.tool_name == "ExitPlanMode" && self.input.is_object()
+            && take_plan_approved(&self.session_id, &self.input, self.tool_use_id.as_deref())
     }
 
     fn hold(&self) -> Duration {
@@ -237,44 +232,63 @@ fn mode_name(mode: &str) -> &str {
 // ── Approve & build answers the CLI's own proceed dialog ─────────────────────
 
 /// How long an approval answers the PermissionRequest that follows it. The
-/// request lands within a second or two of the PreToolUse `allow` (the CLI
-/// asks right after the hook returns); a minute leaves room for a slow
-/// machine and none for a later, unrelated ExitPlanMode.
+/// request normally follows the PreToolUse `ask` promptly. The minute is a
+/// liveness bound, not identity: the session/input and available tool-use id
+/// must also match. A timeout leaves the native prompt for the user.
 const APPROVAL_WINDOW: Duration = Duration::from_secs(60);
 
-fn approvals() -> &'static Mutex<HashMap<String, Instant>> {
-    static APPROVALS: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+struct PlanApproval {
+    at: Instant,
+    input: Value,
+    tool_use_id: Option<String>,
+}
+
+fn approvals() -> &'static Mutex<HashMap<String, PlanApproval>> {
+    static APPROVALS: OnceLock<Mutex<HashMap<String, PlanApproval>>> = OnceLock::new();
     APPROVALS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// Redline just let `session_id`'s ExitPlanMode through (Approve & build, an
 /// Ambient auto-approve): the CLI's proceed dialog that follows is answered
 /// for the reviewer, once.
-pub(crate) fn note_plan_approved(session_id: &str) {
+pub(crate) fn note_plan_approved(session_id: &str, input: &Value, tool_use_id: Option<&str>) {
+    if session_id.is_empty() || !input.is_object() { return; }
     let mut map = approvals().lock().unwrap_or_else(|e| e.into_inner());
-    map.retain(|_, at| at.elapsed() < APPROVAL_WINDOW);
-    map.insert(session_id.to_string(), Instant::now());
+    map.retain(|_, approval| approval.at.elapsed() < APPROVAL_WINDOW);
+    map.insert(session_id.to_string(), PlanApproval {
+        at: Instant::now(), input: input.clone(),
+        tool_use_id: tool_use_id.filter(|id| !id.is_empty()).map(str::to_owned),
+    });
 }
 
 /// One-shot: true when `session_id` was approved within the window.
-fn take_plan_approved(session_id: &str) -> bool {
+fn take_plan_approved(session_id: &str, input: &Value, tool_use_id: Option<&str>) -> bool {
     if session_id.is_empty() {
         return false;
     }
     let mut map = approvals().lock().unwrap_or_else(|e| e.into_inner());
-    map.remove(session_id).is_some_and(|at| at.elapsed() < APPROVAL_WINDOW)
+    let Some(approval) = map.get(session_id) else { return false; };
+    if approval.at.elapsed() >= APPROVAL_WINDOW {
+        map.remove(session_id);
+        return false;
+    }
+    // Some CLI versions omit tool_use_id on PermissionRequest. When present
+    // on both phases it must match; input must always match the approved call.
+    if approval.input != *input || approval.tool_use_id.as_deref().zip(tool_use_id).is_some_and(|(a, b)| a != b) {
+        return false;
+    }
+    map.remove(session_id);
+    true
 }
 
 /// The reply that lets an approved plan's ExitPlanMode run: allow, switching
-/// to the mode the dialog's first choice would (the payload's own `setMode`
-/// suggestion), or accept-edits when the payload offers none.
+/// to auto mode for this session. Tool suggestions are not an instruction
+/// to persist a different mode or bypass permissions.
 /// `updatedInput` (the request's own input) is what makes the allow the
 /// person's answer on claude 2.1.312 (module note); without it the CLI
 /// ignores the allow and the prompt stays.
-fn plan_approved_reply(suggestions: Option<&[Value]>, input: &Value) -> Value {
-    let set_mode = suggestions
-        .and_then(|all| all.iter().find(|s| s.get("type").and_then(Value::as_str) == Some("setMode")).cloned())
-        .unwrap_or_else(|| json!({"type": "setMode", "mode": "acceptEdits", "destination": "session"}));
+fn plan_approved_reply(_suggestions: Option<&[Value]>, input: &Value) -> Value {
+    let set_mode = json!({"type": "setMode", "mode": "auto", "destination": "session"});
     json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow", "updatedInput": input, "updatedPermissions": [set_mode]}}})
 }
 
@@ -368,7 +382,7 @@ pub(crate) async fn handle_ask(
     let empty = || Json(json!({}));
     let Some(terminal_id) = crate::term_attention::terminal_header(&headers) else { return empty() };
     let Some(request) = Request::from_payload(&payload) else { return empty() };
-    if request.passes_through() {
+    if request.passes_through() || (request.tool_name == "ExitPlanMode" && !request.input.is_object()) {
         return empty();
     }
     if request.is_approved_plan_exit() {
@@ -481,19 +495,19 @@ mod tests {
     #[test]
     fn an_approved_plan_exit_is_allowed_once_with_the_dialogs_mode_and_an_unapproved_one_is_a_card() {
         let parse = |v: Value| Request::from_payload(&v).unwrap();
-        let exit = |sid: &str| parse(json!({"hook_event_name": "PermissionRequest", "tool_name": "ExitPlanMode", "session_id": sid}));
+        let exit = |sid: &str| parse(json!({"hook_event_name": "PermissionRequest", "tool_name": "ExitPlanMode", "session_id": sid, "tool_input": {}}));
         // Not approved: no longer passed through — it becomes a card.
         assert!(!exit("asks-test-unapproved").passes_through());
         assert!(!exit("asks-test-unapproved").is_approved_plan_exit());
-        note_plan_approved("asks-test-approved");
+        note_plan_approved("asks-test-approved", &json!({}), None);
         assert!(exit("asks-test-approved").is_approved_plan_exit());
         assert!(!exit("asks-test-approved").is_approved_plan_exit(), "one approval answers one dialog");
         // Another tool of the same session is untouched by the approval.
-        note_plan_approved("asks-test-bash");
+        note_plan_approved("asks-test-bash", &json!({}), None);
         let bash = parse(json!({"hook_event_name": "PermissionRequest", "tool_name": "Bash", "session_id": "asks-test-bash"}));
         assert!(!bash.is_approved_plan_exit());
         assert!(!exit("").is_approved_plan_exit());
-        // The payload's own mode switch, else accept-edits; and the call's own
+        // Auto mode is session-scoped regardless of suggestions; and the call's own
         // input back as `updatedInput`, without which claude 2.1.312 ignores
         // the allow and keeps its "Ready to code?" prompt up.
         let input = json!({"plan": "# Plan", "planFilePath": "/p/plan.md"});
@@ -502,7 +516,32 @@ mod tests {
             plan_approved_reply(Some(&offered), &input),
             json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": {"behavior": "allow", "updatedInput": {"plan": "# Plan", "planFilePath": "/p/plan.md"}, "updatedPermissions": [{"type": "setMode", "mode": "auto", "destination": "session"}]}}})
         );
-        assert_eq!(plan_approved_reply(None, &input)["hookSpecificOutput"]["decision"]["updatedPermissions"][0]["mode"], "acceptEdits");
+        assert_eq!(plan_approved_reply(None, &input)["hookSpecificOutput"]["decision"]["updatedPermissions"][0]["mode"], "auto");
+        let unsafe_suggestion = [json!({"type":"setMode","mode":"bypassPermissions","destination":"userSettings"})];
+        assert_eq!(plan_approved_reply(Some(&unsafe_suggestion), &input)["hookSpecificOutput"]["decision"]["updatedPermissions"],
+            json!([{"type":"setMode","mode":"auto","destination":"session"}]));
+    }
+
+    #[test]
+    fn malformed_or_unrelated_requests_cannot_consume_an_approval() {
+        let sid = "asks-test-matching-call";
+        let input = json!({"plan":"approved"});
+        note_plan_approved(sid, &input, Some("call-1"));
+        let request = |input: Value, event: &str, tool: &str, call: Option<&str>| Request::from_payload(&json!({
+            "session_id":sid, "hook_event_name":event, "tool_name":tool, "tool_input":input, "tool_use_id":call
+        }));
+        for invalid in [Value::Null, json!(""), json!([]), json!({"plan":"other"})] {
+            assert!(!request(invalid, "PermissionRequest", "ExitPlanMode", Some("call-1")).unwrap().is_approved_plan_exit());
+        }
+        assert!(!request(input.clone(), "PermissionRequest", "Bash", None).unwrap().is_approved_plan_exit());
+        assert!(request(input.clone(), "PreToolUse", "ExitPlanMode", Some("call-1")).is_none());
+        assert!(!request(input.clone(), "PermissionRequest", "ExitPlanMode", Some("other-call")).unwrap().is_approved_plan_exit());
+        // Empty objects are valid tool inputs; missing/null input is not.
+        assert!(request(input.clone(), "PermissionRequest", "ExitPlanMode", None).unwrap().is_approved_plan_exit());
+        assert!(!request(input, "PermissionRequest", "ExitPlanMode", None).unwrap().is_approved_plan_exit());
+        note_plan_approved("asks-test-expired", &json!({}), None);
+        approvals().lock().unwrap().get_mut("asks-test-expired").unwrap().at = Instant::now() - APPROVAL_WINDOW;
+        assert!(!take_plan_approved("asks-test-expired", &json!({}), None));
     }
 
     #[test]

@@ -43,7 +43,8 @@ import {
 } from "./model";
 import { placePane, type PaneDropEdge } from "./movePane";
 import { normalizeWall, sameWall } from "./wall";
-import { joinSessionViews, mapSession, revealFocusedViews } from "./sessionLayout";
+import { attachWorkView } from "./attachWorkView";
+import { groupOf, joinSessionViews, mapSession, normalizeWorkTabs, revealSessionView, revealFocusedViews } from "./sessionLayout";
 import { dockAutomaticWalls, drawerScope } from "./drawer";
 
 // The door draft keys live in model.ts (a leaf persist.ts can read without
@@ -76,6 +77,10 @@ export interface PaneRect {
 export type OpenFileMode = "preview" | "pin" | "tab";
 
 export type WorkbenchAction =
+  | { type: "attachWorkView"; sourcePaneId: string; pane: PaneInit; paneId?: string; activate?: boolean; focusTab?: boolean; key?: SessionKey }
+  | { type: "expandView"; paneId: string; key?: SessionKey }
+  | { type: "collapseView"; tabId?: string; paneId?: string; key?: SessionKey }
+  | { type: "setAgentView"; paneId: string; view: "chat" | "cli"; key?: SessionKey }
   | { type: "extractTerminal"; terminalId: string; title?: string }
   | { type: "linkConversation"; companionId: string; sessionId: string }
   | { type: "promoteTerminal"; terminalId: string }
@@ -85,7 +90,7 @@ export type WorkbenchAction =
   | { type: "dockPane"; paneId: string; docked: boolean }
   | { type: "sessionView"; session: string; paneId?: string }
   | { type: "selectSession"; key: SessionKey; defaults?: DefaultsContext }
-  | { type: "rekeySession"; from: SessionKey; to: SessionKey; planTabId?: string }
+  | { type: "rekeySession"; from: SessionKey; to: SessionKey; planTabId?: string; activate?: boolean }
   | {
       type: "openTab";
       key?: SessionKey;
@@ -269,7 +274,7 @@ function withZoomKept(set: TabSet): TabSet {
     if (isSplit(tab.root) && tab.focusedPaneId === tab.zoomed && paneIdsOf(tab.root).includes(tab.zoomed)) continue;
     // The stage's own zoom (D40) follows the focus to another pane of the
     // split instead of dropping it into a stage too narrow for it.
-    if (tab.autoZoomed && isSplit(tab.root) && paneIdsOf(tab.root).includes(tab.focusedPaneId)) {
+    if ((tab.autoZoomed || (tab.home && isSplit(tab.root) && tab.root.session)) && isSplit(tab.root) && paneIdsOf(tab.root).includes(tab.focusedPaneId)) {
       tabs = { ...(tabs ?? set.tabs), [id]: { ...tab, zoomed: tab.focusedPaneId } };
       continue;
     }
@@ -384,6 +389,16 @@ function equalizeNode(node: LayoutNode): LayoutNode {
 /** Insert `leaf` beside the pane at `path`, in `direction`. A parent split
  *  of the same direction grows by one child (n-ary); otherwise the target
  *  is wrapped in a new two-way split. */
+function workPath(root: LayoutNode, paneId: string): number[] | null {
+  const path = pathTo(root, paneId);
+  if (!path) return null;
+  for (let n = path.length - 1; n >= 0; n--) {
+    const node = nodeAt(root, path.slice(0, n));
+    if (node && isSplit(node) && node.session) return path.slice(0, n);
+  }
+  return path;
+}
+
 function insertBeside(
   root: LayoutNode,
   path: readonly number[],
@@ -508,7 +523,7 @@ function addTab(set: TabSet, init: PaneInit, ids: { tabId?: string; paneId?: str
   const paneId = ids.paneId ?? newId("pane");
   const tabId = ids.tabId ?? newId("tab");
   const pane = makePane(init, paneId);
-  const tab: Tab = { id: tabId, root: { pane: paneId }, focusedPaneId: paneId };
+  const tab: Tab = { id: tabId, root: { pane: paneId }, focusedPaneId: paneId, ...(pane.kind === "chat" ? { home: paneId } : {}) };
   const order = set.order.slice();
   order.splice(at === undefined ? order.length : clamp(at, 0, order.length), 0, tabId);
   return {
@@ -851,15 +866,40 @@ export function reduce(state: WorkbenchState, action: WorkbenchAction): Workbenc
   }
   if (["promoteTerminal", "selectSession", "ensureDefaults", "rekeySession", "openInActive", "openSurface", "followAgent"].includes(action.type)) next = joinSessionViews(next);
   const set = next.sets[next.activeKey];
+  for (const key of Object.keys(next.sets) as SessionKey[]) {
+    const current = next.sets[key]!;
+    const normalized = normalizeWorkTabs(current);
+    if (normalized !== current) next = { ...next, sets: { ...next.sets, [key]: normalized } };
+  }
   if (set) {
-    const revealed = revealFocusedViews(set);
-    if (revealed !== set) next = { ...next, sets: { ...next.sets, [next.activeKey]: revealed } };
+    const current = next.sets[next.activeKey]!;
+    const revealed = revealFocusedViews(current);
+    if (revealed !== current) next = { ...next, sets: { ...next.sets, [next.activeKey]: revealed } };
   }
   return next;
 }
 
 function reduceAction(state: WorkbenchState, action: WorkbenchAction): WorkbenchState {
   switch (action.type) {
+    case "attachWorkView": return attachWorkView(state, action, newId);
+    case "setAgentView": {
+      const key = keyOf(state, action.key);
+      const set = setOf(state, key);
+      const pane = set?.panes[action.paneId];
+      if (!set || pane?.kind !== "chat" || pane.data.source !== "agent" || pane.data.view === action.view) return state;
+      return putSet(state, key, { ...set, panes: { ...set.panes, [pane.id]: { ...pane, data: { ...pane.data, view: action.view } } } });
+    }
+    case "expandView":
+    case "collapseView": {
+      const key = keyOf(state, action.key);
+      const set = setOf(state, key);
+      const tab = set && (action.paneId ? tabHolding(set, action.paneId) : action.type === "collapseView" && action.tabId ? set.tabs[action.tabId] : activeTabOf(set));
+      if (!set || !tab) return state;
+      const group = groupOf(tab.root, action.paneId ?? tab.focusedPaneId);
+      const paneId = action.type === "expandView" ? action.paneId : group?.session ?? (!isSplit(tab.root) ? tab.home : undefined);
+      if (!paneId || !paneIdsOf(tab.root).includes(paneId)) return state;
+      return putSet(state, key, { ...set, activeTabId: tab.id, tabs: { ...set.tabs, [tab.id]: { ...tab, root: group?.session ? mapSession(tab.root, group.session, paneId) : revealSessionView(tab.root, paneId), focusedPaneId: paneId, zoomed: tab.zoomed ? paneId : undefined } } });
+    }
     case "extractTerminal": {
       const stripped = Object.fromEntries(Object.entries(state.sets).map(([key, set]) => [key, set && stripSetTiles(set, id => id === action.terminalId)]));
       const next = { ...state, sets: stripped };
@@ -919,6 +959,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       const set = state.sets[state.activeKey];
       const tab = set && activeTabOf(set);
       if (!set || !tab) return state;
+      if (action.paneId && !paneIdsOf(tab.root).includes(action.paneId)) return state;
       const root = mapSession(tab.root, action.session, action.paneId);
       return putSet(state, state.activeKey, { ...set, tabs: { ...set.tabs, [tab.id]: { ...tab, root, focusedPaneId: action.paneId ?? tab.focusedPaneId, zoomed: undefined, autoZoomed: undefined } } });
     }
@@ -979,7 +1020,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       // D1: the plan arriving is what the user was waiting for, so when they
       // are looking at this set the Plan tab is selected; on another set it
       // lands without moving anything under them.
-      if (planTabId && state.activeKey === from) merged = { ...merged, activeTabId: planTabId };
+      if (planTabId && state.activeKey === from && action.activate !== false) merged = { ...merged, activeTabId: planTabId };
       const sets: WorkbenchState["sets"] = { ...state.sets, [to]: merged };
       delete sets[from];
       // D29: the launch's Agent pane may also be a tab in another set (a
@@ -1003,9 +1044,9 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
           }
           if (!changed) continue;
           let updated: TabSet = { ...other, panes };
-          if (k === state.activeKey && !Object.values(updated.panes).some((pane) => pane.kind === "plan" && pane.data.sessionId === sessionId)) {
+          if (!Object.values(updated.panes).some((pane) => pane.kind === "plan" && pane.data.sessionId === sessionId)) {
             const at = agentTabIndex(updated, sessionId);
-            const looking = at >= 0 && updated.order[at] === updated.activeTabId;
+            const looking = action.activate !== false && k === state.activeKey && at >= 0 && updated.order[at] === updated.activeTabId;
             updated = addTab(updated, { kind: "plan", data: { sessionId, version: null } }, {}, at >= 0 ? at : undefined, looking).set;
           }
           sets[k] = withRecent(other, updated);
@@ -1081,9 +1122,12 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
         panes[id] = { ...pane, id } as AnyPane;
       }
       const remap = (node: LayoutNode): LayoutNode =>
-        isSplit(node) ? { ...node, children: node.children.map(remap) } : { pane: paneMap.get(node.pane) ?? node.pane };
+        isSplit(node) ? { ...node, session: node.session ? paneMap.get(node.session) ?? node.session : undefined, selected: node.selected ? paneMap.get(node.selected) ?? node.selected : undefined, children: node.children.map(remap) } : { pane: paneMap.get(node.pane) ?? node.pane };
       const tabId = taken(entry.tab.id) ? newId("tab") : entry.tab.id;
       const tab: Tab = {
+        ...entry.tab,
+        home: entry.tab.home ? paneMap.get(entry.tab.home) ?? entry.tab.home : undefined,
+        zoomed: entry.tab.zoomed ? paneMap.get(entry.tab.zoomed) ?? entry.tab.zoomed : undefined,
         id: tabId,
         root: remap(entry.tab.root),
         focusedPaneId: paneMap.get(entry.tab.focusedPaneId) ?? entry.tab.focusedPaneId,
@@ -1147,7 +1191,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       const set = setOf(state, key);
       const tab = set && tabHolding(set, action.paneId);
       if (!set || !tab) return state;
-      const path = pathTo(tab.root, action.paneId);
+      const path = workPath(tab.root, action.paneId);
       if (!path) return state;
       const paneId = action.newPaneId ?? newId("pane");
       const pane = makePane(action.pane, paneId);
@@ -1370,7 +1414,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       if (!target || target.id === source.id) return state;
       const direction: SplitDirection = action.edge === "left" || action.edge === "right" ? "row" : "column";
       const before = action.edge === "left" || action.edge === "top";
-      const path = action.paneId ? pathTo(target.root, action.paneId) : [];
+      const path = action.paneId ? workPath(target.root, action.paneId) : [];
       if (!path) return state;
       const root = insertBeside(target.root, path, direction, source.root, before);
       if (action.room !== undefined && layoutMinWidth(root, set.panes) > action.room) return state;
@@ -1405,7 +1449,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
         if (tab) return set.activeTabId === tab.id ? state : putSet(state, key, { ...set, activeTabId: tab.id });
       }
       if (action.kind !== "door") {
-        const open = panesOfKind(set, action.kind).find(({ pane }) => (action.data === undefined ? isSurfacePane(pane, key) : sameData(pane.data, action.data)));
+        const open = action.data !== undefined ? matchingPane(set, { kind: action.kind, data: action.data } as PaneInit) : panesOfKind(set, action.kind).find(({ pane }) => isSurfacePane(pane, key));
         if (open) {
           const { tab, pane } = open;
           if (set.activeTabId === tab.id && tab.focusedPaneId === pane.id) return state;
@@ -1429,8 +1473,12 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       const open = matchingPane(set, action.pane);
       if (open) {
         const { tab, pane } = open;
-        if (action.activate === false || (set.activeTabId === tab.id && tab.focusedPaneId === pane.id)) return state;
-        return putSet(state, key, { ...set, activeTabId: tab.id, tabs: { ...set.tabs, [tab.id]: { ...tab, focusedPaneId: pane.id } } });
+        // Durable origin lookup can bind an already-open, unlinked room.
+        // A room already linked to newer work keeps that association.
+        const linked = pane.kind === "chat" && pane.data.source === "companion" && !pane.data.sessionId && action.pane.kind === "chat" && action.pane.data.source === "companion" && action.pane.data.sessionId
+          ? { ...set, panes: { ...set.panes, [pane.id]: { ...pane, data: { ...pane.data, sessionId: action.pane.data.sessionId } } } } : set;
+        if (action.activate === false || (set.activeTabId === tab.id && tab.focusedPaneId === pane.id)) return linked === set ? state : putSet(state, key, linked);
+        return putSet(state, key, { ...linked, activeTabId: tab.id, tabs: { ...linked.tabs, [tab.id]: { ...tab, focusedPaneId: pane.id } } });
       }
       const sid = action.pane.kind === "plan" ? action.pane.data.sessionId : null;
       const beside = sid ? agentTabIndex(set, sid) : -1;

@@ -12,6 +12,17 @@
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn plan_navigation_and_startup_observations_stay_off_main() {
+        for name in ["get_session", "prepare_restore", "resume_startup_cwd", "companion_list", "companion_get_thread", "plan_origin_chat", "companion_graduations", "companion_context", "companion_get_project"] {
+            let source = if name.starts_with("companion_") || name == "plan_origin_chat" { include_str!("companion.rs") } else { include_str!("lib.rs") };
+            assert_off_main_command(source, "plan navigation", name);
+        }
+        for name in ["pty_screen_tail", "pty_startup_status"] {
+            assert_off_main_command(include_str!("pty.rs"), "pty.rs", name);
+        }
+    }
+
     /// A heavy `#[tauri::command]` (fs read / parse / encode / SQLite) must
     /// not run on the WebView main thread. A sync body goes to the blocking
     /// pool by name (`OFF_MAIN_COMMANDS`, which costs a string); a body that

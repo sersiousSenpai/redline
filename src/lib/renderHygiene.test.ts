@@ -184,7 +184,11 @@ describe("content-visibility", () => {
 
   it("nowhere else: comment cards and transcripts scroll to and pin rows it would misplace", () => {
     const users = css("src").filter((path) => /content-visibility/.test(read(path)));
-    expect(users).toEqual([join("src", "styles.css")]);
+    expect(users.sort()).toEqual([join("src", "styles.css"), join("src", "workbench", "workbench.css")].sort());
+    // A hidden view in a zoomed work tab also skips layout while mounted.
+    const workbench = read("src/workbench/workbench.css");
+    expect(workbench.match(/content-visibility:/g)).toHaveLength(1);
+    expect(workbench).toContain(".rl-wb-tab-body[data-zoomed] .rl-wb-pane:not([data-zoomed]) { content-visibility: hidden; }");
     // Two declarations: the rows' `auto` above, and `hidden` on a workbench
     // tab that is kept mounted but not showing (W1): its webview, editor and
     // terminal state survive the switch, it is `inert`, and nothing scrolls

@@ -713,3 +713,31 @@ it("keeps a pane's mounted input and draft when moved into a split and extracted
   expect(host.querySelector("[data-pane-input=p2]")).toBe(input);
   expect(input.value).toBe("unsent draft");
 });
+
+describe("work view controls", () => {
+  it("toggles side by side back to one view and collapses without remounting the composer", async () => {
+    let state = reduce(emptyWorkbench(), { type: "openTab", pane: { kind: "chat", data: { source: "companion", companionId: "room" } }, paneId: "home", tabId: "work" });
+    state = reduce(state, { type: "attachWorkView", sourcePaneId: "home", pane: { kind: "chat", data: { source: "agent", sessionId: "s", terminalId: "pty" } }, paneId: "agent" });
+    state = reduce(state, { type: "openInActive", pane: { kind: "plan", data: { sessionId: "s", version: null } }, paneId: "plan", activate: false });
+    store = createWorkbenchStore(state, reduce);
+    await act(async () => root.render(<WorkbenchStage store={store} renderPane={renderPane} onNewTab={() => {}} />));
+    await frame();
+    const field = host.querySelector<HTMLInputElement>('[data-pane-input="home"]')!;
+    field.value = "unfinished message";
+    field.focus();
+    const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('.rl-session-view-tabs button')].find(b => b.textContent === label)!;
+    await act(async () => button("Plan").click());
+    await frame();
+    expect(document.activeElement).not.toBe(field);
+    expect(field.closest('.rl-wb-split-cell')?.getAttribute('style')).toContain('display: none');
+    expect(host.querySelector('[data-pane-input="home"]')).toBe(field);
+    await act(async () => button("Side by side: Plan + Chat + Agent").click());
+    expect(button("Single view").getAttribute("aria-pressed")).toBe("true");
+    await act(async () => button("Single view").click());
+    expect(button("Side by side: Plan + Chat + Agent").getAttribute("aria-pressed")).toBe("false");
+    await act(async () => button("Collapse").click());
+    expect(host.querySelector('[data-pane-input="home"]')).toBe(field);
+    expect(field.value).toBe("unfinished message");
+    expect(field.closest('.rl-wb-split-cell')?.getAttribute('style')).not.toContain('display: none');
+  });
+});

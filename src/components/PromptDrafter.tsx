@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
+import { useFileDropTarget } from "../hooks/useFileDropTarget";
 import { dropListener } from "../lib/dropListener";
 import { createPortal } from "react-dom";
 import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
@@ -1013,10 +1014,8 @@ function PromptDrafterBase({
     [sources],
   );
 
-  // Drag-and-drop onto the page. Tauri's own file-drop event carries real
-  // paths; the DOM's DataTransfer does not in a webview, so this is the
-  // pointer-driven half and the host owns the native listener.
-  const [dropping, setDropping] = useState(false);
+  // Native drops carry real paths; the host imports them as durable sources.
+  useFileDropTarget(pageRef, paths => onAttachFiles?.(paths), !!onAttachFiles);
 
   // Re-measure the anchored overlays when the document changes shape under
   // them. A SUBSCRIPTION, not a state nonce: a nonce would re-render this
@@ -1536,29 +1535,9 @@ function PromptDrafterBase({
           )}
           <div
             ref={pageRef}
-            className={`rl-page${dropping ? " is-dropping" : ""}`}
+            className="rl-page"
+            data-file-drop-hint="Drop to attach files"
             onClick={() => editor?.chain().focus().run()}
-            onDragOver={
-              onAttachFiles
-                ? (e) => {
-                    e.preventDefault();
-                    setDropping(true);
-                  }
-                : undefined
-            }
-            onDragLeave={onAttachFiles ? () => setDropping(false) : undefined}
-            onDrop={
-              onAttachFiles
-                ? (e) => {
-                    e.preventDefault();
-                    setDropping(false);
-                    const paths = [...e.dataTransfer.files]
-                      .map((f) => (f as File & { path?: string }).path ?? "")
-                      .filter(Boolean);
-                    if (paths.length > 0) onAttachFiles(paths);
-                  }
-                : undefined
-            }
           >
             {/* The opening, INSIDE the page. `.rl-page` is already
                 `position: relative` with `cursor: text`, and its click handler

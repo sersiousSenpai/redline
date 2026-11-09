@@ -133,3 +133,21 @@ describe("CommentCard keeps a saved edit on screen until the reload lands", () =
     expect(text()).not.toContain("new words");
   });
 });
+
+it("keeps an open edit by comment identity across a browser visit", async () => {
+  const comment = { ...draft, id: "navigation-edit" };
+  const save = vi.fn(() => Promise.resolve(false));
+  await render(comment, save);
+  await act(async () => host.querySelector<HTMLButtonElement>('[title="Edit draft comment"]')!.click());
+  await act(async () => setField(host.querySelector("textarea")!, "Unsent revision"));
+  await act(async () => root.render(null));
+  await render({ ...draft, id: "other-navigation-edit" }, save);
+  expect(host.querySelector("textarea")).toBeNull();
+  await render(comment, save);
+  expect(host.querySelector("textarea")!.value).toBe("Unsent revision");
+  await act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === "Save")!.click());
+  await act(async () => root.render(null));
+  await render(comment, save);
+  await act(async () => host.querySelector<HTMLButtonElement>('[title="Edit draft comment"]')!.click());
+  expect(host.querySelector("textarea")!.value).toBe("Unsent revision");
+});

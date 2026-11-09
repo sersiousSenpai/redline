@@ -811,6 +811,7 @@ export interface MissionCancelledEvent {
 /** A Companion session — ONE global discussion that follows the user across
  *  every surface of the app. Mirrors the Rust `Companion`. */
 export interface Companion {
+  latestPlan?: { sessionId: string; title: string | null; versionNumber: number; status: string } | null;
   companionId: string;
   title: string;
   /** "active" | "archived". */

@@ -671,6 +671,18 @@ const handlers: Record<string, Handler> = {
   companion_list: () =>
     (state.scenario?.chats ?? []).map((c) => ({ ...c, status: "active" })),
   companion_get_thread: () => [],
+  companion_prewarm: () => null,
+  companion_release: () => null,
+  companion_get_project: () => null,
+  companion_changes: () => [],
+  companion_graduations: () => [],
+  companion_context: () => null,
+  companion_turn_status: () => ({ streaming: false, startedAt: null, partial: null, seq: 0, queued: [] }),
+  fork_thread_status: () => ({ streaming: false, startedAt: null, partial: null, seq: 0, queued: [] }),
+  get_thread: () => [],
+  thread_meters: () => ({}),
+  tts_get_settings: () => ({ engine: "system" }),
+  pty_set_meta: () => null,
 
   // Terminals.
   pty_list: () =>
@@ -729,6 +741,8 @@ const handlers: Record<string, Handler> = {
     if (sub?.subscriptionId === a?.subscriptionId) state.convoSubs.delete(String(a?.terminalId));
     return null;
   },
+  pty_startup_status: (a) => ({ terminalId: a?.terminalId, status: "unknown" }),
+  convo_activity_page: () => ({ actions: [], hasOlder: false }),
   convo_page: () => ({ events: [], hasOlder: false }),
   convo_expect: () => null,
   pty_submit: (a) => {
@@ -828,6 +842,9 @@ const handlers: Record<string, Handler> = {
     fixtureDrafts.set(id, { docJson: (a?.docJson as string | null) ?? null, docMarkdown: String(a?.markdown ?? ""), projectPath: (a?.projectPath as string | null) ?? null, updatedAt: Date.now() });
     return null;
   },
+  draft_comment_list: () => [],
+  draft_suggestions_pending: () => [],
+  draft_turn_status: () => ({ streaming: false, startedAt: null, partial: null, seq: 0, queued: [] }),
   drafter_get_doc: (a) => fixtureDrafts.get(String(a?.draftId)) ?? { docJson: null, docMarkdown: "", projectPath: null, updatedAt: 0 },
   get_relay_config: () => ({ displayName: "Imani", signaling: [] }),
   get_collab_requests: () => "[]",
@@ -979,6 +996,7 @@ export function installScenario(scenario: Scenario): void {
 }
 
 export interface QaHandle {
+  arriveDraftPlan: () => string;
   scenario: () => Scenario | null;
   emit: (event: string, payload: unknown) => void;
   /** Feed a terminal's conversation subscription a batch. */
@@ -995,6 +1013,19 @@ export interface QaHandle {
 }
 
 export const qa: QaHandle = {
+  arriveDraftPlan: () => {
+    const launch = [...state.calls].reverse().find(call => call.cmd === "record_plan_launch")?.args as Record<string, unknown> | undefined;
+    const seed = state.scenario?.sessions[0];
+    const terminal = [...state.ptys.values()].reverse().find(pty => !state.scenario?.terminals.some(seed => seed.id === pty.id));
+    if (!launch?.draftId || !seed || !terminal) throw new Error("Draft launch not ready");
+    const sessionId = "qa-drafted-plan";
+    const built = buildSession({ ...seed, sessionId, titleOverride: "Drafted queue implementation", attachState: "idle", status: "in_review", revisions: [{ version: 1, receivedAt: clock.now, markdown: "# Drafted queue implementation\n\nImplement durable jobs from the authored brief.\n\n## Validation\n\n- Preserve the draft and agent in this session.\n- Verify queue retries." }] });
+    state.sessions.set(sessionId, built);
+    terminal.sessionId = sessionId;
+    dispatch("convo-bound", { terminalId: terminal.id, sessionId, harness: "claude", transcriptPath: null });
+    dispatch("plan-received", { launchId: launch.launchId, sessionId, version: 1, isNewSession: true, threadStart: true, resolutionsAttached: 0, unmatchedResolutionIds: [], unresolvedSubmittedIds: [], resolutionParseError: null, mode: "plan", restored: false });
+    return sessionId;
+  },
   scenario: () => state.scenario,
   emit: (event, payload) => dispatch(event, payload),
   convoPush: (terminalId, events, reset = false) => {

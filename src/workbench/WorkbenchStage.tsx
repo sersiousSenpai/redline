@@ -33,6 +33,8 @@ import { beginMeasure, endMeasure } from "./perf";
 import type { PaneStatus } from "./status";
 import { useWorkbench, type WorkbenchStore } from "./store";
 import type { TabStripItem } from "./TabStrip";
+import { tabLead } from "./view";
+import ViewChips from "./ViewChips";
 import { PANE_PRESS_EVENT } from "../lib/pressRelease";
 import { TerminalDrawer } from "./TerminalDrawer";
 
@@ -162,7 +164,7 @@ export function WorkbenchStage({ store, renderPane, describePane, onSplitDraggin
       const current = s.sets[s.activeKey];
       const tab = current?.tabs[tabId];
       if (!current || !tab) return;
-      dispatch({ type: "renamePane", paneId: tab.focusedPaneId, title });
+      dispatch({ type: "renamePane", paneId: tabLead(current, tab)?.id ?? tab.focusedPaneId, title });
     },
     [dispatch, store],
   );
@@ -341,13 +343,13 @@ export function WorkbenchStage({ store, renderPane, describePane, onSplitDraggin
       const panes = paneIdsOf(tab.root).map((p) => set.panes[p]).filter((p): p is AnyPane => Boolean(p));
       // The tab wears its focused pane's identity, and the worst status of
       // all its panes.
-      const lead = isSplit(tab.root) && tab.root.session ? panes.find(p => p.kind === "plan") ?? panes[0] : set.panes[tab.focusedPaneId] ?? panes[0];
+      const lead = tabLead(set, tab);
       if (!lead) return [];
       const described = panes.map((p) => describePane?.(p) ?? {});
       const statuses = described.map((d) => d.status).filter((s): s is PaneStatus => Boolean(s));
       const status: PaneStatus | undefined = statuses.includes("needs") ? "needs" : statuses.includes("working") ? "working" : statuses.length && statuses.every((s) => s === "exited") ? "exited" : undefined;
       const leadIndex = Math.max(0, panes.indexOf(lead));
-      const item: TabStripItem = { id, kind: lead.kind, title: described[leadIndex]?.title ?? paneTitle(lead), status, preview: lead.preview, count: described[leadIndex]?.count, tour: tourOf(lead), split: isSplit(tab.root) };
+      const item: TabStripItem = { id, kind: lead.kind, title: described[leadIndex]?.title ?? paneTitle(lead), status, preview: lead.preview, count: described[leadIndex]?.count, tour: tourOf(lead), split: shownPaneIds(tab).length > 1 };
       return [item];
     });
   }, [set, describePane]);
@@ -463,7 +465,7 @@ function PaneMenu({ store, onSplit, onClosePane }: { store: WorkbenchStore; onSp
         out.push({ label: `Move below ${title}`, onSelect: () => store.dispatch({ type: "placePane", paneId, targetId, edge: "bottom" }) });
       }
       out.push(
-        { label: tab.zoomed ? "Put the tab back" : "Zoom the pane", icon: tab.zoomed ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />, shortcut: "⌘⇧↩", divided: out.length > 0, onSelect: () => store.dispatch({ type: "zoomPane" }) },
+        ...(!(isSplit(tab.root) && tab.root.session) ? [{ label: tab.zoomed ? "Put the tab back" : "Zoom the pane", icon: tab.zoomed ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={14} aria-hidden />, shortcut: "⌘⇧↩", divided: out.length > 0, onSelect: () => store.dispatch({ type: "zoomPane" }) }] : []),
         { label: "Even out the splits", icon: <Equal size={14} aria-hidden />, shortcut: "⌘⌥=", onSelect: () => store.dispatch({ type: "equalize" }) },
         { label: "Move to a new tab", icon: <SquareArrowOutUpRight size={14} aria-hidden />, divided: true, onSelect: () => store.dispatch({ type: "movePaneToTab", paneId }) },
         { label: "Close pane", icon: <X size={14} aria-hidden />, onSelect: () => (onClosePane ? onClosePane(paneId) : store.dispatch({ type: "closePane", paneId })) },
@@ -524,7 +526,7 @@ const TabBody = memo(function TabBody({ tab, panes, active, visible, renderPane,
       body.querySelector<HTMLElement>(".rl-wb-pane[data-focused]")?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
-  }, [active]);
+  }, [active, tab.focusedPaneId, tab.root, tab.zoomed]);
   return (
     <div
       ref={bodyRef}
@@ -580,15 +582,9 @@ function LayoutView({ node, path, tab, panes, active, visible, renderPane, onFoc
     const ids = paneIdsOf(node);
     const select = (paneId?: string) => store?.dispatch({ type: "sessionView", session: node.session!, paneId });
     return <div className="rl-session-views">
-      <div className="rl-session-view-tabs" role="toolbar" aria-label="Session views">
-        {ids.map(id => {
-          const pane = panes[id];
-          const agent = pane?.kind === "chat" && pane.data.source === "agent";
-          const label = pane?.kind === "plan" ? "Plan" : pane?.kind === "chat" ? (agent ? "Conversation" : ids.some(other => panes[other]?.kind === "chat" && (panes[other] as Extract<AnyPane, {kind:"chat"}>).data.source === "agent") ? "Earlier conversation" : "Conversation") : pane ? paneTitle(pane) : "View";
-          return <button key={id} type="button" title={label} data-tour={agent ? "agent-tab" : undefined} aria-pressed={node.selected === id} onClick={() => select(id)}>{label}</button>;
-        })}
-        <button type="button" aria-pressed={!node.selected} onClick={() => select()} title="Show plan and conversation side by side"><Columns2 size={14} /> Side by side</button>
-      </div>
+      <ViewChips panes={ids.map(id => panes[id]).filter(Boolean)} home={node.session} selected={node.selected} focusedPaneId={tab.focusedPaneId}
+        onSelect={id => select(id)} onCollapse={() => select(node.session)}
+        onToggleSplit={() => select(node.selected ? undefined : (ids.includes(tab.focusedPaneId) ? tab.focusedPaneId : node.session))} />
       <SplitView column={false} selected={node.selected ? node.children.findIndex(child => paneIdsOf(child).includes(node.selected!)) : undefined} weights={node.weights} mins={node.children.map(child => layoutMinWidth(child, panes))} onWeightsChange={weights => onResize(tab.id, path, weights)} onDraggingChange={onSplitDragging}>{children}</SplitView>
     </div>;
   }

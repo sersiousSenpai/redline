@@ -91,7 +91,7 @@ describe("size guard", () => {
     ["PlanEditor", "plan.tsx", "drag Tiptap into the main chunk"],
     // B1d lazy boundaries: each carries a vendor family the boot path must
     // not pay for (Tiptap/prosemirror, the markdown→PM parser).
-    ["PromptDrafter", "drafter.tsx", "drag its vendor family into the main chunk"],
+    ["PromptDrafter", "drafterImpl.tsx", "drag its vendor family into the main chunk"],
     ["MemorySurface", "memory.tsx", "drag its vendor family into the main chunk"],
     // No vendor family, just ~10 kB of surface opened on demand, which sat
     // on the boot path by omission until boot JS reached its ceiling.

@@ -32,7 +32,7 @@ const STAGE = read("src/workbench/WorkbenchStage.tsx");
 /** region -> the pane module holding it and the component whose crash it
  *  has to contain. */
 const SURFACES: ReadonlyArray<readonly [region: string, file: string, component: string]> = [
-  ["drafter", "drafter.tsx", "PromptDrafter"],
+  ["drafter", "drafterImpl.tsx", "PromptDrafter"],
   ["review pane", "review.tsx", "ReviewPanel"],
   ["memory", "memory.tsx", "MemorySurface"],
   ["collab plan editor", "plan.tsx", "PlanEditor"],

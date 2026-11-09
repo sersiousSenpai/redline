@@ -388,7 +388,7 @@ describe("a companion chat is a pane, and the one room follows it", () => {
     // The pane's SingletonSlot takes the host; the dock's column gets it
     // only while no pane shows it, and never pulls it out of a pane.
     expect(app).toContain("const chatPane = useWorkbench(wb, selectVisibleCompanion);");
-    expect(app).toContain("const chatTarget = chatPane ? null : chatDockSlot;");
+    expect(app).toContain("const chatTarget = chatPane || tabCompanion ? null : chatDockSlot;");
     const move = app.slice(app.indexOf("const chatTarget = chatPane"), app.indexOf("}, [chatTarget, chatHost]);"));
     expect(move).toContain("if (!target) return;");
     // A moved scroller starts at its top: the thread is put back where it was.
@@ -401,11 +401,11 @@ describe("a companion chat is a pane, and the one room follows it", () => {
     expect(app.match(/<ChatRoom\b/g)).toBe(null);
     expect(chat.match(/<ChatRoom\b/g)).toHaveLength(1);
     expect(app.match(/<CompanionRoom\b/g)).toHaveLength(2);
-    expect(app).toMatch(/\{chatId && !chatPane && createPortal\(\s*<CompanionRoom\b[\s\S]*?\/>\s*, chatHost\)\}/);
+    expect(app).toMatch(/\{chatId && !chatPane && !tabCompanion && createPortal\(\s*<CompanionRoom\b[\s\S]*?\/>\s*, chatHost\)\}/);
     expect(app).toContain("<CompanionRoom key={id} companionId={id}");
     expect(chat).toContain('<SingletonSlot host={host} name="conversation" active={ctx.visible} />');
     // The pane on screen is the open conversation.
-    expect(app).toContain("if (chatPane && chatPane !== chatId) setChatId(chatPane);");
+    expect(app).toContain("if (tabCompanion && tabCompanion !== chatId) setChatId(tabCompanion);");
   });
 
   it("the island never holds a chat: no room slot, no New, the door's own composer always", () => {

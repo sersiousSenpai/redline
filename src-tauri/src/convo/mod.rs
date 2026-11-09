@@ -33,6 +33,7 @@
 //! over, and a Codex no second client can reach binds as shown in its
 //! terminal only.
 
+pub mod activity;
 pub mod bind;
 pub mod claude;
 pub mod codex;
@@ -198,6 +199,8 @@ struct Term {
     /// A Codex thread a hook named, waiting for its socket to be found.
     candidate: Option<codex::Candidate>,
     ring: tail::Ring,
+    activity: activity::Activity,
+    published_activity: Option<activity::ActivitySnapshot>,
     subs: Vec<Sub>,
     unwatched_since: Option<Instant>,
     expects: Vec<Expect>,
@@ -264,9 +267,10 @@ impl Term {
     /// needs. Readiness and open asks are rebuilt for each snapshot instead.
     fn emit(&mut self, events: Vec<ConvoEvent>) {
         for event in &events {
+            self.activity.event("main", event);
             if !matches!(
                 event.body,
-                Body::Readiness { .. } | Body::AskOpened { .. } | Body::AskClosed { .. } | Body::Outbox { .. } | Body::Sending { .. }
+                Body::Activity { .. } | Body::Readiness { .. } | Body::AskOpened { .. } | Body::AskClosed { .. } | Body::Outbox { .. } | Body::Sending { .. }
             ) {
                 self.ring.push(event.clone());
             }
@@ -280,6 +284,7 @@ impl Term {
         for sub in &mut self.subs {
             sub.pending.extend(events.iter().cloned());
         }
+        self.publish_activity();
     }
 
     /// Structural events (`bound`, `epoch`): to subscribers, and kept whole.
@@ -288,6 +293,21 @@ impl Term {
             sub.pending.push(event.clone());
         }
         self.marks.push(event);
+    }
+
+    fn publish_activity(&mut self) {
+        if self.published_activity == self.activity.snapshot {
+            return;
+        }
+        self.published_activity = self.activity.snapshot.clone();
+        if let Some(activity) = self.activity.snapshot.clone() {
+            let event = self.host(host_id(), Body::Activity { activity });
+            for sub in &mut self.subs {
+                sub.pending
+                    .retain(|e| !matches!(e.body, Body::Activity { .. }));
+                sub.pending.push(event.clone());
+            }
+        }
     }
 
     // --- readiness ------------------------------------------------------------
@@ -379,6 +399,9 @@ impl Term {
         let mirrored = (harness == bind::Harness::Codex && binding.transcript.as_os_str().is_empty()).then_some(false);
         let session_id = binding.session_id.clone();
         let offset = if fresh_epoch { 0 } else { self.offset() };
+        if moved {
+            self.activity.reset(&session_id, binding.epoch);
+        }
         self.binding = Some(binding);
         self.mark(ConvoEvent {
             id: host_id(),
@@ -519,7 +542,18 @@ impl Term {
                 _ => {}
             }
         }
-        self.emit(polled.events);
+        if codex.is_none() {
+            for fact in polled.facts {
+                self.activity.fact(fact);
+            }
+            self.emit(polled.events);
+        } else {
+            self.emit(polled.events);
+            for fact in polled.facts {
+                self.activity.fact(fact);
+            }
+        }
+        self.publish_activity();
         self.emit(extra);
         if let Some(read) = codex {
             self.codex_read(read);
@@ -648,6 +682,14 @@ impl Term {
         self.quiet_since = None;
         let event = self.host(format!("turn-end:{}", now_ms()), Body::TurnEnd { duration_ms: None });
         self.emit(vec![event]);
+        if let Some(snapshot) = self.activity.snapshot.as_mut() {
+            if let Some(agent) = snapshot.agents.iter_mut().find(|a| a.id == "main") {
+                agent.status = "unknown".into();
+                agent.ended_at = None;
+            }
+        }
+        self.activity.fact(activity::Fact::Source { agent: None, available: false });
+        self.publish_activity();
         true
     }
 
@@ -913,6 +955,9 @@ impl Term {
         let blocker = self.blocker(input);
         self.readiness = Some((blocker.is_none(), blocker));
         all.push(self.host(host_id(), Body::Readiness { ready: blocker.is_none(), blocker }));
+        if let Some(activity) = self.activity.snapshot.clone() {
+            all.push(self.host(host_id(), Body::Activity { activity }));
+        }
         (all, has_older)
     }
 
@@ -1497,3 +1542,24 @@ fn slash_arg(value: Option<String>, extra: &str) -> Result<Option<String>, Strin
 mod tests;
 #[cfg(test)]
 mod codex_tests;
+
+/// Older retained activity facts, independent of transcript paging and trimming.
+#[tauri::command]
+pub fn convo_activity_page(
+    state: tauri::State<'_, ConvoState>,
+    terminal_id: String,
+    agent_id: Option<String>,
+    before_ts: i64,
+    before_id: Option<String>,
+) -> activity::ActivityPage {
+    let Some(term) = state.term(&terminal_id) else {
+        return activity::ActivityPage {
+            actions: vec![],
+            has_older: false,
+        };
+    };
+    let page = lock(&term)
+        .activity
+        .page(agent_id.as_deref(), before_ts, before_id.as_deref());
+    page
+}

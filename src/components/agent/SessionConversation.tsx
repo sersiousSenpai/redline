@@ -11,8 +11,8 @@
 //!   A new `terminalId` is a new subscription; unmounting unsubscribes, and
 //!   a hook only arms in-conversation asks while someone is subscribed.
 //! - **Turns** draw as 4b draws them: your bubble, the steps it took ("Read
-//!   `docs/x.md`"), its prose, and the working row ("Writing the plan ·
-//!   1m 12s · Stop"). Settled, a turn folds to one line ("✓ Read 4 files ·
+//!   `docs/x.md`"), its prose, and persistent activity above the composer.
+//!   Settled, a turn folds to one line ("✓ Read 4 files ·
 //!   planned in 2m 04s", `status.turnSegments`), which expands.
 //! - **Cards**: an open ask (`AskCard`) at the end, where the CLI is waiting;
 //!   the plan as "Plan ready" while its panel shows (4c) and as one inline
@@ -34,11 +34,11 @@
 //! is a tinted, bordered card at 88% width; 4b's bubble is a plain fill at
 //! 520px, so it is drawn here too.
 
+import { invoke } from "@tauri-apps/api/core";
 import { fileExists, openFileLink } from "../../lib/fileLinks";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, Fragment } from "react";
 import { ArrowRight, Check, ChevronDown, FilePenLine, Hammer, X } from "lucide-react";
 import { MarkdownView } from "../MarkdownView";
-import { Spinner } from "../Spinner";
 import { answerAsk, convoExpect, convoPage, convoQueue, convoSteer, convoSubscribe, convoUnqueue, convoUnsubscribe, interruptTerminal, ptyKeys, ptyScreenTail, ptySubmit } from "./convo/api";
 import { keysFor, parsePermissionPrompt, parseProceedPrompt, type PermissionPrompt, type ProceedPrompt } from "./convo/proceedPrompt";
 import { questionsToRelease } from "./askRelease";
@@ -59,7 +59,6 @@ import {
   type UserBubble,
 } from "./convo/reducer";
 import {
-  formatElapsed,
   planStats,
   planStatsLabel,
   toolRows,
@@ -67,7 +66,6 @@ import {
   workingStatus,
   type Segment,
   type ToolRow,
-  type WorkingStatus,
 } from "./convo/status";
 import {
   HELD_RETRY_MS,
@@ -85,7 +83,8 @@ import type { TermState } from "../../lib/termState";
 import { AskCard, PermissionPromptCard, ProceedCard, StoppedCard, TerminalAskCard } from "./AskCard";
 import { setTerminalAsking } from "../../lib/openAsks";
 import { SessionComposer } from "./SessionComposer";
-import { WorkDrawer, type DrawerAgent } from "./WorkDrawer";
+import { WorkDrawer } from "./WorkDrawer";
+import { ActivityPanel } from "./ActivityPanel";
 import "./conversation.css";
 
 /** What the conversation knows that a header around it wants to say: the
@@ -193,11 +192,31 @@ function SessionConversation(props: SessionConversationProps) {
   const [state, dispatch] = useReducer(convoReducer, undefined, initialConvoState);
   const view = useMemo(() => convoView(state), [state]);
   const [failed, setFailed] = useState(false);
+  const [inspectActivity, setInspectActivity] = useState<{ from: number; to: number; nonce: number } | null>(null);
+
+  const [startupMessage, setStartupMessage] = useState<string | null>(null);
+  // Startup permission presentation is separate from provider activity facts.
+  useEffect(() => {
+    setStartupMessage(null);
+    if (!terminalId || view.bound || props.termState === "exited") return;
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const result = await invoke<{ status: "blocked" | "unknown"; blocker?: string; message?: string } | null>("pty_startup_status", { terminalId });
+        if (live) setStartupMessage(result?.status === "blocked" && result.blocker === "workspace_trust" ? result.message || "Workspace trust needs your approval in CLI." : null);
+      } catch { if (live) setStartupMessage(null); }
+      if (live) timer = setTimeout(poll, 1500);
+    };
+    void poll();
+    return () => { live = false; clearTimeout(timer); };
+  }, [terminalId, view.bound, props.termState]);
 
   // ── Subscription ──
   useEffect(() => {
     dispatch({ type: "reset" });
     setFailed(false);
+    setInspectActivity(null);
     if (!terminalId) return;
     let live = true;
     let subscription: string | null = null;
@@ -577,7 +596,7 @@ function SessionConversation(props: SessionConversationProps) {
   // running turn — 12px under its prose on the stage, as 4b draws it — or at
   // the end of the conversation when no turn is running.
   const activeId = view.activeTurn?.id ?? null;
-  const showWorking = !!status && status.kind !== "plan-ready" && (working || status.kind === "needs-you");
+
   // The CLI holds a dialog of its own with no card behind it.
   const terminalAsk = view.openAsks.length === 0 && view.readiness?.ready === false && view.readiness.blocker === "native_dialog";
   // A card held open here is the terminal needing you — a held question
@@ -670,25 +689,15 @@ function SessionConversation(props: SessionConversationProps) {
       </div>
     ) : null;
   const tail =
-    cardAsks.length > 0 || (terminalAsk && !stopped && !proceed && permission) || showWorking ? (
+    cardAsks.length > 0 || (terminalAsk && !stopped && !proceed && permission) ? (
       <>
         {cardAsks.map((ask) => (
           <AskCard key={ask.askId} ask={ask} onShowTerminal={onShowTerminal} />
         ))}
         {terminalAsk && !stopped && !proceed && permission && <PermissionPromptCard prompt={permission} harness={harnessName} onChoose={choosePermission} onShowTerminal={onShowTerminal} />}
-        {showWorking && <WorkingRow status={status!} onStop={terminalId ? stop : null} />}
       </>
     ) : null;
   const cliQueue = useMemo(() => cliQueued(view), [view]);
-  // Subagents still running in the active turn: `Task` calls without a
-  // result yet, for the work drawer.
-  const agents = useMemo<DrawerAgent[]>(
-    () =>
-      (view.activeTurn?.items ?? [])
-        .filter((item) => item.kind === "tool" && item.name === "Task" && item.status === "running")
-        .map((item) => ({ id: item.id, label: item.kind === "tool" ? item.summary || item.name : "" })),
-    [view.activeTurn],
-  );
   const needsYou = view.openAsks.length > 0 || props.termState === "needs-you" || props.termState === "your-turn";
   const earlier = () => {
     pageOlder();
@@ -751,8 +760,8 @@ function SessionConversation(props: SessionConversationProps) {
             </p>
           )}
           {blocks.map((block) => (
+            <Fragment key={block.kind === "turn" ? block.turn.id : block.id}>
             <BlockView
-              key={block.kind === "turn" ? block.turn.id : block.id}
               block={block}
               layout={layout}
               projectPath={props.projectPath ?? null}
@@ -761,6 +770,11 @@ function SessionConversation(props: SessionConversationProps) {
               onShowTerminal={onShowTerminal}
               tail={block.kind === "turn" && block.turn.id === activeId ? tail : undefined}
             />
+            {block.kind === "turn" && block.turn.ended && state.facts.activity && <button type="button" className="rl-activity-receipt"
+              onClick={() => setInspectActivity({ from: block.turn.startedAt, to: block.turn.endedAt ?? block.turn.startedAt, nonce: Date.now() })}>
+              {block.turn.interrupted ? "Interrupted turn" : "Finished turn"} · Inspect work
+            </button>}
+            </Fragment>
           ))}
           {plan && !planHeld &&
             (props.planState && !props.planState.held ? (
@@ -799,9 +813,19 @@ function SessionConversation(props: SessionConversationProps) {
       </div>
       {!terminalOnly && (
         <div className="rl-convo-dock">
+          {startupMessage && <p className="rl-convo-readiness" role="status">{startupMessage} <button type="button" onClick={onShowTerminal}>Open CLI</button></p>}
+          <ActivityPanel
+            key={`${view.bound?.sessionId ?? props.sessionId ?? terminalId}:${state.facts.activity?.value.epoch ?? state.facts.activityBoundary?.epoch ?? 0}`}
+            sessionKey={`${view.bound?.sessionId ?? props.sessionId ?? terminalId}:${state.facts.activity?.value.epoch ?? state.facts.activityBoundary?.epoch ?? 0}`}
+            activity={state.facts.activity?.value ?? null}
+            inspect={inspectActivity}
+            terminalId={terminalId}
+            status={status}
+            projectPath={props.projectPath}
+            onShowTerminal={onShowTerminal}
+          />
           <WorkDrawer
             queued={drawerRows}
-            agents={agents}
             held={reviewHeld}
             onSteer={terminalId ? steer : null}
             onEdit={(id) => takeBack(id, true)}
@@ -1207,42 +1231,6 @@ function PlanOutcome({ plan }: { plan: PlanFact }) {
       <span className="rl-convo-tool-verb">{text}</span>
     </div>
   );
-}
-
-/** The turn's one working row. A step is named ("Reading docs/x.md",
- *  "Writing the plan", "Needs you"); a turn that is only working is the
- *  quiet typing state — the shared Spinner, its word for a screen reader
- *  alone (D28). */
-function WorkingRow({ status, onStop }: { status: WorkingStatus; onStop: (() => void) | null }) {
-  const quiet = status.kind === "working";
-  return (
-    <div className="rl-convo-working" role="status" data-kind={status.kind}>
-      {status.kind === "needs-you" ? (
-        <span className="rl-convo-needs" aria-hidden />
-      ) : (
-        <Spinner size={12} className="rl-convo-spinner" />
-      )}
-      <span className={quiet ? "rl-convo-working-label sr-only" : "rl-convo-working-label"}>{status.label}</span>
-      {status.since !== null && <Elapsed since={status.since} />}
-      <span className="rl-convo-spacer" />
-      {onStop && (
-        <button type="button" className="rl-convo-stop" onClick={onStop} title="Stop (Esc in the terminal)">
-          Stop
-        </button>
-      )}
-    </div>
-  );
-}
-
-/** The faint timer, ticking on its own so nothing else re-renders per
- *  second. */
-function Elapsed({ since }: { since: number }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, []);
-  return <span className="rl-convo-elapsed">{formatElapsed(now - since)}</span>;
 }
 
 /** Memoized: the shell re-renders on every event it hears (attention, polls,

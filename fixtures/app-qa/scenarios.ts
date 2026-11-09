@@ -39,7 +39,7 @@ export const DIALCROWN = `${HOME}/projects/dialcrown`;
 export const MACHINE_OS = `${HOME}/projects/machine-os`;
 export const REDLINE = `${HOME}/projects/redline`;
 
-export type BoardId = "workbench" | "walls" | "plan-detached" | "4a" | "4b" | "4c" | "4d" | "5a";
+export type BoardId = "activity" | "workbench" | "walls" | "plan-detached" | "4a" | "4b" | "4c" | "4d" | "5a";
 
 /** A comment as `get_session` returns it; `provenance` is an extra field the
  *  Comment type doesn't carry yet (5a's "🎙 voice note" tag). */
@@ -683,6 +683,7 @@ function planDetachedScenario(): Scenario {
 }
 
 export const SCENARIOS: Record<BoardId, () => Scenario> = {
+  activity: () => { const base = workbenchScenario(); return { ...base, id: "activity", sessions: base.sessions.map(seed => ({ ...seed, attachState: "idle" })) }; },
   workbench: workbenchScenario,
   walls: wallsScenario,
   "plan-detached": planDetachedScenario,

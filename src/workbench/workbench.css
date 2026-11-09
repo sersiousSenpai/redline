@@ -344,3 +344,13 @@
 .rl-workspace-activity time { float: right; font-size: 11px; color: var(--color-ink-muted); }
 .rl-workspace-activity p { margin: 8px 0; }
 .rl-wb-pane-runtime { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
+
+/* Kept zoomed views retain their state without reflowing a streaming body. */
+.rl-wb-tab-body[data-zoomed] .rl-wb-pane:not([data-zoomed]) { content-visibility: hidden; }
+.rl-session-view-tabs { flex-wrap: wrap; }
+.rl-session-view-tabs button:focus-visible { outline: 2px solid var(--color-ink-4); outline-offset: 1px; }
+
+.rl-draft-preview { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; overflow: clip; }
+.rl-draft-preview > header { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 12px; border-bottom: 1px solid var(--color-rule); }
+.rl-draft-preview > header button { cursor: pointer; text-decoration: underline; }
+.rl-draft-preview-body { flex: 1; min-height: 0; overflow: auto; padding: 20px; }

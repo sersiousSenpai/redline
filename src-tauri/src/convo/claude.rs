@@ -87,6 +87,7 @@ impl ToolNames {
 pub struct Parsed {
     pub events: Vec<ConvoEvent>,
     pub title: Option<String>,
+    pub facts: Vec<super::activity::Fact>,
 }
 
 /// One transcript line → its events. `offset` is where the line starts in
@@ -110,6 +111,7 @@ pub fn parse_line(line: &str, epoch: u32, offset: u64, fallback_ts: i64, tools: 
         .and_then(Value::as_str)
         .and_then(crate::transcript::iso_millis)
         .unwrap_or(fallback_ts);
+    out.facts = activity_facts(&row, ts, tools);
     let bodies = match row.get("type").and_then(Value::as_str) {
         Some("user") => user(&row, tools),
         Some("assistant") => assistant(&row, tools),
@@ -411,4 +413,123 @@ fn attachment(row: &Value) -> Vec<Body> {
             .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+/// Structured provider telemetry; background Bash notifications cannot create agents.
+fn activity_facts(row: &Value, ts: i64, tools: &ToolNames) -> Vec<super::activity::Fact> {
+    use super::activity::{AgentUsage, Fact};
+    let mut out = Vec::new();
+    if let (Some(key), Some(usage)) = (
+        row.pointer("/message/id").and_then(Value::as_str),
+        row.pointer("/message/usage").and_then(AgentUsage::claude),
+    ) {
+        out.push(Fact::Usage {
+            agent: "main".into(),
+            key: key.into(),
+            usage,
+            cumulative: false,
+            ts,
+        });
+    }
+    if let Some(blocks) = row.pointer("/message/content").and_then(Value::as_array) {
+        for b in blocks {
+            if b.get("type").and_then(Value::as_str) == Some("tool_use")
+                && matches!(
+                    b.get("name").and_then(Value::as_str),
+                    Some("Task" | "Agent")
+                )
+            {
+                if let Some(id) = b.get("id").and_then(Value::as_str) {
+                    out.push(Fact::Agent {
+                        id: format!("launch:{id}"),
+                        launch: Some(id.into()),
+                        turn: None,
+                        task: b
+                            .pointer("/input/description")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        status: "starting".into(),
+                        summary: None,
+                        ts,
+                    });
+                }
+            }
+            if let Some(launch) = b.get("tool_use_id").and_then(Value::as_str) {
+                if let Some(result) = row.get("toolUseResult") {
+                    if let Some(id) = result.get("agentId").and_then(Value::as_str) {
+                        let status = match result.get("status").and_then(Value::as_str) {
+                            Some("async_launched") => "working",
+                            Some("completed") => "completed",
+                            Some("failed") => "failed",
+                            _ => "unknown",
+                        };
+                        out.push(Fact::Agent {
+                            id: id.into(),
+                            launch: Some(launch.into()),
+                            turn: None,
+                            task: result
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .map(str::to_string),
+                            status: status.into(),
+                            summary: None,
+                            ts,
+                        });
+                    } else if matches!(tools.get(launch), Some("Task" | "Agent"))
+                        && b.get("is_error").and_then(Value::as_bool) == Some(true)
+                    {
+                        out.push(Fact::Agent {
+                            id: format!("launch:{launch}"),
+                            launch: Some(launch.into()),
+                            turn: None,
+                            task: None,
+                            status: "failed".into(),
+                            summary: Some(result_text(b)),
+                            ts,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    // Task notification is a provider XML envelope, not a terminal presentation.
+    // Require a known Agent/Task tool identity: Bash tasks use the same envelope.
+    let text = row
+        .pointer("/message/content")
+        .and_then(Value::as_str)
+        .or_else(|| row.get("content").and_then(Value::as_str))
+        .unwrap_or("");
+    if text.trim_start().starts_with("<task-notification>") {
+        let tag = |name: &str| -> Option<String> {
+            Some(
+                text.split_once(&format!("<{name}>"))?
+                    .1
+                    .split_once(&format!("</{name}>"))?
+                    .0
+                    .to_string(),
+            )
+        };
+        if let Some(launch) = tag("tool-use-id") {
+            if matches!(tools.get(&launch), Some("Task" | "Agent")) {
+                if let (Some(id), Some(status)) = (tag("task-id"), tag("status")) {
+                    let status = match status.as_str() {
+                        "completed" => "completed",
+                        "failed" => "failed",
+                        "killed" => "interrupted",
+                        _ => "unknown",
+                    };
+                    out.push(Fact::Agent {
+                        id,
+                        launch: Some(launch),
+                        turn: None,
+                        task: None,
+                        status: status.into(),
+                        summary: tag("summary"),
+                        ts,
+                    });
+                }
+            }
+        }
+    }
+    out
 }

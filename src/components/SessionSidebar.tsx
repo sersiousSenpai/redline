@@ -28,7 +28,7 @@
 //! so only the rows that changed render.
 
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type ReactNode } from "react";
-import { ChevronDown, FileText, Folder, FolderOpen, Globe, House, MessageSquare, Plus, Server, Terminal, X } from "lucide-react";
+import { ChevronDown, FileText, Folder, FolderOpen, Globe, House, MessageSquare, PanelLeft, Plus, Server, Terminal, X } from "lucide-react";
 import { PlanStateMenu, type ManualPlanState } from "./PlanStateMenu";
 import { chatRowActions, planRowActions, RowMenu, RowRename, type RowAction } from "./RowMenu";
 import { Spinner } from "./Spinner";
@@ -170,6 +170,7 @@ export interface SessionSidebarProps {
   /** Given, both Places render and Home goes here; absent, only Home
    *  renders and it calls `onNewPlan`/`onNewSession`. */
   onSelectPlace?: (place: SidebarPlace) => void;
+  onToggleSidebar?: () => void;
   /** Local dev servers' ports (":5173"), listed in the Localhost tooltip. */
   localhostPorts?: readonly string[];
   /** The running dev servers (the Localhost scan, kept by value): a chip
@@ -246,7 +247,7 @@ function SessionSidebarBase(props: SessionSidebarProps) {
     onSelectRevision, viewedVersionNumber, unseenIds, arrivalGlow,
     onCombine, onNewPlan, onNewSession, onNewSessionIn, chats, chatPlans, activeChatId,
     onSelectChat, onRenameChat, onArchiveChat, onDeleteChat, launches, activeLaunchId,
-    onSelectLaunch, onRemoveLaunch, needs, working, place, onSelectPlace, localhostPorts,
+    onSelectLaunch, onRemoveLaunch, needs, working, place, onSelectPlace, onToggleSidebar, localhostPorts,
     terminals, homeTerminals, onSelectTerminal, onNewTab, servers, onOpenPort,
   } = props;
 
@@ -504,6 +505,7 @@ function SessionSidebarBase(props: SessionSidebarProps) {
               <Icon size={16} aria-hidden />
             </button>
           ))}
+          {onToggleSidebar && <button type="button" className="rl-sb-place rl-sb-collapse" aria-label="Hide sidebar" title="Hide sidebar ⌘B" aria-keyshortcuts="Meta+B" onClick={onToggleSidebar}><PanelLeft size={16} aria-hidden /></button>}
         </div>
         {homeTerminals && homeTerminals.length > 0 && (
           <details><summary>Terminals · {homeTerminals.length}</summary><ul className="rl-sb-terms" aria-label="Home's terminals">

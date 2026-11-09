@@ -412,6 +412,31 @@ fn answer_for_build(mut response: HookResponse, payload: &Value) -> HookResponse
     response
 }
 
+/// Embedded approvals finish at PermissionRequest, the hook phase that can
+/// apply a session permission mode. PreToolUse `updatedInput` would skip that
+/// phase and silently leave the CLI's prior mode in force. `ask` keeps the
+/// native prompt as a safe fallback if the installed ask hook is unavailable.
+fn answer_for_terminal_build(response: HookResponse, payload: &Value, embedded: bool) -> HookResponse {
+    if embedded && response.build_approval
+        && response.hook_specific_output.permission_decision == "allow"
+        && payload.get("tool_name").and_then(Value::as_str) == Some("ExitPlanMode")
+    {
+        // Arm only as this held response is produced, not on the approval
+        // click: unrelated earlier requests cannot spend the next approval.
+        if let (Some(session), Some(input)) = (
+            payload.get("session_id").and_then(Value::as_str), payload.get("tool_input").filter(|v| v.is_object()),
+        ) {
+            asks::note_plan_approved(session, input, payload.get("tool_use_id").and_then(Value::as_str));
+        }
+        let mut response = response;
+        response.hook_specific_output.permission_decision = "ask";
+        response.hook_specific_output.updated_input = None;
+        response
+    } else {
+        answer_for_build(response, payload)
+    }
+}
+
 fn deny_response(reason: impl Into<String>) -> HookResponse {
     HookResponse {
         build_approval: false,
@@ -2275,6 +2300,7 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
     // Orphan fix: if a prior held POST for this session is still pending (Claude
     // re-entered plan mode, retried, or the earlier hold was abandoned), release
     // the stale waiter cleanly instead of leaving it hung, then take over.
+    let embedded = held_terminal_id.is_some();
     let (mut rx, token) = register_hold(&app_state.pending, &session_id, held_terminal_id);
     app_state.pending.set_codex_socket(
         &session_id,
@@ -2375,7 +2401,6 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
                             .set_attach_state(&session_id, AttachState::Idle);
                         tracing::info!(session_id = %session_id, "Ambient: decision window elapsed — auto-approving");
                         app_state.store.set_status(&session_id, SessionStatus::Approved);
-                        asks::note_plan_approved(&session_id);
                         approval_response(
                             "Auto-approved (Ambient mode — the plan was not opened for review within the decision window).",
                         )
@@ -2387,7 +2412,7 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
         }
     };
 
-    answer_for_build(response, &payload)
+    answer_for_terminal_build(response, &payload, embedded)
 }
 
 /// How many dated DB snapshots to retain under `backups/`.
@@ -7479,7 +7504,6 @@ async fn approve_plan(
     store.set_status(&session_id, SessionStatus::Approved);
     // The CLI asks its own "proceed?" after the hook's allow; Approve answers
     // that too (asks.rs), so Approve & build never ends in the native prompt.
-    asks::note_plan_approved(&session_id);
     let _ = tx.send(approval_response("Reviewer approved via Redline."));
     store.set_attach_state(&session_id, AttachState::Idle);
     tracing::info!(session_id = %session_id, "approve_plan fired");
@@ -11221,6 +11245,14 @@ const OFF_MAIN_COMMANDS: &[&str] = &[
     "browse_thread_harness",
     "browse_thread_set_harness",
     "companion_build_activity",
+    "companion_list",
+    "companion_get_thread",
+    "companion_graduations",
+    "plan_origin_chat",
+    "companion_context",
+    "companion_get_project",
+    "pty_screen_tail",
+    "pty_startup_status",
     // Waits for the main thread to end the utterance, then for its final
     // transcript.
     "dictation_cycle",
@@ -11326,6 +11358,7 @@ const OFF_MAIN_COMMANDS: &[&str] = &[
     // a composer send, a steered one or a mid-session switch. `pty_interrupt`
     // and the answers stay on the main thread: one byte, one oneshot.
     "convo_page",
+    "convo_activity_page",
     "convo_prebind",
     "convo_set_mode",
     "convo_set_model",
@@ -11670,12 +11703,14 @@ pub fn run() {
             pty::pty_cwds,
             pty::pty_procs,
             pty::pty_screen_tail,
+            pty::pty_startup_status,
             term_attention::term_attention_snapshot,
             term_attention::term_attention_interrupted,
             term_attention::set_attention_badge,
             convo::convo_subscribe,
             convo::convo_unsubscribe,
             convo::convo_page,
+            convo::convo_activity_page,
             convo::convo_expect,
             convo::convo_queue,
             convo::convo_unqueue,

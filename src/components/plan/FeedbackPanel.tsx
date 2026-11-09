@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
+import { feedbackDraftKey, useFeedbackDraft } from "../../hooks/useFeedbackDraft";
+import { useAutoGrow } from "../../hooks/useAutoGrow";
 //! The plan's **Feedback** tab (board 5a), beside the plan in split and in
 //! full: the plan's comments read as threads — your note, Claude's reply
 //! behind a rule, then ✓ Accept · Reopen … 💬 Discuss — with human anchors
@@ -131,7 +133,7 @@ export interface FeedbackPanelProps {
  *  comment handlers send. */
 function commandActions(sessionId: string): FeedbackActions {
   const run = (label: string, command: string, args: Record<string, unknown>) =>
-    invoke(command, { sessionId, ...args }).catch((err) => console.error(`${label} failed`, err));
+    invoke(command, { sessionId, ...args }).catch((err) => { console.error(`${label} failed`, err); return false; });
   return {
     accept: (commentId) => run("accept_resolution", "accept_resolution", { commentId }),
     reopen: (commentId, note) => run("reopen_resolution", "reopen_resolution", { commentId, note: note ?? null }),
@@ -355,24 +357,28 @@ function FeedbackCard({
   const pendingReopen = c.status === "submitted" && !!c.reopenNote;
   const reopenedView = c.status === "reopened" || pendingReopen;
 
-  const [form, setForm] = useState<Form>(null);
-  const [draft, setDraft] = useState("");
-  const [revised, setRevised] = useState("");
+  const key = feedbackDraftKey("card", sessionId, c.id);
+  const [form, setForm] = useFeedbackDraft<Form>(`${key}.form`, null);
+  const [draft, setDraft, clearDraft] = useFeedbackDraft(`${key}.${form}.body`, form === "edit" ? (c.body === "(edit)" ? "" : c.body) : c.reopenNote ?? "");
+  const [revised, setRevised, clearRevised] = useFeedbackDraft(`${key}.${form}.revised`, c.edit?.revised ?? "");
+  useEffect(() => { if (form) setExpanded(true); }, [form]);
   const openForm = (next: Exclude<Form, null>) => {
-    setDraft(next === "edit" ? (c.body === "(edit)" ? "" : c.body) : c.reopenNote ?? "");
-    setRevised(c.edit?.revised ?? "");
     setForm(next);
   };
-  const confirm = () => {
+  const confirm = async () => {
     const text = draft.trim();
-    if (form === "reopen") act.reopen(c.id, text || undefined);
-    else if (form === "promote") {
-      if (!text) return;
-      act.promote(c.id, text);
-    } else if (form === "edit") {
-      act.update(c.id, buildDraftCommentUpdate(c, draft, c.edit ? revised : undefined));
-    }
-    setForm(null);
+    try {
+      let result: unknown;
+      if (form === "reopen") result = await act.reopen(c.id, text || undefined);
+      else if (form === "promote") {
+        if (!text) return;
+        result = await act.promote(c.id, text);
+      } else if (form === "edit") {
+        result = await act.update(c.id, buildDraftCommentUpdate(c, draft, c.edit ? revised : undefined));
+      }
+      if (result === false) return;
+      clearDraft(); clearRevised(); setForm(null);
+    } catch (err) { console.error("failed to save feedback", err); }
   };
   // Reopen and the change wait out a Send in flight; an edit's text is the
   // payload, so it needs some.
@@ -735,11 +741,11 @@ export interface FeedbackComposerProps {
  *  Send like any mark. Notes land on the latest revision (where the backend
  *  adds every comment), whichever version the panel shows. */
 export function FeedbackComposer({ session, selection = null, onClearSelection, modelLabel, onSubmit }: FeedbackComposerProps) {
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useFeedbackDraft(feedbackDraftKey("composer", session.sessionId, selection?.anchorId, selection?.subBlockId, selection?.charStart, selection?.charEnd, selection?.text), "");
   const [sending, setSending] = useState(false);
   const [focused, setFocused] = useState(false);
   const frame = useRef<HTMLDivElement>(null);
-  const field = useRef<HTMLTextAreaElement>(null);
+  const field = useAutoGrow<HTMLTextAreaElement>(draft);
   // Dictated into like every composer (deviation 2): "send it" sends, as
   // Enter does, and words said as it closes are kept in its draft.
   const dictation = useDictationComposer(frame, { send: true, polish: true, keep: (add) => setDraft(add) }, field);
@@ -756,14 +762,6 @@ export function FeedbackComposer({ session, selection = null, onClearSelection, 
     [selection, sections],
   );
   const chip = modelLabel ?? sessionModelLabel(session);
-
-  // Grow with what is typed; back to one line once it is sent.
-  useLayoutEffect(() => {
-    const el = field.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
-  }, [draft]);
 
   const submit = async () => {
     const body = draft.trim();
@@ -786,8 +784,9 @@ export function FeedbackComposer({ session, selection = null, onClearSelection, 
     };
     setSending(true);
     try {
-      await (onSubmit ? onSubmit(request) : invoke("add_comment", { sessionId: session.sessionId, request }));
-      setDraft("");
+      const result = await (onSubmit ? onSubmit(request) : invoke("add_comment", { sessionId: session.sessionId, request }));
+      if (result === false) return;
+      setDraft(current => current === draft ? "" : current);
       onClearSelection?.();
     } catch (err) {
       console.error("failed to add feedback", err);

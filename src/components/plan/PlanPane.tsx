@@ -48,6 +48,7 @@ export interface PlanPaneProps {
   onShowTerminal: (() => void) | null;
   /** The plan body: App's singleton slot. */
   children: ReactNode;
+  viewChips?: ReactNode;
 }
 
 export default function PlanPane(p: PlanPaneProps) {
@@ -74,6 +75,7 @@ export default function PlanPane(p: PlanPaneProps) {
   const notices: PlanNoticesProps = { ...p.notices, prior, onShowTerminal: p.onShowTerminal };
   return (
     <section className="rl-plan-pane" aria-label="Plan" data-plan-pane>
+      {p.viewChips}
       <PlanPanelHeader
         pose="pane"
         version={displayVersion}

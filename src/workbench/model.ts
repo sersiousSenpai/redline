@@ -138,7 +138,7 @@ export const MAX_WALL_TILES = 14;
 export type ChatData =
   /** A session's own conversation: the agent in its terminal. The session
    *  is null while a launch's plan has not arrived. */
-  | { source: "agent"; terminalId: string; sessionId: string | null }
+  | { source: "agent"; terminalId: string; sessionId: string | null; view?: "chat" | "cli" }
   /** A companion room. */
   | { source: "companion"; companionId: string; sessionId?: string };
 
@@ -189,6 +189,8 @@ export interface Tab {
   docked?: boolean;
   /** User explicitly separated this view; automatic plan arrival must not regroup it. */
   sessionDetached?: boolean;
+  /** Home conversation (or originating draft) of a work tab. */
+  home?: string;
   root: LayoutNode;
   focusedPaneId: string;
   /** ⌘⇧↩: the focused pane of a split fills the tab while the rest stay

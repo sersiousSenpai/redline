@@ -25,6 +25,7 @@ pub struct ConvoEvent {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum Body {
+    Activity { activity: super::activity::ActivitySnapshot },
     Bound {
         harness: String,
         session_id: String,

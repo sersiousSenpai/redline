@@ -25,6 +25,7 @@ import {
   MessagesSquare,
   Mic,
   Minimize2,
+  PanelLeft,
   Server,
   type LucideIcon,
 } from "lucide-react";
@@ -208,6 +209,7 @@ export const RailEdge = memo(RailEdgeBase);
 export type EdgeSessionTone = "needs" | "review" | "done" | "idle";
 
 export interface SidebarEdgeProps {
+  onToggleSidebar?: () => void;
   /** Which Place is current, if one is. */
   place: "home" | "browser" | "servers" | null;
   sessions: readonly { id: string; title: string; tone: EdgeSessionTone; active: boolean }[];
@@ -219,9 +221,10 @@ export interface SidebarEdgeProps {
  *  Localhost — D30), then each session as a status dot — amber pulsing when
  *  it needs you, amber in review, green when approved. No chevron (D38):
  *  ◧, ⌘B and the seam's drag bring the full sidebar back. */
-function SidebarEdgeBase({ place, sessions, onPlace, onSession }: SidebarEdgeProps) {
+function SidebarEdgeBase({ place, sessions, onPlace, onSession, onToggleSidebar }: SidebarEdgeProps) {
   return (
     <nav className="rl-side-edge" aria-label="Sidebar">
+      {onToggleSidebar && <button type="button" className="rl-rail-edge-btn" aria-label="Show sidebar" title="Show sidebar ⌘B" aria-keyshortcuts="Meta+B" onClick={onToggleSidebar}><PanelLeft size={16} aria-hidden /></button>}
       <button type="button" className="rl-rail-edge-btn" data-current={place === "home" ? "" : undefined} title="Home" aria-label="Home" onClick={() => onPlace("home")}>
         <House size={16} aria-hidden />
       </button>

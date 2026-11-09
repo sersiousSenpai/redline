@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useFeedbackDraft } from "./useFeedbackDraft";
 import { invoke } from "@tauri-apps/api/core";
 
 import { registerFileDropTarget } from "../lib/nativeFileDrop";
@@ -18,8 +19,11 @@ import type { CommentAttachment } from "../types";
  *  Pasted files have no path at all (they're clipboard bytes), so they take the
  *  base64 route instead.
  */
-export function useAttachmentCapture(sessionId: string) {
-  const [attachments, setAttachments] = useState<CommentAttachment[]>([]);
+export function useAttachmentCapture(sessionId: string, draftKey?: string) {
+  const [localAttachments, setLocalAttachments] = useState<CommentAttachment[]>([]);
+  const [savedAttachments, setSavedAttachments] = useFeedbackDraft<CommentAttachment[]>(`${draftKey}.attachments`, []);
+  const attachments = draftKey ? savedAttachments : localAttachments;
+  const setAttachments = draftKey ? setSavedAttachments : setLocalAttachments;
   const [error, setError] = useState<string | null>(null);
   /** True while a drop is being copied — the drop zone shows it's working. */
   const [busy, setBusy] = useState(false);
@@ -32,15 +36,18 @@ export function useAttachmentCapture(sessionId: string) {
       // The same file dropped twice is one attachment, not two.
       prev.some((p) => p.path === a.path) ? prev : [...prev, a],
     );
-  }, []);
+  }, [setAttachments]);
 
   const remove = useCallback((path: string) => {
     // The copy in app data is deliberately left on disk: the comment may
     // already reference it, and orphans are swept when the session is deleted.
     setAttachments((prev) => prev.filter((a) => a.path !== path));
-  }, []);
+  }, [setAttachments]);
 
-  const clear = useCallback(() => setAttachments([]), []);
+  const clear = useCallback(() => {
+    const sent = new Set(attachments.map(attachment => attachment.path));
+    setAttachments(current => current.filter(attachment => !sent.has(attachment.path)));
+  }, [attachments, setAttachments]);
 
   useEffect(() => {
     const host = hostRef.current;

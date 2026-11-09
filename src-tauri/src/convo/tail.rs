@@ -30,6 +30,7 @@ pub const RING_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Default)]
 pub struct Polled {
     pub events: Vec<ConvoEvent>,
+    pub facts: Vec<super::activity::Fact>,
     /// The session's title, when a line carried one (`ai-title`).
     pub title: Option<String>,
     /// The read started past the transcript's beginning (a first read of a
@@ -44,11 +45,12 @@ pub struct ClaudeSource {
     cursor: Cursor,
     tools: ToolNames,
     primed: bool,
+    children: Vec<(String, Box<ClaudeSource>)>,
 }
 
 impl ClaudeSource {
     pub fn new(path: PathBuf, epoch: u32) -> Self {
-        Self { path, epoch, cursor: Cursor::default(), tools: ToolNames::default(), primed: false }
+        Self { path, epoch, cursor: Cursor::default(), tools: ToolNames::default(), primed: false, children:Vec::new() }
     }
 
     /// The new lines since the last read. The first read takes the last
@@ -62,6 +64,157 @@ impl ClaudeSource {
         }
         let mut out = parse(&records, self.epoch, fallback_ts, &mut self.tools);
         out.skipped = skipped > 0;
+        out.facts.insert(
+            0,
+            super::activity::Fact::Source {
+                agent: Some("main".into()),
+                available: std::fs::File::open(&self.path).is_ok(),
+            },
+        );
+        use super::activity::Fact;
+        // Only provider-linked IDs, never a filesystem-wide child scan. The
+        // session/subagents layout is Claude's persisted child transcript contract.
+        let ids: Vec<_> = out
+            .facts
+            .iter()
+            .filter_map(|f| match f {
+                Fact::Agent { id, .. } if !id.starts_with("launch:") => Some(id.clone()),
+                _ => None,
+            })
+            .collect();
+        for id in ids {
+            if self.children.iter().any(|(known, _)| known == &id) {
+                continue;
+            }
+            if self.children.len() >= 32
+                || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            {
+                out.facts.push(Fact::Source {
+                    agent: Some(id),
+                    available: false,
+                });
+                continue;
+            }
+            let child = self
+                .path
+                .with_extension("")
+                .join("subagents")
+                .join(format!("agent-{id}.jsonl"));
+            self.children
+                .push((id, Box::new(ClaudeSource::new(child, self.epoch))));
+        }
+        for (id, child) in &mut self.children {
+            let read = child.poll_child(fallback_ts);
+            out.facts.push(Fact::Source {
+                agent: Some(id.clone()),
+                available: std::fs::File::open(&child.path).is_ok(),
+            });
+            for fact in read.facts {
+                match fact {
+                    Fact::Event { event, .. } => out.facts.push(Fact::Event {
+                        agent: id.clone(),
+                        event,
+                    }),
+                    Fact::Agent {
+                        id: who,
+                        status,
+                        summary,
+                        ts,
+                        ..
+                    } if who == "main" => out.facts.push(Fact::Agent {
+                        id: id.clone(),
+                        launch: None,
+                        turn: None,
+                        task: None,
+                        status,
+                        summary,
+                        ts,
+                    }),
+                    Fact::Usage {
+                        key,
+                        usage,
+                        cumulative,
+                        ts,
+                        ..
+                    } => out.facts.push(Fact::Usage {
+                        agent: id.clone(),
+                        key,
+                        usage,
+                        cumulative,
+                        ts,
+                    }),
+                    _ => {}
+                }
+            }
+        }
+        let completed: Vec<_> = out
+            .facts
+            .iter()
+            .filter_map(|f| match f {
+                Fact::Agent { id, status, .. }
+                    if matches!(status.as_str(), "completed" | "failed" | "interrupted") =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        self.children.retain(|(id, _)| !completed.contains(id));
+        out
+    }
+
+    fn poll_child(&mut self, fallback_ts: i64) -> Polled {
+        let (records, _) = read_new_records(&self.path, &mut self.cursor, PRIME_BYTES);
+        let mut out = Polled::default();
+        for (offset, line) in records {
+            // Sidechain records are admitted only from an explicitly linked child.
+            let Ok(mut row) = serde_json::from_str::<serde_json::Value>(&line) else {
+                continue;
+            };
+            row["isSidechain"] = serde_json::Value::Bool(false);
+            let p = claude::parse_line(
+                &row.to_string(),
+                self.epoch,
+                offset,
+                fallback_ts,
+                &mut self.tools,
+            );
+            for event in p.events {
+                out.facts.push(super::activity::Fact::Event {
+                    agent: "main".into(),
+                    event,
+                });
+            }
+            out.facts.extend(p.facts);
+            if row
+                .pointer("/message/stop_reason")
+                .and_then(serde_json::Value::as_str)
+                == Some("end_turn")
+            {
+                let ts = row
+                    .get("timestamp")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(crate::transcript::iso_millis)
+                    .unwrap_or(fallback_ts);
+                let summary = row
+                    .pointer("/message/content")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|b| b.get("text").and_then(serde_json::Value::as_str))
+                    .last()
+                    .map(str::to_string);
+                out.facts.push(super::activity::Fact::Agent {
+                    id: "main".into(),
+                    launch: None,
+                    turn: None,
+                    task: None,
+                    status: "completed".into(),
+                    summary,
+                    ts,
+                });
+            }
+        }
         out
     }
 
@@ -75,6 +228,13 @@ fn parse(records: &[(u64, String)], epoch: u32, fallback_ts: i64, tools: &mut To
     let mut out = Polled::default();
     for (offset, line) in records {
         let parsed = claude::parse_line(line, epoch, *offset, fallback_ts, tools);
+        for event in &parsed.events {
+            out.facts.push(super::activity::Fact::Event {
+                agent: "main".into(),
+                event: event.clone(),
+            });
+        }
+        out.facts.extend(parsed.facts);
         out.events.extend(parsed.events);
         if parsed.title.is_some() {
             out.title = parsed.title;

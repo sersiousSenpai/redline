@@ -1117,6 +1117,20 @@ pub fn pty_screen_tail(state: &LocalPtys, id: String) -> String {
     screen_text(&output.tail(SCREEN_TAIL_BYTES))
 }
 
+/// Startup evidence ends when the CLI clears its screen. Unlike the legacy
+/// tail text, this must not recognize a trust dialog from a previous screen.
+pub(crate) fn startup_screen_text(bytes: &[u8]) -> String {
+    let clear = b"\x1b[2J";
+    let from = bytes.windows(clear.len()).rposition(|w| w == clear).map_or(0, |i| i + clear.len());
+    screen_text(&bytes[from..])
+}
+
+pub(crate) fn startup_tail(state: &LocalPtys, id: &str) -> String {
+    let Some(session) = session_of(state, id) else { return String::new() };
+    let output = lock_ok(&session).output.clone();
+    startup_screen_text(&output.tail(SCREEN_TAIL_BYTES))
+}
+
 /// Raw TUI output as text: CSI, OSC and two-byte escapes out, carriage
 /// returns as line breaks, invalid UTF-8 (a cut at the ring's start)
 /// replaced.

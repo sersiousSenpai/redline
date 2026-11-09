@@ -53,6 +53,10 @@ export default defineConfig(async () => ({
   ],
 
   build: {
+    // Conservative compression keeps the activity UI within the existing
+    // shipped-size budget. Build-time only; no unsafe transforms.
+    minify: "terser",
+    terserOptions: { compress: { passes: 2 }, format: { comments: /^!/ } },
     rollupOptions: {
       // Two entries, ONE build: the app and the async-share viewer
       // (viewer/index.html → dist/viewer/) share every chunk instead of the

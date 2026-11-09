@@ -23,6 +23,7 @@ import { useMonochat } from "./MonochatContext";
 import { useSidecarView, type SidecarView } from "../hooks/useSidecarView";
 import { useStickToBottom } from "../hooks/useStickToBottom";
 import { askedMode, isChatRow, reportItems } from "../lib/sidecarRows";
+import { useAutoGrow } from "../hooks/useAutoGrow";
 import { useSharedDraft, writeSharedDraft } from "../hooks/useSharedDraft";
 
 interface CommentThreadProps {
@@ -1000,7 +1001,7 @@ function Composer({
   onStop: () => void;
 }) {
   const [draft, setDraft] = useSharedDraft(draftKey);
-  const files = useAttachmentCapture(sessionId);
+  const files = useAttachmentCapture(sessionId, draftKey);
   // Dictated into (the hold key): "send it" sends the reply, as Enter does,
   // and words said as the box folds away are kept in its draft.
   useDictationComposer(files.hostRef, { send: true, polish: true, keep: setDraft }, inputRef);
@@ -1009,17 +1010,7 @@ function Composer({
     setDraft("");
     files.clear();
   };
-  // Auto-grow to fit content — no cap, no scrollbar. Recomputed on input and
-  // whenever `draft` changes — the latter catches the clear-on-send so the
-  // box snaps back to its 2-row baseline.
-  const taRef = inputRef;
-  const autosize = () => {
-    const el = taRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
-  };
-  useEffect(autosize, [draft]);
+  const taRef = useAutoGrow(draft, inputRef);
   return (
     <div ref={files.hostRef}>
       {/* Same capture as the main composer: Tauri swallows HTML5 drops, so the
@@ -1039,7 +1030,6 @@ function Composer({
         value={draft}
         onChange={(e) => {
           setDraft(e.target.value);
-          autosize();
         }}
         onPaste={files.onPaste}
         onKeyDown={(e) => {

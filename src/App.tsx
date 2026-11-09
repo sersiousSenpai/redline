@@ -219,6 +219,7 @@ function prefetchSurfaceChunk(surface: string): void {
 import { useReview } from "./hooks/useReview";
 import { useStableHandlers, useStableValue } from "./hooks/useStable";
 import { keepEqual, keepEqualRows } from "./lib/keepEqual";
+import { useObservedRef } from "./hooks/useObservedRef";
 import { useTextClearance } from "./hooks/useTextClearance";
 import { useDevServers } from "./hooks/useDevServers";
 import {
@@ -373,7 +374,9 @@ import { beginMeasure, endMeasure } from "./workbench/perf";
 // beyond perf: App reads what the active tab shows straight off the state.
 import { createWorkbenchStore, useWorkbench } from "./workbench/store";
 import { bootToHome, migrateToWorkbenchOnce, persistWorkbench, readWorkbench, retireLegacyKeys } from "./workbench/persist";
-import { activePanes, doorLands, findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectFocusedDoorDestination, selectLayoutKey, selectStageView, selectVisibleCompanion, shownPanes, tileOf } from "./workbench/view";
+import { useDraftPaneSync } from "./workbench/useDraftPaneSync";
+import { captureWorkLaunchOrigin, launchedWorkAction, mintedDraftAction, type WorkLaunchOrigin } from "./workbench/workLaunch";
+import { activePanes, doorLands, findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectFocusedDoorDestination, selectLayoutKey, selectStageView, selectTabCompanion, selectVisibleCompanion, shownPanes, tileOf } from "./workbench/view";
 import { needsYouTerminals, terminalStatus, wallStatus } from "./workbench/status";
 import type { NeedReason } from "./lib/sessionGroups";
 import { HOME_KEY, activeSessionOf, activeTabOf, layoutMinWidth, tabMinWidth, isDocumentKind, isSplit, launchIdOf, launchKey, paneIdsOf, planKey, sessionIdOf, singletonHolder, type AnyPane, type PaneInit, type PaneKind, type SessionKey, type WorkbenchState } from "./workbench/model";
@@ -391,6 +394,7 @@ import type { PaneContext } from "./workbench/WorkbenchStage";
 const loadWorkbenchStage = () => import("./workbench/WorkbenchStage");
 const WorkbenchStage = lazy(() => loadWorkbenchStage().then((m) => ({ default: m.WorkbenchStage })));
 // The pane bodies (W6): one module per kind, each lazy where its body was.
+import { ConversationHost } from "./components/ConversationHost";
 import { AgentPaneView, CompanionRoom, loadChatRoom } from "./workbench/panes/chat";
 import { BrowserBody, BrowserPaneView, loadBrowserPane } from "./workbench/panes/browser";
 const DocZoomControl = lazy(() => import("./workbench/panes/docControls").then(m => ({ default: m.DocZoomControl })));
@@ -399,6 +403,7 @@ import { DrafterPane, loadPromptDrafter, type DrafterRecovery } from "./workbenc
 import { FilePane } from "./workbench/panes/file";
 import { MemoryPane, loadMemorySurface } from "./workbench/panes/memory";
 import type { PlanAction } from "./workbench/panes/ScopedPlan";
+const DraftPreview = lazy(() => import("./workbench/panes/DraftPreview"));
 const ScopedPlan = lazy(() => import("./workbench/panes/ScopedPlan").then(m => ({ default: m.ScopedPlan })));
 import type { PlanBodyProps } from "./workbench/panes/plan";
 function loadPlanEditor() { return import("./components/PlanEditor"); }
@@ -792,6 +797,10 @@ function App() {
     // A no-op when it is the tab in front: the load effect below keys on
     // `activeId`, so nothing loads twice.
     wb.dispatch({ type: "openInActive", pane: { kind: "plan", data: { sessionId: value, version: null } } });
+    const origin = chatPlanOriginsRef.current.find(chat => chat.latestPlan?.sessionId === value);
+    if (origin) wb.dispatch({ type: "openInActive", pane: { kind: "chat", data: { source: "companion", companionId: origin.companionId, sessionId: value } }, activate: false });
+    const terminalId = sessionTerminalsRef.current.get(value);
+    if (terminalId) wb.dispatch({ type: "openInActive", pane: { kind: "chat", data: { source: "agent", terminalId, sessionId: value } }, activate: false });
   }, []);
   /** A session's own pane (its Agent tab, a launch's), opened as a tab in
    *  the set on screen (D29). */
@@ -806,6 +815,7 @@ function App() {
     wb.dispatch({ type: "selectSession", key: planKey(sessionId), defaults: { agentTerminalId: sessionTerminalsRef.current.get(sessionId) ?? null } });
   }, []);
   const sessionTerminalsRef = useRef<ReadonlyMap<string, string>>(new Map());
+  const chatPlanOriginsRef = useRef<readonly Companion[]>([]);
   // Count of open header dropdowns (theme, mode, alerts, download). Handed to
   // the browser pane (`menuOver`) so the native webview steps aside while a
   // menu is up — otherwise the OS-composited webview paints over the DOM
@@ -848,6 +858,8 @@ function App() {
   const [awaitingSessions, setAwaitingSessions] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const awaitingSessionsRef = useRef(awaitingSessions);
+  awaitingSessionsRef.current = awaitingSessions;
   // null = "viewing the latest revision in the document pane" (normal editing
   // mode). A specific number puts the pane into read-only historical view of
   // that revision so the reviewer can scroll back and compare against the
@@ -1478,6 +1490,7 @@ function App() {
   );
   // ── The chat room ───────────────────────────────────────────────────────
   const { chatId, setChatId, chats, refreshChats } = useFrontDoorConversation();
+  chatPlanOriginsRef.current = chats;
   // The open conversation's name — the dock's tab label and the active-surface
   // cell's label, from one lookup.
   const currentChatIdRef = useRef(chatId);
@@ -1489,11 +1502,13 @@ function App() {
   // column shows it only while no pane does. The pane on screen is the
   // open conversation.
   const chatPane = useWorkbench(wb, selectVisibleCompanion);
+  const tabCompanion = useWorkbench(wb, selectTabCompanion);
+  const workTabId = useWorkbench(wb, state => state.sets[state.activeKey]?.activeTabId ?? "");
   useEffect(() => {
-    if (chatPane && chatPane !== chatId) setChatId(chatPane);
+    if (tabCompanion && tabCompanion !== chatId) setChatId(tabCompanion);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chatPane]);
-  const chatTarget = chatPane ? null : chatDockSlot;
+  }, [tabCompanion]);
+  const chatTarget = chatPane || tabCompanion ? null : chatDockSlot;
   // A move lays the host out afresh, and a scroller laid out afresh starts at
   // its top: carried between the room and the dock, the thread would open on
   // its first message. It keeps its place — the end if it was there.
@@ -1714,6 +1729,15 @@ function App() {
     "redline.drafter.draftId",
     null,
   );
+  const focusedDraftPane = useWorkbench(wb, state => {
+    const set = state.sets[state.activeKey];
+    const tab = set && activeTabOf(set);
+    const pane = tab && set?.panes[tab.focusedPaneId];
+    return pane?.kind === "drafter" ? pane : null;
+  });
+  useDraftPaneSync(wbActiveKey, focusedDraftPane, drafterDraftId, setDrafterDraftId, (key, paneId, draftId) => {
+    wb.dispatch({ type: "replacePane", key, paneId, pane: { kind: "drafter", data: { draftId } } });
+  });
   // Render-fresh mirror for the persist handler: an outgoing doc's unmount
   // flush runs with its OLD closure (its own id — correct for the cache and
   // shadow), but must not clobber the INCOMING doc's `drafterLoaded`.
@@ -2494,15 +2518,21 @@ function App() {
     wb.dispatch({ type: "splitPane", paneId: tab.focusedPaneId, direction, pane: { kind: "door", data: { draftKey: doorDraftKey(paneId) } }, newPaneId: paneId, room: stageRoom() });
     if (wb.getState() === before) setToast(NO_ROOM_HINT, 3000);
   }, [setToast]);
-  const closeFromInside = useCallback(() => {
+  const closeFromInside = useCallback(async () => {
     const { set, tab } = activePanes(wb.getState());
     if (!set || !tab) return;
     const focused = set.panes[tab.focusedPaneId];
+    const { groupOf } = await import("./workbench/sessionLayout");
+    const group = groupOf(tab.root, tab.focusedPaneId);
+    if (group && tab.focusedPaneId !== group.session) {
+      wb.dispatch({ type: "collapseView", tabId: tab.id, paneId: tab.focusedPaneId });
+      return;
+    }
     if (focused?.kind === "browser") {
       window.dispatchEvent(new CustomEvent("redline:browser-close-page"));
       return;
     }
-    void requestClose(isSplit(tab.root) ? { paneId: tab.focusedPaneId } : { tabId: tab.id });
+    void requestClose(isSplit(tab.root) && !tab.root.session ? { paneId: tab.focusedPaneId } : { tabId: tab.id });
   }, [requestClose]);
   /** Close the active tab's pane of `kind` (a surface's own ✕ or Exit). */
   const closeSurfacePane = useCallback((kind: PaneKind) => {
@@ -3006,10 +3036,15 @@ function App() {
   const railKindRef = useRef(railKind);
   railKindRef.current = railKind;
   const railTabs = railTabsFor(railKind);
-  const railTab = railTabFor(railKind, railMemory);
+  const [tabRailMemory, setTabRailMemory] = usePersistedState<Record<string, RailTab>>("redline.workTab.rail", {});
+  const railTab = tabCompanion && tabRailMemory[workTabId] && railTabs.includes(tabRailMemory[workTabId])
+    ? tabRailMemory[workTabId] : tabCompanion && railKind === "plan" ? "talk" : railTabFor(railKind, railMemory);
   const selectRailTab = useCallback(
-    (tab: RailTab) => setRailMemory((stored) => rememberRailTab(parseRailMemory(stored), railKindRef.current, tab)),
-    [setRailMemory],
+    (tab: RailTab) => {
+      if (tabCompanion) setTabRailMemory(stored => ({ ...stored, [workTabId]: tab }));
+      else setRailMemory(stored => rememberRailTab(parseRailMemory(stored), railKindRef.current, tab));
+    },
+    [setRailMemory, setTabRailMemory, tabCompanion, workTabId],
   );
   // The conversation is up when the rail shows Talk (W4: the dock's body
   // lives there now).
@@ -3393,20 +3428,24 @@ function App() {
     },
     [],
   );
-  /** Show a terminal in the set on screen (D29: never a switch of the
-   *  strip), hailed once that has painted. A session's agent terminal is its
-   *  Agent tab (where its questions are), opened as a tab here, unless the
-   *  raw PTY is what was asked for; any other terminal comes onto a wall of
-   *  this set (one wall per PTY: it leaves the one it was on). */
-  const showTerminal = useCallback((id: string, focus = false, raw = false) => {
+  /** Session terminals live in their Agent view. Only independent shells
+   * open on a terminal wall. The map also covers a restored PTY before its
+   * owner pane has caught up. */
+  const showTerminal = useCallback((id: string, focus = false, agentView: "chat" | "cli" = "cli") => {
     setTerminalMounted(true);
     const state = wb.getState();
     const owner = state.owners[id];
-    const agent = owner && !raw
-      ? Object.values(state.sets[owner]?.panes ?? {}).find((p): p is Extract<AnyPane, { kind: "chat" }> => p.kind === "chat" && p.data.source === "agent" && p.data.terminalId === id)
-      : undefined;
-    if (owner && agent) {
-      openSessionPane({ kind: "chat", data: agent.data });
+    const agent = Object.values(state.sets).flatMap(set => Object.values(set?.panes ?? {}))
+      .find((p): p is Extract<AnyPane, { kind: "chat" }> => p.kind === "chat" && p.data.source === "agent" && p.data.terminalId === id);
+    const sessionId = [...sessionTerminalsRef.current].find(([, terminal]) => terminal === id)?.[0]
+      ?? (agent?.data.source === "agent" ? agent.data.sessionId : null);
+    const launch = flowLaunchesRef.current.find(item => item.terminalId === id);
+    if (agent || sessionId || launch) {
+      if (sessionId) wb.dispatch({ type: "followAgent", sessionId, terminalId: id });
+      openSessionPane({ kind: "chat", data: { source: "agent", terminalId: id, sessionId, view: agentView } });
+      const { panes } = activePanes(wb.getState());
+      const pane = panes.find(p => p.kind === "chat" && p.data.source === "agent" && p.data.terminalId === id);
+      if (pane) wb.dispatch({ type: "setAgentView", paneId: pane.id, view: agentView });
       return;
     }
     wb.dispatch({ type: "revealTerminal", ptyId: id, key: owner ?? drawerScope(state) });
@@ -3656,7 +3695,7 @@ function App() {
     setActiveFile(ctx.file ?? folderFileRef.current.get(ctx.folder) ?? null);
   }, [activeTermId, selectFolder, setActiveFile]);
 
-  const documentRef = useRef<HTMLElement | null>(null);
+  const [documentRef, documentNode] = useObservedRef<HTMLElement>();
   // File ▸ Print… on the focused pane. A browser pane prints its page
   // (BrowserPane); a plan prints its document and a file its text, through
   // the app's own print panel (lib/printPane); anything else says so.
@@ -4008,6 +4047,7 @@ function App() {
     sidebarTab,
     activeFile,
     activeId,
+    documentNode,
     stageSurface,
     view.hasDocument,
     docPadR,
@@ -4486,6 +4526,7 @@ function App() {
   useEffect(() => {
     const planUnlisten = listen<PlanReceivedEvent>("plan-received", (e) => {
       const payload = e.payload;
+      const awaited = awaitingSessionsRef.current.has(payload.sessionId);
       // A plan has now demonstrably reached Redline on this machine, so the
       // front door's `/hooks` nudge is retired for good — and this launch, if
       // it was one, is over.
@@ -4586,7 +4627,7 @@ function App() {
         const ownDoorTab = !!launchDoor && launchDoor.key === wbNow.activeKey && wbNow.sets[launchDoor.key]?.activeTabId === launchDoor.tabId;
         if (launchSet) {
           doorLaunchTabRef.current = null;
-          wb.dispatch({ type: "rekeySession", from: launchSet, to: planKey(payload.sessionId) });
+          wb.dispatch({ type: "rekeySession", from: launchSet, to: planKey(payload.sessionId), activate: !writingNow(document.activeElement, typedAtRef.current, Date.now()) });
         } else if (launchDoor && !ownDoorTab) {
           retireDoorLaunchTab(payload.launchId);
           wb.dispatch({ type: "ensureDefaults", key: planKey(payload.sessionId) });
@@ -4600,10 +4641,12 @@ function App() {
           setChatReceipts(previous => ({ ...previous, [chatId]: { ...previous[chatId], instruction: previous[chatId]?.instruction ?? "", status: "done", launchId: payload.launchId ?? undefined, sessionId: payload.sessionId, title } }));
           // The chat turns into its plan in place only while you sit idle
           // in it: the agent picks the moment, minutes later.
-          const receipt = `[data-chat-plan-receipt="${CSS.escape(chatId)}"]`;
-          if (!writing && dockScopeRef.current === "home" && currentChatIdRef.current === chatId && document.querySelector(receipt)) {
+          const current = activePanes(wb.getState());
+          const ownChatLaunch = current.panes.some(pane => pane.kind === "chat" && pane.data.source === "companion" && pane.data.companionId === chatId);
+          if (arrivalFocus({ activeId, sessionId: payload.sessionId, surface: stageSurfaceRef.current, plateMode: plateModeRef.current, writing, ownChatLaunch }) === "focus" && ownChatLaunch) {
             selectSurfaceRef.current("document");
             focusIntercepted();
+            if (window.innerWidth >= 1100) { setPaneCollapsed(false); setNarrowOpen(NO_NARROW_OPEN); }
           } else {
             notice("Your chat became a plan", "Open");
           }
@@ -4617,6 +4660,7 @@ function App() {
           surface: stageSurfaceRef.current,
           plateMode: plateModeRef.current,
           viewedVersion: viewedVersionRef.current,
+          awaited,
           writing,
           ownDoorLaunch: ownDoorLaunch({
             open: frontDoorOpenRef.current,
@@ -5386,7 +5430,7 @@ function App() {
     // views moves the text column's left edge from "centred" to the pane's edge
     // without resizing the scroller the observer watches, so the measurement has
     // to be asked for rather than waited on.
-    deps: [tocDocked, tocEligible, stageSurface, activeId, activeFile, docWide, docMeasure],
+    deps: [tocDocked, tocEligible, stageSurface, activeId, documentNode, activeFile, docWide, docMeasure],
   });
 
   // The conversation dock's contexts. It sits at PLATE level — a sibling of
@@ -5420,10 +5464,10 @@ function App() {
       cartId: browserDock.cartId,
       missionId: browserDock.missionId,
       missionTitle: browserDock.missionTitle,
-      companionId: chatId,
-      companionTitle: chatTitle,
+      companionId: tabCompanion,
+      companionTitle: tabCompanion ? chats.find(chat => chat.companionId === tabCompanion)?.title ?? null : null,
     };
-    const own = conversationContexts(inputs);
+    const own = conversationContexts(inputs).filter(c => !chatPane || c.kind !== "companion");
     if (own.length > 0) return own;
     const where = conversationContexts({ ...inputs, surface: "document", plateMode: planDiscussable && activeId ? "plan" : "door" });
     // A companion chat already on screen as a pane is that conversation; the
@@ -5442,8 +5486,11 @@ function App() {
     chatId,
     chatTitle,
     chatPane,
+    tabCompanion,
+    chats,
     ]);
-  const dockContext = activeConversation(dockContexts, conversationPin);
+  const [tabConversationPins, setTabConversationPins] = usePersistedState<Record<string, ConversationKind>>("redline.workTab.conversation", {});
+  const dockContext = activeConversation(dockContexts, tabCompanion ? tabConversationPins[workTabId] ?? "companion" : conversationPin);
   const dockContextKeyRef = useRef<string | null>(null);
   dockContextKeyRef.current = dockContext?.key ?? null;
   // Two poses, one thread. The plate is "at rest" only on the Front Door —
@@ -6055,7 +6102,7 @@ function App() {
   };
 
   const submitComment = async (req: NewCommentRequest, opts: { discuss: boolean } = { discuss: false }) => {
-    if (!session) return;
+    if (!session) return false;
     const sessionId = session.sessionId;
     try {
       const saved = await invoke<Comment>("add_comment", {
@@ -6083,6 +6130,7 @@ function App() {
       }
     } catch (err) {
       console.error("failed to add comment", err);
+      return false;
     }
   };
 
@@ -6180,7 +6228,9 @@ function App() {
     setBusy(true);
     try {
       await invoke("approve_plan", { sessionId: session.sessionId });
-      setToast("Plan approved", 3500);
+      const terminalId = sessionTerminalsRef.current.get(session.sessionId);
+      if (terminalId) showTerminal(terminalId, false, "chat");
+      setToast("Plan approved — building", 3500);
     } catch (err) {
       console.error("approve_plan failed", err);
       if (isDetachError(err)) {
@@ -6273,7 +6323,8 @@ function App() {
         await invoke("mark_plan_build", { sessionId, harness: planHarness, mode: "same" });
         // Out of sight, as this session's conversation: the toast is the way
         // to it (its Agent tab, else a wall).
-        setToast({ message: `Building with ${agentLabelFor(planHarness)} in this session's Agent tab`, action: { label: "Show", onAction: () => showTerminal(id) } });
+        showTerminal(id, false, "chat");
+        setToast(`Building with ${agentLabelFor(planHarness)}`);
       } else {
         const path = await invoke<string>("write_plan_handoff", { sessionId });
         const r = await launchPlan({
@@ -6290,6 +6341,9 @@ function App() {
           setToast(`Couldn't hand off the build — ${r.reason}`, 6000);
           return;
         }
+        bindSessionTerminals([{ sessionId, terminalId: r.terminalId }]);
+        wb.dispatch({ type: "followAgent", sessionId, terminalId: r.terminalId });
+        showTerminal(r.terminalId, false, "chat");
         await invoke("mark_plan_build", { sessionId, harness: targetId, mode: "handoff" });
       }
       void refreshSummaries();
@@ -6448,7 +6502,7 @@ function App() {
   const showRawTerminal = async (terminalId: string | null) => {
     if (!terminalId) return;
     await ensureTerminalReady();
-    showTerminal(terminalId, false, true);
+    showTerminal(terminalId, false, "cli");
   };
 
   // One-click recovery for a detached plan: resume the exact conversation that
@@ -6768,7 +6822,7 @@ function App() {
     /** The human's own words inside `recordBody`, for the lexical index. */
     userText?: string | null;
     restore: LaunchRestore;
-  }): Promise<
+  }, workOrigin: WorkLaunchOrigin = captureWorkLaunchOrigin(wb.getState(), req)): Promise<
     | { ok: true; terminalId: string; launchId: string }
     // `blocked` carries the readiness item itself, not just its label: a door
     // that can render the fix where the user is looking should not have to
@@ -6847,7 +6901,7 @@ function App() {
         : readinessRef.current,
     );
     if (gate.kind === "blocked" && gate.item.fix?.kind === "install-integration") {
-      if (await requestSetup(choice.backend, req.projectPath, gate.item.id)) return launchPlan({ ...req, choice });
+      if (await requestSetup(choice.backend, req.projectPath, gate.item.id)) return launchPlan({ ...req, choice }, workOrigin);
       return { ok: false, reason: gate.item.label, blocked: gate.item };
     }
     if (gate.kind === "blocked")
@@ -6944,12 +6998,11 @@ function App() {
       wb.dispatch({ type: "ensureDefaults", key, defaults: { agentTerminalId: terminalId } });
       if (!req.background) {
         const agent: PaneInit = { kind: "chat", data: { source: "agent", terminalId, sessionId: null } };
-        const { set, tab, panes } = activePanes(wb.getState());
-        const door = tab && set && panes.length === 1 && panes[0].kind === "door" && tab.focusedPaneId === panes[0].id ? panes[0] : null;
-        if (door) {
-          untouchedDoors.current.delete(door.id);
-          wb.dispatch({ type: "replacePane", paneId: door.id, pane: agent });
-        } else openSessionPane(agent);
+        const action = launchedWorkAction(wb.getState(), workOrigin, agent);
+        if (action) {
+          if (workOrigin.source?.kind === "door" && action.type === "replacePane") untouchedDoors.current.delete(workOrigin.source.id);
+          wb.dispatch(action);
+        }
       }
     }
     if (run) {
@@ -6967,7 +7020,7 @@ function App() {
     setReadinessNow(startedAt);
     if (launchedPlansRef.current.has(launchId)) setPendingLaunch(pending);
     if (req.projectPath) setLastLaunchProject(req.projectPath);
-    setToast(req.background ? { message: "Plan started in a background terminal", placement: "top" } : { message: "Planning in its Agent tab", action: { label: "Show", onAction: () => showTerminal(terminalId) } });
+    if (!req.chatId) setToast(req.background ? { message: "Plan started in a background terminal", placement: "top" } : { message: "Planning…", action: { label: "Show activity", onAction: () => showTerminal(terminalId, false, "chat") } });
     return { ok: true, terminalId, launchId };
   };
 
@@ -7183,7 +7236,8 @@ function App() {
   // it only appeared to work because the body happened to be unmounted when
   // the surface was deselected, and with multiple open documents it breaks
   // outright.
-  const openDrafterWithMarkdown = async (markdown: string) => {
+  const openDrafterWithMarkdown = async (markdown: string, sourcePaneId?: string) => {
+    const sourceKey = wb.getState().activeKey;
     if (!markdown.trim()) return;
     // Grow on the frame of the keypress. The mint and the first persist are a
     // database round-trip and they used to gate this, so the key did nothing at
@@ -7196,7 +7250,11 @@ function App() {
     // `drafterOpening` keeps the previously-open document from flashing up in
     // the half-second before the new one exists.
     setDrafterOpening(true);
-    selectSurface("drafter");
+    if (!sourcePaneId) selectSurface("drafter");
+    const draftStart = wb.getState().sets[sourceKey];
+    const draftTab = draftStart && activeTabOf(draftStart);
+    const draftSource = draftStart?.panes[sourcePaneId ?? draftTab?.focusedPaneId ?? ""];
+    const draftOrigin: WorkLaunchOrigin = { key: sourceKey, tabId: draftTab?.id ?? null, source: draftSource, chat: false };
     let json: JSONContent;
     try {
       const { planMarkdownToDoc } = await import("./editor/markdown/parser");
@@ -7219,8 +7277,12 @@ function App() {
     try {
       const id = await newDraft(null, undefined, project);
       await persistDraftDoc(id, markdown, json, project);
-      setDrafterShelfOpen(false);
-      setDrafterDraftId(id); // the load effect reads it back and remounts
+      const completion = mintedDraftAction(wb.getState(), draftOrigin, id, !!sourcePaneId);
+      if (completion.action) wb.dispatch(completion.action);
+      if (completion.foreground) {
+        setDrafterShelfOpen(false);
+        setDrafterDraftId(id); // the load effect reads it back and remounts
+      }
     } catch {
       // The mint failed (DB unavailable?) — fall back to seeding the open
       // document in place so the content is at least on screen. Seed the
@@ -7231,11 +7293,12 @@ function App() {
         projectPath: project,
         at: Date.now(),
       });
-      setDrafterLoaded({ forId, doc: json });
+      const stillHere = wb.getState().activeKey === sourceKey && wb.getState().sets[sourceKey]?.activeTabId === draftOrigin.tabId && drafterDraftIdRef.current === forId;
+      if (stillHere) setDrafterLoaded({ forId, doc: json });
       // MUST be updated too, and tagged: without it the drafter hangs on
       // "Opening…" (the mount gate compares the pick's `forId` to the active
       // id, and an untagged pick never matches).
-      setDrafterProject({ forId, path: project });
+      if (stillHere) setDrafterProject({ forId, path: project });
     } finally {
       setDrafterOpening(false);
     }
@@ -7449,7 +7512,9 @@ function App() {
     if (!dw) return;
     try {
       await invoke("approve_plan", { sessionId: dw.sessionId });
-      setToast("Plan approved", 3500);
+      const terminalId = sessionTerminalsRef.current.get(dw.sessionId);
+      if (terminalId) showTerminal(terminalId, false, "chat");
+      setToast("Plan approved — building", 3500);
     } catch (err) {
       console.error("approve_plan failed", err);
     }
@@ -7491,7 +7556,7 @@ function App() {
   };
 
   const reopenResolution = async (commentId: string, note?: string) => {
-    if (!session) return;
+    if (!session) return false;
     try {
       await invoke("reopen_resolution", {
         sessionId: session.sessionId,
@@ -7500,6 +7565,7 @@ function App() {
       });
     } catch (err) {
       console.error("reopen_resolution failed", err);
+      return false;
     }
   };
 
@@ -7507,7 +7573,7 @@ function App() {
   // Routes through the same reopen path with as_change set, so the comment
   // re-enters the next Revise as a [decision] Claude must apply.
   const promoteToChange = async (commentId: string, directive: string) => {
-    if (!session) return;
+    if (!session) return false;
     try {
       await invoke("reopen_resolution", {
         sessionId: session.sessionId,
@@ -7517,6 +7583,7 @@ function App() {
       });
     } catch (err) {
       console.error("promote-to-change failed", err);
+      return false;
     }
   };
 
@@ -8324,9 +8391,11 @@ function App() {
     // Its pane: picked in a door, the door tab becomes it; from a sidebar
     // row (`inPlace: false`, D29) it is a tab of its own in the set on
     // screen, or the one that set has comes forward.
-    const pane = { kind: "chat" as const, data: { source: "companion" as const, companionId: id } };
+    const linked = chats.find(chat => chat.companionId === id)?.latestPlan;
+    const pane = { kind: "chat" as const, data: { source: "companion" as const, companionId: id, ...(linked ? { sessionId: linked.sessionId } : {}) } };
     if (opts.inPlace === false) wb.dispatch({ type: "openInActive", pane });
     else if (!convertDoorPane(pane)) wb.dispatch({ type: "openSurface", kind: "chat", data: pane.data });
+    if (linked) wb.dispatch({ type: "linkConversation", companionId: id, sessionId: linked.sessionId });
   };
   // A notification answered (useAttentionAlerts): what it was about comes
   // forward through the workbench's own routes, as a tab of the set on
@@ -8871,7 +8940,7 @@ function App() {
               label: ({ browse: "Page chat", browselist: "Task list", mission: "Mission", companion: "Chat" } as Partial<Record<ConversationKind, string>>)[context.kind] ?? context.label,
             })) : dockContexts}
             activeKey={dockContext.key}
-            onSelect={(d) => { const pill = kindPill(d.kind); if (pill) openDockPill(pill); else setConversationPin(d.kind); }}
+            onSelect={(d) => { if (tabCompanion) setTabConversationPins(stored => ({ ...stored, [workTabId]: d.kind })); const pill = kindPill(d.kind); if (pill) openDockPill(pill); else setConversationPin(d.kind); }}
           />
           <div className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
           {dockBody}
@@ -9096,7 +9165,7 @@ function App() {
       chats,
       activeChatId: chatPane,
       // A chat that became a plan leaves the sidebar's Chats for its plan.
-      chatPlans: Object.fromEntries(Object.entries(chatReceipts).flatMap(([chat, r]) => (r.status === "done" && r.sessionId ? [[chat, r.sessionId]] : []))),
+      chatPlans: { ...Object.fromEntries(chats.flatMap(chat => chat.latestPlan ? [[chat.companionId, chat.latestPlan.sessionId]] : [])), ...Object.fromEntries(Object.entries(chatReceipts).flatMap(([chat, r]) => (r.status === "done" && r.sessionId ? [[chat, r.sessionId]] : []))) },
     }),
     [chatPane, chats, chatReceipts, flowSidebarLaunches, activeLaunchId, flowWorking, flowNeeds],
   );
@@ -9556,6 +9625,7 @@ function App() {
     }).catch(error => setToast(`Couldn't open a terminal: ${String(error)}`, 6000));
   };
   // What the Agent pane of the open session's own terminal is told.
+  const boundTerminalIds = useMemo(() => [...sessionTerminals.values(), ...flowLaunches.map(launch => launch.terminalId)], [sessionTerminals, flowLaunches]);
   const agentFacts = {
     activeId,
     backend: session?.backend ?? null,
@@ -9589,7 +9659,7 @@ function App() {
       case "chat": {
         if (pane.data.source === "companion") {
           const id = pane.data.companionId;
-          return <CompanionRoom key={id} companionId={id} initialHarness={id === chatId ? frontDoorBackend : undefined} modelCatalogs={modelCatalogs} expanded cwd={chats.find(c => c.companionId === id)?.projectPath ?? null}
+          return <ConversationHost visible={ctx.visible} rail={id === tabCompanion && !chatPane ? chatDockSlot : null}><CompanionRoom key={id} companionId={id} initialHarness={id === chatId ? frontDoorBackend : undefined} modelCatalogs={modelCatalogs} expanded cwd={chats.find(c => c.companionId === id)?.projectPath ?? null}
             projectOptions={projectOptions} lastLaunchProject={lastLaunchProject}
             onSelectChat={openChat} onClose={() => wb.dispatch({ type: "closePane", paneId: pane.id })}
             onEmpty={() => { wb.dispatch({ type: "closePane", paneId: pane.id }); refreshChats(); }}
@@ -9598,7 +9668,7 @@ function App() {
             queuedInstruction={queuedChatPlans.queued[id]?.instruction ?? null} onCancelQueuedPlan={() => queuedChatPlans.cancel(id)}
             onShowTerminal={terminalId => { void showRawTerminal(terminalId); }}
             onOpenPlan={sessionId => wb.dispatch({ type: "openInActive", pane: { kind: "plan", data: { sessionId, version: null } } })}
-            onFix={applyReadinessFix} onDraft={markdown => { void sendBrowserToDrafter(markdown); }}
+            onFix={applyReadinessFix} onDraft={markdown => { void openDrafterWithMarkdown(markdown, pane.id); }}
             seed={chatSeed?.companionId === id ? chatSeed.text : null}
             seedId={chatSeed?.companionId === id ? chatSeed.id : undefined}
             seedAutoSend={chatSeed?.companionId === id ? chatSeed.autoSend : undefined}
@@ -9607,7 +9677,7 @@ function App() {
             onContextLost={why => forgetSent(chatContextSent.current, id, why)}
             onReviewChanges={projectPath => { codeReview.setSource("uncommitted"); void codeReview.openReview(projectPath, "uncommitted"); selectSurface("review"); }}
             seedContext={chatSeed?.companionId === id ? chatSeed.context : null}
-            onSeedConsumed={() => setChatSeed(current => current?.companionId === id ? null : current)} />;
+            onSeedConsumed={() => setChatSeed(current => current?.companionId === id ? null : current)} /></ConversationHost>;
         }
         const kind = terminalKinds.get(pane.data.terminalId);
         // The wall's own derivation when it has one (a dead agent reads
@@ -9640,6 +9710,7 @@ function App() {
             planOpen={shownPanes(wb.getState()).some(item => item.kind === "plan" && item.data.sessionId === agentSid)}
             talking={voiceDocked}
             onCliView={setCliView}
+            onViewChange={view => wb.dispatch({ type: "setAgentView", paneId: pane.id, view })}
             handlers={{ ...agentPaneHandlers,
               onOpenPlan: () => { if (agentSid) wb.dispatch({ type: "openInActive", pane: { kind: "plan", data: { sessionId: agentSid, version: null } } }); },
               onRetryBuild: () => scopedAction("build:same"), onRetryReview: () => scopedAction("restore"), onTalk: () => scopedAction("talk"),
@@ -9650,6 +9721,14 @@ function App() {
       case "terminals":
         return <TerminalsPane paneId={pane.id} ctx={ctx} />;
       case "drafter":
+        // Only the focused, synchronized artifact owns the global editor.
+        // Other split/kept panes render their own document without save hooks.
+        if (!ctx.active || !ctx.focused || (pane.data.draftId || null) !== drafterDraftId) return (
+          <Suspense fallback={null}><DraftPreview draftId={pane.data.draftId} cache={drafterSessionCache} visible={ctx.visible} onEdit={() => {
+            wb.dispatch({ type: "focusPane", paneId: pane.id });
+            if (pane.data.draftId) setDrafterDraftId(pane.data.draftId);
+          }} /></Suspense>
+        );
         return (
           <DrafterPane
             drafterSessionCache={drafterSessionCache}
@@ -9708,7 +9787,7 @@ function App() {
   return (
     <MenuOverlayProvider value={adjustMenuOverlay}>
     <MonochatContext.Provider value={monochatRouting}>
-    <div className="h-full min-h-0 min-w-0 flex flex-col overflow-hidden">
+    <div className="h-full min-h-0 min-w-0 flex flex-col overflow-clip">
       <FlashOverlay seq={flashSeq} color={flashColor} />
       {/* Error containment: each independent region gets its own boundary so
           a render throw stays inside it. The terminal dock is deliberately a
@@ -9764,6 +9843,7 @@ function App() {
         canvas={fullCanvas}
         onToggleCanvas={toggleFullCanvas}
         sidebarWidth={layout.sidebarW}
+        sidebarControlInPlaces={!fullCanvas}
         onToggleTerminals={() => { if (fullCanvas) exitFullCanvas(); setTerminalMounted(true); wb.dispatch({ type: "drawer", open: !wb.getState().drawer?.open, maximized: false }); }}
         sidebarOpen={!sidebarCollapsed}
         onToggleSidebar={toggleSidebar}
@@ -9821,7 +9901,7 @@ function App() {
       {/* The columns run to the window's edges (D38): no hull ring, no
           inset cards. Fullscreen takeovers (terminal, discussion) are
           absolute inset-0 against this element. */}
-      <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden flex flex-col">
+      <main className="relative min-h-0 min-w-0 flex-1 overflow-clip flex flex-col">
         <ErrorBoundary
           region="content area"
           fallback={(err, reset) => (
@@ -9834,7 +9914,7 @@ function App() {
             </div>
           )}
         >
-        <div className="min-h-0 min-w-0 flex-1 overflow-hidden flex">
+        <div className="min-h-0 min-w-0 flex-1 overflow-clip flex">
         {!sidebarCollapsed && (
         // Clip wrapper for the drawer reveal. In curtain state (the doc is at
         // its floor) it reserves only the flow width and lets the full-width
@@ -9864,6 +9944,7 @@ function App() {
             // rule is a quietly blank plate, never a spinner.
             <Suspense fallback={null}>
             <SessionSidebar
+              onToggleSidebar={toggleSidebar}
               {...sidebarHandlers}
               {...flowSidebarHandlers}
               {...flowSidebarData}
@@ -9914,6 +9995,7 @@ function App() {
         {sidebarCollapsed && !fullCanvas && (
           <Suspense fallback={<div className="shrink-0" style={{ width: `${SIDEBAR_EDGE_W}px` }} />}>
             <SidebarEdge
+              onToggleSidebar={toggleSidebar}
               place={sidebarPlace}
               sessions={sidebarEdgeSessions}
               onPlace={sidebarHandlers.onSelectPlace}
@@ -9935,7 +10017,7 @@ function App() {
         />
         <div
           ref={docColumnRef}
-          className={`min-h-0 min-w-0 flex-1 overflow-hidden flex relative rl-doc-column${browserOpen ? "" : " rl-plate"}`}
+          className={`min-h-0 min-w-0 flex-1 overflow-clip flex relative rl-doc-column${browserOpen ? "" : " rl-plate"}`}
           style={{ background: "var(--color-paper)" }}
         >
           {/* The document region: everything the doc column used to hold
@@ -10093,7 +10175,7 @@ function App() {
           className={
             paneFullscreen
               ? "absolute inset-0 z-30 overflow-hidden rl-discussion"
-              : "overflow-hidden shrink-0 rl-discussion rl-pane-aside"
+              : "overflow-clip shrink-0 rl-discussion rl-pane-aside"
           }
           style={
             {
@@ -10420,6 +10502,7 @@ function App() {
             onFocusedCwd={handleFocusedCwd}
             watchIds={fleetWatchIds}
             onProcs={noteLaunchProcs}
+            boundTerminalIds={boundTerminalIds}
             heldTerminalIds={heldTermIds}
             heldPlanTitles={heldPlanTitles}
             projectOptions={projectOptions}
@@ -10619,7 +10702,7 @@ function App() {
       >
         {renderMonochatComposer("door")}
       </MonochatIsland>
-      {chatId && !chatPane && createPortal(
+      {chatId && !chatPane && !tabCompanion && createPortal(
             <CompanionRoom
               composer={{ draftKey: FRONT_DOOR_TEXT_KEY, attachments: frontDoorAttachments, onAttachmentsConsumed: () => setFrontDoorAttachments([]), project: frontDoorProject, render: (actions, workbench) => renderMonochatComposer("chat", actions, workbench) }}
               harness={frontDoorBackend}

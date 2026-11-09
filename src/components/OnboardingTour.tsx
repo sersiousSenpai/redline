@@ -185,12 +185,12 @@ const STEPS: TourStep[] = [
     id: "agent",
     anchor: "agent-tab",
     placement: "bottom",
-    title: "Talk to the agent in its own tab",
-    lead: <>The Agent tab is the session's conversation with Claude, as it happens.</>,
+    title: "Talk to the agent in this work tab",
+    lead: <>The Agent view keeps the session’s conversation beside its plan, in one work tab.</>,
     body: (
       <>
         Answer its questions there, queue the next message mid-turn, or switch
-        the tab to <strong>CLI</strong> for the same terminal underneath.
+        the Agent view to <strong>CLI</strong> for the same terminal underneath.
       </>
     ),
   },
@@ -198,7 +198,7 @@ const STEPS: TourStep[] = [
     id: "terminal",
     anchor: "terminals-tab",
     placement: "bottom",
-    title: "Terminals are a tab too",
+    title: "Free terminals live in the drawer",
     lead: (
       <>
         Run <code>claude</code>, then press <strong>Shift+Tab</strong> for plan

@@ -98,16 +98,21 @@ const selectOwners = (s: WorkbenchState) => s.owners;
 const selectActiveKey = (s: WorkbenchState) => s.activeKey;
 
 // Memoized: App renders often, and every prop it passes is stable.
-export const TerminalLayer = memo(forwardRef<TerminalTabsHandle, TerminalLayerProps>(function TerminalLayer({ store, cli = null, sessionLabels, ...rest }, ref) {
+export const TerminalLayer = memo(forwardRef<TerminalTabsHandle, TerminalLayerProps>(function TerminalLayer({ store, cli = null, sessionLabels, boundTerminalIds, ...rest }, ref) {
+  const sets = useWorkbench(store, s => s.sets);
+  const bound = useMemo(() => [...new Set([
+    ...(boundTerminalIds ?? []),
+    ...Object.values(sets).flatMap(set => set ? Object.values(set.panes).flatMap(pane => pane.kind === "chat" && pane.data.source === "agent" ? [pane.data.terminalId] : []) : []),
+  ])], [sets, boundTerminalIds]);
   const rawWalls = useWorkbench(store, selectVisibleWalls);
   const slotsRev = useSlotsRevision();
   const visibleWalls = useMemo(() => {
     const live = [...cliSlots.entries()];
-    const cliIds = new Set(live.map(([, slot]) => slot.terminalId));
+    const cliIds = new Set([...bound, ...live.map(([, slot]) => slot.terminalId)]);
     const walls: Pane<"terminals">[] = rawWalls.walls.map(wall => cliIds.size ? { ...wall, data: { ...wall.data, tiles: wall.data.tiles.filter(id => !cliIds.has(id)) } } : wall).filter(wall => wall.data.tiles.length);
     for (const [key, slot] of live) walls.push({ id: key, kind: "terminals", data: { tiles: [slot.terminalId], focus: 0, zoomed: null, pinned: [] } });
     return { walls, focused: rawWalls.focused };
-  }, [rawWalls, slotsRev]);
+  }, [rawWalls, slotsRev, bound]);
   const legacyCli = cliSlots.size === 0 ? cli : null;
   // The wall the one TerminalTabs works on (W5: several may be on screen;
   // D7: still ONE layer, never a portal per terminal). It stays put while
@@ -200,6 +205,7 @@ export const TerminalLayer = memo(forwardRef<TerminalTabsHandle, TerminalLayerPr
       <TerminalTabs
         ref={ref}
         {...rest}
+        boundTerminalIds={bound}
         wallKey={paneId}
         wall={pane?.data ?? null}
         onWallChange={onWallChange}

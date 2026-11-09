@@ -40,6 +40,9 @@ export interface CliView {
 export interface AgentPaneProps extends Omit<SessionConversationProps, "layout" | "hidden" | "header" | "onShowTerminal"> {
   /** The pane is on screen (the workbench's deferred visibility). */
   visible: boolean;
+  view?: AgentView;
+  onViewChange?: (view: AgentView) => void;
+  viewChips?: ReactNode;
   /** The dock can show this PTY (it is one of the dock's terminals). */
   cliAvailable: boolean;
   /** The pane shows its PTY: App pins the dock over `el`. Null clears. */
@@ -51,10 +54,11 @@ export interface AgentPaneProps extends Omit<SessionConversationProps, "layout" 
 }
 
 function AgentPane(p: AgentPaneProps) {
-  const { terminalId, visible, cliAvailable, onCliView, onFork, ...convo } = p;
+  const { terminalId, visible, cliAvailable, onCliView, onFork, view: controlledView, onViewChange, viewChips, ...convo } = p;
   const { harness, projectPath = null, sessionId = null } = p;
-  const [view, setView] = useState<AgentView>(() => { try { return localStorage.getItem(`redline.agentView.${terminalId}`) === "cli" ? "cli" : "chat"; } catch { return "chat"; } });
-  useLayoutEffect(() => { if (terminalId) try { localStorage.setItem(`redline.agentView.${terminalId}`, view); } catch { /* storage unavailable */ } }, [terminalId, view]);
+  const [localView, setLocalView] = useState<AgentView>("chat");
+  const view = controlledView ?? localView;
+  const setView = useCallback((next: AgentView) => { setLocalView(next); onViewChange?.(next); }, [onViewChange]);
   const [cliBox, setCliBox] = useState<HTMLDivElement | null>(null);
   const showingCli = view === "cli" && cliAvailable && !!terminalId;
   // CLI → Chat hands the caret to the field now shown, the Chat view's
@@ -95,11 +99,12 @@ function AgentPane(p: AgentPaneProps) {
       onEarlier={facts.hasOlder ? actions.earlier : null}
       onFork={onFork && facts.boundSessionId ? () => onFork(facts.boundSessionId!, projectPath) : null}
     />
-  ), [harness, sessionId, showingCli, cliReady, onFork, projectPath]);
+  ), [harness, sessionId, showingCli, cliReady, onFork, projectPath, setView]);
   // "Open Terminal" anywhere in the thread is this pane's CLI view.
-  const showCli = useCallback(() => setView("cli"), []);
+  const showCli = useCallback(() => setView("cli"), [setView]);
   return (
     <div ref={paneRef} className="rl-agent-pane" data-view={showingCli ? "cli" : "chat"}>
+      {viewChips}
       <Suspense fallback={null}>
         <SessionConversation
           {...convo}

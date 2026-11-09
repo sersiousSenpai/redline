@@ -95,7 +95,8 @@ describe("the tab strip renders the set", () => {
     expect(css).toMatch(/\.rl-wb-tab\[aria-selected="true"\]\s*\{[^}]*background:\s*var\(--color-paper\)/);
     expect(css).toMatch(/\.rl-wb-tab\[aria-selected="true"\]\s*\{[^}]*border-bottom-color:\s*var\(--color-paper\)/);
     expect(css).toMatch(/@keyframes rl-wb-pulse\s*\{[^}]*\{\s*opacity[^}]*\}/);
-    expect(css).not.toMatch(/content-visibility/);
+    // Only hidden pane bodies may skip layout; visible strip rows must not.
+    expect(css).not.toMatch(/\.rl-wb-tab(?:[\s:[.#][^{]*)?\{[^}]*content-visibility/);
     for (const cls of [".rl-wb-new", ".rl-wb-drop", ".rl-wb-tab-x"]) {
       expect(css).toContain(`${cls} {`);
     }

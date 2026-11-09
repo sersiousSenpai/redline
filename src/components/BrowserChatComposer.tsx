@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
+import { useFileDropTarget } from "../hooks/useFileDropTarget";
+import { appendFileContext } from "../lib/fileDropPaths";
 //! The page chat's composer: one rounded capsule. The context it carries sits
 //! on top as chips, the field grows with the text up to about 40% of the
 //! panel, and the footer holds the + menu, the model as quiet text and the
@@ -50,7 +52,7 @@ export function BrowserChatComposer({
   /** The panel, whose height bounds the field's growth. */
   frameRef: RefObject<HTMLElement | null>;
   draft: string;
-  setDraft: (next: string) => void;
+  setDraft: (next: string | ((previous: string) => string)) => void;
   chips: readonly TurnChip[];
   onRemoveChip: (chip: TurnChip) => void;
   model: ComposerModel;
@@ -63,6 +65,8 @@ export function BrowserChatComposer({
   onSend: () => void;
   onStop: () => void;
 }) {
+  const dropRef = useRef<HTMLDivElement>(null);
+  useFileDropTarget(dropRef, paths => setDraft(current => appendFileContext(current, paths)));
   const autosize = () => {
     const el = taRef.current;
     if (!el) return;
@@ -74,7 +78,7 @@ export function BrowserChatComposer({
   // Before paint: a restored draft opens at its height, never one row first.
   useLayoutEffect(autosize, [draft]);
   return (
-    <div className="rb-capsule" data-listening={dictation.listening || undefined}>
+    <div ref={dropRef} className="rb-capsule" data-listening={dictation.listening || undefined}>
       <TurnContext chips={chips} onRemove={onRemoveChip} />
       {error && (
         <div className="rb-capsule-note" aria-live="polite" data-error>

@@ -220,6 +220,8 @@ interface TerminalTabsProps {
   others?: ReadonlyMap<string, string>;
   /** Agent terminals and the session each runs (fork / resume). */
   agentSessions?: ReadonlyMap<string, string>;
+  /** Session PTYs are reached through Agent → CLI, never inserted into a free wall. */
+  boundTerminalIds?: readonly string[];
   /** The tile menu's Fork / Resume for an agent terminal. */
   onSessionAction?: (kind: "fork" | "resume", terminalId: string) => void;
   /** An Agent pane's CLI view: this one terminal alone, filling the
@@ -437,6 +439,7 @@ export const TerminalTabs = memo(
       projectOptions,
       others,
       agentSessions,
+      boundTerminalIds,
       onSessionAction,
       solo = null,
       frame = null,
@@ -1353,8 +1356,9 @@ export const TerminalTabs = memo(
   // through context and consumed only by an OPEN menu — an OSC title or a
   // 2.5s cwd tick then re-renders one component, usually zero. A terminal
   // that starts holding while the menu is open lights up live.
+  const boundTerminals = useMemo(() => new Set(boundTerminalIds), [boundTerminalIds]);
   const menuData = useMemo<TerminalMenuData>(() => {
-    const terminalRefs: TerminalRef[] = identity.list.map((x) => {
+    const terminalRefs: TerminalRef[] = identity.list.filter(x => !boundTerminals.has(x.id)).map((x) => {
       const tileIndex = tiles.indexOf(x.id);
       const line = workLine(x.id, x.dir);
       return {
@@ -1405,6 +1409,7 @@ export const TerminalTabs = memo(
     procs,
     others,
     agentSessions,
+    boundTerminals,
   ]);
 
   // ── Tile + terminal operations (side effects live HERE, never in a
@@ -1434,6 +1439,7 @@ export const TerminalTabs = memo(
   // terminal's view is already mounted, so this is a style change, never a
   // `pty_attach`.
   const showInTile = (index: number, id: string) => {
+    if (boundTerminals.has(id)) return;
     const prev = tilesRef.current;
     const next = setTileSlot(prev, index, id);
     if (next !== prev) {

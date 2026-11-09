@@ -62,10 +62,10 @@ describe("the working row: first match wins", () => {
     ["an MCP tool by server and name", view(turn([tool("t", "mcp__github__get_issue", "42", "running")])), {}, "tool", "Using github · get_issue 42"],
     ["a todo update has no target", view(turn([tool("t", "TodoWrite", "{}", "running")])), {}, "tool", "Updating the todo list"],
     ["parallel tools: the newest still running", view(turn([tool("a", "Read", "/x/a.md", "running"), tool("b", "Grep", "fooBar", "running")])), {}, "tool", "Searching fooBar"],
-    ["a finished tool is not running", view(turn([tool("t", "Read", "/x/a.md", "done")])), {}, "writing-plan", "Writing the plan"],
+    ["a finished tool is not running", view(turn([tool("t", "Read", "/x/a.md", "done")])), {}, "working", "Working"],
     ["thinking, newest", view(turn([tool("t", "Read", "/x/a.md"), thinking("k")])), {}, "thinking", "Thinking"],
-    ["prose after a tool, in plan mode", view(turn([tool("t", "Read", "/x/a.md"), prose("p")])), {}, "writing-plan", "Writing the plan"],
-    ["a thought after the turn said what it will do, in plan mode (4b)", view(turn([tool("t", "Read", "/x/a.md"), prose("p"), thinking("k")])), {}, "writing-plan", "Writing the plan"],
+    ["prose after a tool, in plan mode", view(turn([tool("t", "Read", "/x/a.md"), prose("p")])), {}, "working", "Working"],
+    ["a thought after the turn said what it will do, in plan mode (4b)", view(turn([tool("t", "Read", "/x/a.md"), prose("p"), thinking("k")])), {}, "thinking", "Thinking"],
     ["a dead agent's open turn is over: no working row, no needs-you", view(turn([tool("t", "Bash", "npm test", "running")]), { openAsks: [] }), { term: "exited" }, null, null],
     ["an approved plan's build reads Building, though the transcript still says plan mode", view(turn([tool("t", "Bash", "printf ok", "done")])), { building: true }, "working", "Building"],
     ["prose over a build in plan mode is Building too", view(turn([prose("p")])), { building: true }, "working", "Building"],
@@ -95,7 +95,7 @@ describe("the working row: first match wins", () => {
 
   it("4b, from the live fixture: writing the plan", () => {
     const view = convoView(replay(loadConvoFixture("plan-live").actions));
-    expect(workingStatus(view)).toEqual({ kind: "writing-plan", label: "Writing the plan", since: 1760774401000 });
+    expect(workingStatus(view)).toEqual({ kind: "working", label: "Working", since: 1760774401000 });
   });
 });
 
@@ -123,7 +123,7 @@ describe("tools in words", () => {
     ["Write", `${ROOT}/a.ts`, "past", ["Wrote", "a.ts"]],
     ["WebFetch", "https://www.example.com/docs/", "present", ["Fetching", "example.com/docs"]],
     ["WebSearch", "tauri channels", "past", ["Searched the web for", "tauri channels"]],
-    ["Task", "Explore the parser", "present", ["Running an agent:", "Explore the parser"]],
+    ["Task", "Explore the parser", "present", ["Starting an agent:", "Explore the parser"]],
     ["TodoWrite", "{\"todos\":[]}", "past", ["Updated the todo list", ""]],
     ["shell", "cargo test", "past", ["Ran", "cargo test"]],
     ["Frobnicate", "x", "past", ["Used Frobnicate", "x"]],
@@ -309,4 +309,10 @@ describe("tool rows that name a file (W4)", () => {
     // A relative path with no project to resolve it against is no link.
     expect(toolRows([tool("1", "Read", "src/a.ts")])[0].path).toBeUndefined();
   });
+});
+
+it("launch receipts distinguish confirmed starts from failed requests", () => {
+  expect(stepsSummary([tool("a", "Task", "Map paths"), tool("b", "Agent", "Map state")])).toBe("Started 2 agents");
+  expect(stepsSummary([tool("a", "Task", "Map paths", "error")])).toBe("Requested 1 agent launch");
+  expect(toolRows([tool("a", "Agent", "Map paths", "error")])[0].verb).toBe("Requested an agent:");
 });

@@ -28,6 +28,7 @@
 // settled, an image dragged out of Preview) arrives as a `drop` with no paths;
 // the native side writes the files and follows up with PROMISED_DROP_EVENT,
 // which is routed exactly the same way.
+import "./nativeFileDrop.css";
 import { dropListener } from "./dropListener";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview, type DragDropEvent } from "@tauri-apps/api/webview";
@@ -61,6 +62,7 @@ export function registerFileDropTarget(
   onHover?: (over: boolean) => void,
 ): () => void {
   const target: DropTarget = { onDrop, onHover };
+  el.setAttribute("data-file-drop-target", "");
   // Subscribe on the first target only: an element registering again while
   // it is still registered must not add a second subscription.
   if (targets.size === 0) install();
@@ -69,6 +71,8 @@ export function registerFileDropTarget(
     // A later registration of the same element owns it now.
     if (targets.get(el) !== target) return;
     targets.delete(el);
+    el.removeAttribute("data-file-drop-target");
+    el.classList.remove("is-drop-target");
     if (hovered === el) {
       hovered = null;
       onHover?.(false);
@@ -144,14 +148,20 @@ function setHovered(el: HTMLElement | null) {
   if (el === hovered) return;
   const prev = hovered;
   hovered = el;
-  if (prev) targets.get(prev)?.onHover?.(false);
-  if (el) targets.get(el)?.onHover?.(true);
+  if (prev) {
+    prev.classList.remove("is-drop-target");
+    targets.get(prev)?.onHover?.(false);
+  }
+  if (el) {
+    el.classList.add("is-drop-target");
+    targets.get(el)?.onHover?.(true);
+  }
   debug("hover", describe(el));
 }
 
 /** `div.rl-fd-island` — enough to tell the targets apart in a log. */
 function describe(el: Element | null): string {
-  return el ? el.tagName.toLowerCase() + [...el.classList].map((c) => `.${c}`).join("") : "none";
+  return el ? el.tagName.toLowerCase() + [...el.classList].filter(c => c !== "is-drop-target").map((c) => `.${c}`).join("") : "none";
 }
 
 /** Dev-only breadcrumbs: the first real drag says whether an event reaches

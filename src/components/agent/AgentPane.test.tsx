@@ -87,6 +87,20 @@ describe("AgentPane", () => {
     expect(hidden[hidden.length - 1]).toBe(false);
   });
 
+  it("uses the workbench's controlled view and reports toggle requests", async () => {
+    const onViewChange = vi.fn();
+    const p = props({ view: "cli", onViewChange });
+    await render(p);
+    expect(q(".rl-agent-pane")?.getAttribute("data-view")).toBe("cli");
+    const chat = [...host.querySelectorAll<HTMLButtonElement>("[role=radio]")].find(b => b.textContent === "Chat")!;
+    await act(async () => chat.click());
+    expect(onViewChange).toHaveBeenCalledWith("chat");
+    // The reducer is authoritative, including requests from outside the pane.
+    expect(q(".rl-agent-pane")?.getAttribute("data-view")).toBe("cli");
+    await render({ ...p, view: "chat" });
+    expect(q(".rl-agent-pane")?.getAttribute("data-view")).toBe("chat");
+  });
+
   it("a hidden kept tab never holds the dock, and gets it back when shown", async () => {
     const onCliView = vi.fn<(v: CliView | null) => void>();
     await render(props({ onCliView }));

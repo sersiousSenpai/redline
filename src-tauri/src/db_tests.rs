@@ -7482,3 +7482,32 @@ fn ghost_repair_withdraws_only_superseded_agent_rows() {
         "the marker carries the repair's own count"
     );
 }
+
+#[test]
+fn companion_latest_plan_is_durable_bounded_and_skips_dangling_links() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let store = SessionStore::new(db.clone());
+    assert!(db.companion_latest_plans(Some("chat")).unwrap().is_empty());
+    for (id, body) in [("old", "# Old".to_string()), ("new", format!("# New\n{}END_MARK", "é".repeat(20000)))] {
+        store.upsert_plan(id, "/repo", body, vec![], true, false);
+        crate::ledger::record_session_link(&db, "session", id, "companion", "chat").unwrap();
+    }
+    crate::ledger::record_session_link(&db, "session", "missing", "companion", "chat").unwrap();
+    crate::ledger::record_session_link(&db, "browse", "tab", "companion", "chat").unwrap();
+    store.set_status("new", crate::state::SessionStatus::Approved);
+    db.rename_session("new", Some("Renamed")).unwrap();
+    let rows = db.companion_latest_plans(Some("chat")).unwrap();
+    assert_eq!(rows.len(), 1);
+    let plan = &rows[0].1;
+    assert_eq!((&*plan.session_id, &*plan.title, plan.version_number, &*plan.status), ("new", "Renamed", 1, "approved"));
+    assert!(db.companion_latest_plans(Some("other")).unwrap().is_empty());
+    let context = db.companion_plan_context("chat").unwrap();
+    assert!(context.contains("Renamed") && context.contains("not authorization"));
+    assert!(!context.contains("END_MARK"));
+    assert!(context.len() < 26000, "bounded even with multibyte text");
+    // Read again from durable data, without the SessionStore/cache.
+    drop(store);
+    assert_eq!(db.companion_latest_plans(None).unwrap()[0].1.session_id, "new");
+    db.lock_conn().execute("DELETE FROM sessions WHERE session_id='new'", []).unwrap();
+    assert_eq!(db.companion_latest_plans(Some("chat")).unwrap()[0].1.session_id, "old");
+}

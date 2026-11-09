@@ -13,12 +13,14 @@ describe("panel mask wiring", () => {
     // through the responsive poses.
     expect(app).toContain("const paneFullscreen = paneFullscreenPref && !paneCollapsed;");
   });
-  it("a plan arrival never opens the discussion", () => {
+  it("only an owned chat graduation unfolds its conversation rail", () => {
     const arrival = app.slice(app.indexOf('const planUnlisten ='), app.indexOf('const bindFailedUnlisten ='));
-    // Neither the side pane nor the plan's Conversation Dock: both stay however
-    // the user left them, on the arrival itself and on its Review/Open toasts.
-    // Not opened, and not force-closed either, under any helper's name.
-    expect(arrival).not.toMatch(/setPaneCollapsed|revealPane|openPane|togglePane|setPanelBreaks/);
+    // A chat becoming its own plan keeps the originating conversation visible.
+    // Unrelated plan arrivals still cannot change the reader's rail state.
+    const graduation = arrival.slice(arrival.indexOf('const ownChatLaunch ='), arrival.indexOf('// A new version of the plan already selected'));
+    expect(graduation).toContain('=== "focus" && ownChatLaunch');
+    expect(graduation).toContain('if (window.innerWidth >= 1100) { setPaneCollapsed(false);');
+    expect(arrival.replace(graduation, "")).not.toMatch(/setPaneCollapsed|revealPane|openPane|togglePane|setPanelBreaks/);
     expect(arrival).not.toMatch(/setDockOpenBy|openDock|closeDock|toggleDock|openRailTab|selectRailTab|toggleTalk/);
     // The masked-surface branch of `arrivalFocus`'s "focus": selects, never
     // yanks the surface — its Review action does that, and it is the
@@ -97,7 +99,7 @@ describe("panel mask wiring", () => {
     expect(app).toContain("<div ref={setDrafterDiscussionSlot}");
     expect(app).toContain('discussionContext === "plan" && (railKind === "plan" || railKind === "review") && session && planDiscussable');
     // The drafter pane (W6: workbench/panes/drafter) hands the slot on.
-    const pane = readFileSync("src/workbench/panes/drafter.tsx", "utf8");
+    const pane = readFileSync("src/workbench/panes/drafterImpl.tsx", "utf8");
     expect(pane).toContain("discussionSlot={drafterDiscussionSlot}");
     expect(app).toContain('discussionShown={!paneCollapsed && railTab === "discussion" && railKind === "drafter"}');
     expect(drafter).toMatch(/discussionSlot &&\s*createPortal\(/);

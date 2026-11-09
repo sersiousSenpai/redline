@@ -36,7 +36,7 @@ describe("terminal attention wiring", () => {
     expect(show).toContain('wb.dispatch({ type: "revealTerminal", ptyId: id, key: owner ?? drawerScope(state) })');
     // A session's agent terminal is its Agent tab, where its questions are,
     // opened as a tab of the set on screen.
-    expect(show).toContain('openSessionPane({ kind: "chat", data: agent.data })');
+    expect(show).toContain('openSessionPane({ kind: "chat", data: { source: "agent", terminalId: id, sessionId, view: agentView } })');
     expect(show).not.toContain("selectSession");
     expect(show).toContain("terminalsRef.current?.hailTerminal(id)");
     expect(show).toContain("if (focus) terminalsRef.current?.focusTerminal(id)");
@@ -77,7 +77,9 @@ describe("terminal attention wiring", () => {
 
   it("no toast points at a dock that is gone: a build's or a launch's toast shows its terminal", () => {
     expect(app).not.toMatch(/below ↓|terminal below/);
-    for (const message of ["in this session's Agent tab", "Running in its Agent tab", "Planning in its Agent tab"]) {
+    expect(app).toContain('showTerminal(id, false, "chat")');
+    expect(app).toContain('label: "Show activity", onAction: () => showTerminal(terminalId, false, "chat")');
+    for (const message of ["Running in its Agent tab"]) {
       const at = app.indexOf(message);
       expect(at, message).toBeGreaterThan(-1);
       expect(app.slice(at, at + 200), message).toMatch(/action: \{ label: "Show", onAction: \(\) => showTerminal\(/);

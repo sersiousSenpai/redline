@@ -724,6 +724,70 @@ pub fn pty_screen_tail(state: tauri::State<'_, PtyState>, id: String) -> String 
     }
 }
 
+/// Startup observations are separate from provider/conversation state. Unknown
+/// means no matching prompt was observed, not that startup succeeded.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupStatus {
+    terminal_id: String,
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    blocker: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<&'static str>,
+}
+
+fn startup_status(terminal_id: String, text: &str) -> StartupStatus {
+    // Require both actual choices, not a mention of trust in model output.
+    // Match whitespace-free text because Ink positions words with cursor moves.
+    let flat: String = text.chars().filter(|c| !c.is_whitespace()).flat_map(char::to_lowercase).collect();
+    let choices = ["1.yes,itrustthisfolder", "2.no,exit"];
+    let blocked = flat.rfind(choices[0]).and_then(|at| {
+        let tail = &flat[at + choices[0].len()..];
+        let end = tail.find(choices[1])? + choices[1].len();
+        let footer = tail[end..].trim_start_matches(['❯', '›']);
+        // Only the dialog footer may follow. Any subsequent prompt or model
+        // output invalidates this observation of the old dialog.
+        Some(matches!(footer, "" | "entertoconfirm·esctocancel" | "entertoconfirm·esctoexit"))
+    }).unwrap_or(false);
+    StartupStatus {
+        terminal_id,
+        status: if blocked { "blocked" } else { "unknown" },
+        blocker: blocked.then_some("workspace_trust"),
+        message: blocked.then_some("Claude is waiting for workspace trust. Open the CLI and review this folder to continue."),
+    }
+}
+
+/// Read cached output only: no helper RPC, child process, input or trust write.
+/// The frontend polls only while startup has not bound a conversation.
+#[tauri::command]
+pub fn pty_startup_status(state: tauri::State<'_, PtyState>, terminal_id: String) -> StartupStatus {
+    let text = match state.helpers.client_for(&terminal_id) {
+        Some(client) => client.cached_tail(&terminal_id).map(|bytes| pty_local::startup_screen_text(&bytes)).unwrap_or_default(),
+        None => pty_local::startup_tail(&state.local, &terminal_id),
+    };
+    startup_status(terminal_id, &text)
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    #[test]
+    fn startup_requires_the_actual_trust_choices_and_no_later_output() {
+        let prompt = "Do you trust the files in this folder?\n❯ 1. Yes, I trust this folder\n  2. No, exit\nEnter to confirm · Esc to cancel";
+        let cleared = pty_local::startup_screen_text(format!("{prompt}\x1b[2J").as_bytes());
+        assert_eq!(startup_status("term".into(), &cleared).status, "unknown");
+        let status = startup_status("term".into(), prompt);
+        assert_eq!(status.status, "blocked");
+        assert_eq!(status.blocker, Some("workspace_trust"));
+        let wire = serde_json::to_value(status).unwrap();
+        assert_eq!(wire["terminalId"], "term");
+        for text in ["", "Please trust this folder", "1. Yes, I trust this folder", &format!("{prompt}\n❯ hello")] {
+            assert_eq!(startup_status("term".into(), text).status, "unknown");
+        }
+    }
+}
+
 /// Registry membership: the handoff's spawn probe.
 #[tauri::command]
 pub fn pty_is_live(state: tauri::State<'_, PtyState>, id: String) -> bool {

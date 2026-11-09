@@ -54,6 +54,8 @@ export interface AgentPaneViewProps {
   planOpen: boolean;
   talking: boolean;
   onCliView: AgentPaneProps["onCliView"];
+  onViewChange?: AgentPaneProps["onViewChange"];
+  viewChips?: AgentPaneProps["viewChips"];
   handlers: {
     onFork: NonNullable<AgentPaneProps["onFork"]>;
     onOpenPlan: AgentPaneProps["onOpenPlan"];
@@ -81,7 +83,7 @@ export function stoppedRetry({ launch, own, building, terminalId, handlers }: {
   return (building ? handlers.onRetryBuild : handlers.onRetryReview) ?? null;
 }
 
-export function AgentPaneView({ data, ctx, facts, launches, liveTermIds, termState, planOpen, talking, onCliView, handlers }: AgentPaneViewProps) {
+export function AgentPaneView({ data, ctx, facts, launches, liveTermIds, termState, planOpen, talking, onCliView, onViewChange, viewChips, handlers }: AgentPaneViewProps) {
   const agentTerminal = data.terminalId;
   const agentSession = data.sessionId;
   const launch = launches.find((l) => l.terminalId === agentTerminal) ?? null;
@@ -100,6 +102,9 @@ export function AgentPaneView({ data, ctx, facts, launches, liveTermIds, termSta
         visible={ctx.visible}
         cliAvailable={!liveTermIds || liveTermIds.includes(agentTerminal)}
         onCliView={onCliView}
+        view={data.view ?? "chat"}
+        onViewChange={onViewChange}
+        viewChips={viewChips}
         onFork={harness === "claude" ? handlers.onFork : null}
         planTitle={ownSummary?.planTitle ?? null}
         planMarks={own ? facts.pendingMarks : 0}

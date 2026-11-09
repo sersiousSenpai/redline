@@ -33,7 +33,17 @@ describe("arrivalFocus", () => {
 
   it("lands a new version of the selected plan in place, even mid-sentence: nothing else moves", () => {
     expect(arrivalFocus(at({ activeId: "B", plateMode: "plan", writing: true }))).toBe("focus");
-    expect(arrivalFocus(at({ activeId: "B", plateMode: "plan", writing: true, surface: "drafter" }))).toBe("focus");
+    expect(arrivalFocus(at({ activeId: "B", plateMode: "plan", writing: true, surface: "drafter" }))).toBe("flash");
+  });
+
+  it("opens the answer to sent marks even from an older revision", () => {
+    expect(arrivalFocus(at({ activeId: "B", plateMode: "plan", viewedVersion: 2, awaited: true }))).toBe("focus");
+    expect(arrivalFocus(at({ activeId: "A", plateMode: "plan", awaited: true }))).toBe("flash");
+  });
+
+  it("expands a chat's plan only while its composer is idle", () => {
+    expect(arrivalFocus(at({ ownChatLaunch: true }))).toBe("focus");
+    expect(arrivalFocus(at({ ownChatLaunch: true, writing: true }))).toBe("flash");
   });
 
   it("focuses the selection on a masked surface (the caller leaves the surface alone)", () => {

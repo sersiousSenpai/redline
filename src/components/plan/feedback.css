@@ -312,6 +312,9 @@
 /* ── The composer: 40px, r11, "Select text in the plan, or type feedback…" ── */
 
 .rl-fb-composer-wrap {
+  max-height: min(55vh, 440px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   flex: none;
   padding: 12px 14px 14px;
   border-top: 1px solid var(--color-rule);

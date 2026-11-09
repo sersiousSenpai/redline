@@ -846,14 +846,34 @@ pub fn companion_create(
     Ok(c)
 }
 
+/// Durable chat-to-plan summary. No transcript or revision history is loaded.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedPlan {
+    pub session_id: String,
+    pub title: String,
+    pub version_number: u32,
+    pub status: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompanionListRow {
+    #[serde(flatten)]
+    pub chat: Companion,
+    pub latest_plan: Option<LinkedPlan>,
+}
+
 #[tauri::command]
 pub fn companion_list(
     companion: tauri::State<'_, CompanionState>,
-) -> Result<Vec<Companion>, String> {
-    companion
-        .db
-        .list_companions()
-        .map_err(|e| format!("failed to list companions: {e}"))
+) -> Result<Vec<CompanionListRow>, String> {
+    let mut plans: std::collections::HashMap<_, _> = companion.db.companion_latest_plans(None)
+        .map_err(|e| format!("failed to read linked plans: {e}"))?.into_iter().collect();
+    Ok(companion.db.list_companions().map_err(|e| format!("failed to list companions: {e}"))?
+        .into_iter().map(|chat| CompanionListRow {
+            latest_plan: plans.remove(&chat.companion_id), chat,
+        }).collect())
 }
 
 #[tauri::command]
@@ -1565,6 +1585,12 @@ fn start_companion_turn(
             }
             p
         };
+        // Re-read the durable link each turn, including warm/resumed turns.
+        // Bounded SQL reads only the latest plan, never chat/revision history.
+        match companion.db.companion_plan_context(&companion_id) {
+            Ok(context) => prompt.push_str(&context),
+            Err(error) => tracing::warn!(%error, "could not read companion linked plan context"),
+        }
         prompt.push_str(if mode == TurnMode::Build { "\nTURN MODE: BUILD. The user authorizes scoped file edits and project checks in the bound project for this turn.\n" } else { "\nTURN MODE: CHAT. Read-only investigation; do not edit project files.\n" });
         prompt.push_str(&browser_turn_context(browser_target.as_ref()));
 

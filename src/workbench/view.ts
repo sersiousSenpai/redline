@@ -12,6 +12,7 @@
 import type { Surface } from "../config/workspace";
 import {
   activeSessionOf,
+  isSplit,
   activeTabOf,
   isDocumentKind,
   paneIdsOf,
@@ -195,11 +196,39 @@ export function selectFocusedDoorDestination(state: WorkbenchState): "plan" | "c
   return d === "plan" || d === "chat" || d === "drafter" || d === "browser" ? d : null;
 }
 
+/** Stable work identity: the plan title survives collapsing to its conversation. */
+export function tabLead(set: TabSet, tab: Tab): AnyPane | undefined {
+  const ids = paneIdsOf(tab.root);
+  if (tab.home || (isSplit(tab.root) && tab.root.session)) {
+    return ids.map(id => set.panes[id]).find(p => p?.kind === "plan") ?? set.panes[tab.home ?? ""] ?? set.panes[tab.focusedPaneId];
+  }
+  return set.panes[tab.focusedPaneId] ?? set.panes[ids[0]];
+}
+
+/** The focused piece of work's companion, including its collapsed home.
+ * In a general split, never borrow a conversation from another work group. */
+export function selectTabCompanion(state: WorkbenchState): string | null {
+  const { set, tab } = activePanes(state);
+  if (!set || !tab) return null;
+  let node = tab.root;
+  while (isSplit(node) && !node.session) {
+    const child = node.children.find(c => paneIdsOf(c).includes(tab.focusedPaneId));
+    if (!child) return null;
+    node = child;
+  }
+  for (const id of paneIdsOf(node)) {
+    const pane = set.panes[id];
+    if (pane?.kind === "chat" && pane.data.source === "companion") return pane.data.companionId;
+  }
+  return null;
+}
+
 /** The active tab is the tile: a document face beside one surface. */
 export function tileOf(state: WorkbenchState): { doc: AnyPane; other: AnyPane } | null {
   const panes = shownPanes(state);
   if (panes.length !== 2) return null;
   const doc = panes.find((p) => isDocumentKind(p.kind));
   const other = panes.find((p) => p !== doc);
+  if (other?.kind === "chat" && other.data.source === "agent") return null;
   return doc && other ? { doc, other } : null;
 }

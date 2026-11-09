@@ -205,7 +205,9 @@ describe("App's routes all open in the set on screen", () => {
     expect(rows).toContain('openSessionPane({ kind: "chat", data: { source: "agent", terminalId, sessionId: null } });');
     expect(rows).not.toContain("selectSession");
     const launch = body("// The workbench: the launch is a session from here", "if (run) {");
-    expect(launch).toContain('wb.dispatch({ type: "replacePane", paneId: door.id, pane: agent });');
+    expect(launch).toContain("launchedWorkAction(wb.getState(), workOrigin, agent)");
+    expect(launch).toContain("wb.dispatch(action)");
+    expect(app).toContain("workOrigin: WorkLaunchOrigin = captureWorkLaunchOrigin(wb.getState(), req)");
     expect(launch).not.toMatch(/selectSession|moveTab/);
   });
 

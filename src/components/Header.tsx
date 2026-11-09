@@ -28,6 +28,7 @@ export interface HeaderProps extends Omit<SettingsGearProps, "compact" | "trigge
   /** What is open: the plan's name, or "Home". */
   title: string;
   sidebarWidth?: number;
+  sidebarControlInPlaces?: boolean;
   canvas?: boolean;
   onToggleCanvas?: () => void;
   onToggleTerminals?: () => void;
@@ -56,7 +57,7 @@ export function Header({
   title: _title,
   project: _project,
   harnessName: _harnessName,
-  sidebarWidth = 240, canvas, onToggleCanvas, onToggleTerminals, onOpenActivity,
+  sidebarWidth: _sidebarWidth, sidebarControlInPlaces = false, canvas, onToggleCanvas, onToggleTerminals, onOpenActivity,
   sidebarOpen,
   onToggleSidebar,
   railOpen,
@@ -71,11 +72,11 @@ export function Header({
     <header
       className="rl-app-header rl-topbar"
       aria-label="Top bar"
-      style={{ paddingLeft: Math.max(84, sidebarOpen ? sidebarWidth - 13 : 84) }}
+      style={{ paddingLeft: 84 }}
       onMouseDown={beginWindowDrag}
       onDoubleClick={toggleWindowMaximize}
     >
-      <button
+      {!sidebarControlInPlaces && <button
         type="button"
         className="rl-topbar-btn"
         onClick={onToggleSidebar}
@@ -84,7 +85,7 @@ export function Header({
         title={`${sidebarOpen ? "Hide" : "Show"} sidebar ⌘B`}
       >
         <PanelLeft size={16} strokeWidth={1.75} aria-hidden />
-      </button>
+      </button>}
       <div className="rl-topbar-centre">
         <button
           type="button"

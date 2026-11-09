@@ -38,17 +38,23 @@ export interface ArrivalState {
   /** It is the user's own launch from the door they are still in
    *  (`ownDoorLaunch`). */
   ownDoorLaunch?: boolean;
+  /** A sent set of marks is waiting for this revision. */
+  awaited?: boolean;
+  /** The arriving plan belongs to the companion tab on screen. */
+  ownChatLaunch?: boolean;
 }
 
 export function arrivalFocus(state: ArrivalState): ArrivalFocus {
   if (state.ownDoorLaunch) return "handoff";
+  if (state.ownChatLaunch) return state.writing ? "flash" : "focus";
   const onPlate = state.surface === "document";
   if (onPlate && state.plateMode === "file") return "flash";
   // A new version of the plan already selected is the answer waited for: it
   // lands in place, even mid-sentence — the caret stays put either way —
-  // unless the reader chose to be on an older version.
+  // unless the reader chose an older version without sending marks.
   if (state.activeId === state.sessionId) {
-    return onPlate && state.plateMode === "plan" && state.viewedVersion != null ? "flash" : "focus";
+    if (state.writing && !(onPlate && state.plateMode === "plan")) return "flash";
+    return onPlate && state.plateMode === "plan" && state.viewedVersion != null && !state.awaited ? "flash" : "focus";
   }
   if (state.writing) return "flash";
   return onPlate && state.plateMode === "plan" ? "flash" : "focus";

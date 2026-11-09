@@ -371,3 +371,52 @@ describe("hosted in the rail's Discussion tab (W4)", () => {
     expect(text()).not.toContain("Nothing marked yet");
   });
 });
+
+describe("feedback draft navigation", () => {
+  it("keeps independent session and selection drafts through unmount and clears only a successful send", async () => {
+    const session = { ...boardSession, sessionId: "draft-navigation" };
+    const other = { ...boardSession, sessionId: "other-draft-navigation" };
+    const send = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(undefined);
+    const composer = (s = session, selection?: { anchorId: string; text: string; charStart: number; charEnd: number }) =>
+      <FeedbackComposer session={s} selection={selection} onSubmit={send} />;
+    await render(composer());
+    await act(async () => type(host.querySelector("textarea")!, "Keep these words"));
+    await render(<div>Browser</div>);
+    await render(composer(other));
+    expect(host.querySelector("textarea")!.value).toBe("");
+    await act(async () => type(host.querySelector("textarea")!, "Other session"));
+    const selection = { anchorId: "A", text: "Selected words", charStart: 0, charEnd: 14 };
+    await render(composer(session, selection));
+    expect(host.querySelector("textarea")!.value).toBe("");
+    await act(async () => type(host.querySelector("textarea")!, "Selected draft"));
+    await render(composer());
+    expect(host.querySelector("textarea")!.value).toBe("Keep these words");
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Add feedback"]')!.click());
+    await render(<div>Browser</div>); await render(composer());
+    expect(host.querySelector("textarea")!.value).toBe("Keep these words");
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Add feedback"]')!.click());
+    await render(<div>Browser</div>); await render(composer());
+    expect(host.querySelector("textarea")!.value).toBe("");
+    await render(composer(session, selection));
+    expect(host.querySelector("textarea")!.value).toBe("Selected draft");
+    await render(composer(other));
+    expect(host.querySelector("textarea")!.value).toBe("Other session");
+    quiet.mockRestore();
+  });
+});
+
+it("restores an open card follow-up across navigation, retaining it on failure", async () => {
+  const session = { ...boardSession, sessionId: "card-navigation" };
+  const reopen = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(undefined);
+  const view = () => panel({ session, actions: { reopen } });
+  await render(view());
+  await act(async () => button("Reopen", card("c-001")).click());
+  await act(async () => type(card("c-001").querySelector("textarea")!, "Still needs detail"));
+  await render(<div>Browser</div>); await render(view());
+  expect(card("c-001").querySelector("textarea")!.value).toBe("Still needs detail");
+  await act(async () => button("Reopen", card("c-001")).click());
+  expect(card("c-001").querySelector("textarea")!.value).toBe("Still needs detail");
+  await act(async () => button("Reopen", card("c-001")).click());
+  expect(card("c-001").querySelector("textarea")).toBeNull();
+});

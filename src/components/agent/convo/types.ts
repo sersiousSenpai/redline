@@ -122,6 +122,7 @@ export type ConvoEvent = Base &
     | { kind: "assistant_text"; text: string; model?: string | null }
     /** The model thought here. The text is never mirrored. */
     | { kind: "thinking" }
+    | { kind: "activity"; activity: ActivitySnapshot }
     | { kind: "tool_use"; toolUseId: string; name: string; summary: string }
     | { kind: "tool_result"; toolUseId: string; isError: boolean; preview: string }
     /** Esc (or Stop) cut the turn short. */
@@ -237,4 +238,55 @@ export interface ConvoTitleNotice {
   terminalId: string;
   sessionId: string;
   title: string;
+}
+
+/** Independent provider observations. Launch success is not child completion. */
+export interface AgentUsage {
+  scope: "turn" | "session";
+  coverage: "main_only" | "partial" | "agent";
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  totalTokens: number | null;
+  source: string;
+}
+export interface AgentActivity {
+  id: string;
+  parentId: string | null;
+  turnId: string | null;
+  launchId: string | null;
+  task: string;
+  status: "starting" | "working" | "waiting" | "completed" | "failed" | "interrupted" | "unknown";
+  latestAction: string | null;
+  startedAt: number | null;
+  endedAt: number | null;
+  lastObservedAt: number;
+  sourceAvailable: boolean;
+  summary: string | null;
+  usage: AgentUsage | null;
+  turnUsage: AgentUsage | null;
+  actions: ActivityAction[];
+  hasOlderActions?: boolean;
+}
+export interface ActivitySnapshot {
+  sessionId: string;
+  epoch: number;
+  agents: AgentActivity[];
+  coverage: "partial" | "complete";
+  sourceAvailable: boolean;
+}
+
+export interface ActivityAction {
+  id: string;
+  ts: number;
+  name: string;
+  detail: string | null;
+  outcome: "started" | "completed" | "failed" | null;
+  preview?: string | null;
+}
+
+export interface ActivityPage {
+  actions: (ActivityAction & { agentId: string })[];
+  hasOlder: boolean;
 }

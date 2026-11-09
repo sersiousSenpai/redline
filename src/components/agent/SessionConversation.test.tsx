@@ -15,6 +15,7 @@ const { api, log } = vi.hoisted(() => {
     queue: { status: "idle" } as QueueResult,
     steer: { status: "sent" } as SteerResult,
     screen: "",
+    startup: null as null | { status: string; blocker: string; message: string },
     /** Holds `convo_subscribe`'s reply until released. */
     hold: null as null | (() => void),
   };
@@ -54,7 +55,7 @@ vi.mock("./convo/api", () => ({
   convoSetMode: vi.fn(async () => ({ status: "sent" })),
   convoSetModel: vi.fn(async () => ({ status: "sent" })),
 }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null, Channel: class {} }));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: async (command: string) => command === "pty_startup_status" ? api.startup : null, Channel: class {} }));
 vi.mock("../../lib/dictationComposer", () => ({ useDictationComposer: () => ({ listening: false, toggle: () => {} }) }));
 vi.mock("../MarkdownView", () => ({ MarkdownView: ({ body }: { body: string }) => <div data-md>{body}</div> }));
 import SessionConversation, { type SessionConversationProps } from "./SessionConversation";
@@ -114,6 +115,7 @@ beforeEach(() => {
   api.queue = { status: "idle" };
   api.steer = { status: "sent" };
   api.hold = null;
+  api.startup = null;
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
@@ -297,9 +299,9 @@ describe("SessionConversation", () => {
     expect(onOpenPlan).toHaveBeenCalledTimes(1);
   });
 
-  it("Stop on the working row presses Esc in the PTY", async () => {
+  it("Stop in the composer presses Esc in the PTY", async () => {
     await render(props());
-    await act(async () => (q(".rl-convo-stop") as HTMLButtonElement).click());
+    await act(async () => (q("button[aria-label=Stop]") as HTMLButtonElement).click());
     expect(log).toContain("interrupt term-1");
   });
 
@@ -401,6 +403,7 @@ describe("the work drawer and the pane's keys (W2)", () => {
     api.queue = { status: "idle" };
     api.steer = { status: "sent" };
     api.hold = null;
+  api.startup = null;
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
@@ -529,11 +532,11 @@ describe("the work drawer and the pane's keys (W2)", () => {
     expect(log).toContain("steer term-1 n1");
   });
 
-  it("a running subagent shows in the drawer's head with the shared spinner", async () => {
+  it("an uncorrelated launch shows starting without inventing a child lifecycle", async () => {
     api.snapshot = [BOUND, PROMPT, ev("t2", 20, { kind: "tool_use", toolUseId: "tu2", name: "Task", summary: "explore-fixtures" })];
     await render(props());
-    expect(q(".rl-work-drawer-agent code")?.textContent).toBe("explore-fixtures");
-    expect(q(".rl-work-drawer-agent .rl-spinner")).not.toBeNull();
+    expect(q(".rl-activity")?.textContent).toContain("Starting an agent: explore-fixtures");
+    expect(q(".rl-work-drawer-agent")).toBeNull();
   });
 
   it("Esc in the pane while a turn runs is Stop, through the terminal's own interrupt path", async () => {
@@ -566,13 +569,13 @@ describe("the work drawer and the pane's keys (W2)", () => {
       api.snapshot = [BOUND, PROMPT, READ, ev("h1", 25, { kind: "readiness", ready: true, blocker: null })];
       const onRetryBuild = vi.fn();
       await render(props({ planState: BUILDING, onRetryBuild }));
-      expect(q(".rl-convo-working")).not.toBeNull();
+      expect(q(".rl-activity")).not.toBeNull();
       expect(q("[data-ask='stopped']")).toBeNull();
       // The shell is back in front of a session that was live: no SessionEnd,
       // no PTY exit, only the foreground check.
       await act(async () => api.batches.get("term-1")!({ events: [ev("h2", 60, { kind: "readiness", ready: false, blocker: "exited" })] }));
       await flush();
-      expect(q(".rl-convo-working")).toBeNull();
+      expect(q(".rl-activity")).toBeNull();
       const card = q("[data-ask='stopped']");
       expect(card?.textContent).toMatch(/Claude stopped before the build finished/);
       // The strip under the pane header, not a box in the transcript (D42).
@@ -588,7 +591,7 @@ describe("the work drawer and the pane's keys (W2)", () => {
     it("the wall's exited state does the same over a daemon that still says unbound", async () => {
       api.snapshot = [BOUND, PROMPT, READ, ev("h1", 25, { kind: "readiness", ready: false, blocker: "unbound" })];
       await render(props({ planState: BUILDING, onRetryBuild: vi.fn(), termState: "exited" }));
-      expect(q(".rl-convo-working")).toBeNull();
+      expect(q(".rl-activity")).toBeNull();
       expect(q("[data-ask='stopped']")).not.toBeNull();
       expect(q(".rl-convo-readiness")?.textContent).toMatch(/Claude stopped/);
     });
@@ -601,3 +604,14 @@ describe("the work drawer and the pane's keys (W2)", () => {
     });
   });
 });
+
+ it("shows observed workspace trust during startup without sending approval", async () => {
+  api.snapshot = [];
+  api.startup = { status: "blocked", blocker: "workspace_trust", message: "Workspace trust needs approval" };
+  const onShowTerminal = vi.fn();
+  await render(props({ onShowTerminal }));
+  expect(host.textContent).toContain("Workspace trust needs approval");
+  await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "Open CLI")!.click());
+  expect(onShowTerminal).toHaveBeenCalledOnce();
+  expect(log.some(entry => entry.startsWith("keys ") || entry.startsWith("submit "))).toBe(false);
+ });

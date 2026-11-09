@@ -265,7 +265,8 @@ describe("boot-path JS contract", () => {
     // Where each lazy body's chunk is declared.
     const LOADS: Record<string, string[]> = {
       "plan.tsx": ["PlanEditor", "plan/PlanPane", "PlanToc"],
-      "drafter.tsx": ["PromptDrafter", "BookshelfView", "AgentShelf", "DocumentsMenu"],
+      "drafter.tsx": ["PromptDrafter"],
+      "drafterImpl.tsx": ["PromptDrafter", "BookshelfView", "AgentShelf", "DocumentsMenu"],
       "chat.tsx": ["agent/AgentPane", "ChatRoom"],
       "browser.tsx": ["BrowserPane"],
       "file.tsx": ["FileViewer"],

@@ -155,6 +155,7 @@ pub fn request_key(id: &Value) -> String {
 /// bookkeeping a later item needs from an earlier one (where an item went,
 /// which proposal an outcome answers).
 pub struct Mapper {
+    pub(super) facts: Vec<super::activity::Fact>,
     epoch: u32,
     thread_id: String,
     /// Each item's offset, once placed.
@@ -177,6 +178,7 @@ pub struct Mapper {
 impl Mapper {
     pub fn new(thread_id: &str, epoch: u32) -> Self {
         Self {
+            facts: Vec::new(),
             epoch,
             thread_id: thread_id.to_string(),
             placed: HashMap::new(),
@@ -242,7 +244,16 @@ impl Mapper {
                 let events = self.item(params.get("item").unwrap_or(&Value::Null), turn, at(key), stage, ts);
                 out.polled.events.extend(events);
             }
-            "turn/started" => out.working = Some(true),
+            "thread/tokenUsage/updated" => {
+                if let Some(usage)=params.pointer("/tokenUsage/total").and_then(|v|super::activity::AgentUsage::codex(v,"session")) {
+                    self.facts.push(super::activity::Fact::Usage{agent:"main".into(),key:"total".into(),usage,cumulative:true,ts:fallback_ts});
+                }
+                // `last` is the last model request, not a turn total.
+            }
+            "turn/started" => {
+                out.working = Some(true);
+                self.facts.push(super::activity::Fact::Agent{id:"main".into(),launch:None,turn:params.pointer("/turn/id").and_then(Value::as_str).map(str::to_string),task:None,status:"working".into(),summary:None,ts:fallback_ts});
+            },
             "turn/completed" => {
                 let ts = msg.get("emittedAtMs").and_then(Value::as_i64).unwrap_or(fallback_ts);
                 let turn = params.get("turn").unwrap_or(&Value::Null);
@@ -270,6 +281,67 @@ impl Mapper {
         }
     }
 
+    fn observe_collaboration(&mut self, item: &Value, turn: &str, ts: i64) {
+        use super::activity::Fact;
+        if str_of(item, "type") != Some("collabAgentToolCall") {
+            return;
+        }
+        let launch = str_of(item, "id").unwrap_or_default();
+        let tool = str_of(item, "tool").unwrap_or_default();
+        let states = item.get("agentsStates").and_then(Value::as_object);
+        let mut ids: Vec<String> = item
+            .get("receiverThreadIds")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
+        if let Some(states) = states {
+            for id in states.keys() {
+                if !ids.contains(id) {
+                    ids.push(id.clone());
+                }
+            }
+        }
+        for id in ids {
+            let state = states.and_then(|s| s.get(&id));
+            let status = match state.and_then(|s| str_of(s, "status")) {
+                Some("pendingInit") => "starting",
+                Some("running") => "working",
+                Some("completed") => "completed",
+                Some("errored") => "failed",
+                Some("interrupted" | "shutdown") => "interrupted",
+                _ => "unknown",
+            };
+            let parent = str_of(item, "senderThreadId").unwrap_or(&self.thread_id);
+            let parent = if parent == self.thread_id {
+                "main"
+            } else {
+                parent
+            }
+            .to_string();
+            let child_id = id.clone();
+            self.facts.push(Fact::Agent {
+                id,
+                launch: (tool == "spawnAgent").then(|| launch.into()),
+                turn: Some(turn.into()),
+                task: (tool == "spawnAgent").then(|| {
+                    str_of(item, "prompt")
+                        .unwrap_or("Delegated agent")
+                        .to_string()
+                }),
+                status: status.into(),
+                summary: state.and_then(|s| str_of(s, "message")).map(str::to_string),
+                ts,
+            });
+            self.facts.push(Fact::Parent {
+                id: child_id,
+                parent,
+            });
+        }
+    }
+
     /// A read's entries (`thread/items/list`), oldest first.
     pub fn listed(&mut self, entries: &[Value], fallback_ts: i64) -> Vec<ConvoEvent> {
         let mut out = Vec::new();
@@ -278,7 +350,13 @@ impl Mapper {
             let started = entry.get("startedAtMs").and_then(Value::as_i64);
             let completed = entry.get("completedAtMs").and_then(Value::as_i64);
             let ts = completed.or(started).unwrap_or(fallback_ts);
-            out.extend(self.item(entry.get("item").unwrap_or(&Value::Null), turn, started.or(completed), Stage::Listed, ts));
+            let item = entry.get("item").unwrap_or(&Value::Null);
+            let stage = if str_of(item, "status") == Some("inProgress") {
+                Stage::Started
+            } else {
+                Stage::Listed
+            };
+            out.extend(self.item(item, turn, started.or(completed), stage, ts));
         }
         out
     }
@@ -328,6 +406,7 @@ impl Mapper {
             Some("interrupted") => bodies.push(("end", Body::Interrupted)),
             _ => return Vec::new(),
         }
+        self.facts.push(super::activity::Fact::Agent{id:"main".into(),launch:None,turn:Some(id.into()),task:None,status:match str_of(turn,"status"){Some("failed")=>"failed",Some("interrupted")=>"interrupted",_=>"completed"}.into(),summary:None,ts});
         self.ended.insert(id.to_string());
         let offset = self.turns.get(id).filter(|t| t.items > 0).map_or(self.offset(), |t| t.base + 2 * t.items - 1);
         self.last = self.last.max(offset);
@@ -336,6 +415,7 @@ impl Mapper {
 
     fn item(&mut self, item: &Value, turn: &str, at_ms: Option<i64>, stage: Stage, ts: i64) -> Vec<ConvoEvent> {
         let Some(id) = str_of(item, "id") else { return Vec::new() };
+        self.observe_collaboration(item, turn, ts);
         if self.done.contains(id) {
             return Vec::new();
         }
@@ -769,6 +849,9 @@ pub struct CodexSource {
     retry_at: Option<Instant>,
     /// Threads this server started since (a `/new` in the TUI).
     started: Vec<String>,
+    children: Vec<(String, Mapper)>,
+    child_next: usize,
+    child_due: Option<Instant>,
 }
 
 impl CodexSource {
@@ -784,6 +867,7 @@ impl CodexSource {
             primed: false,
             retry_at: None,
             started: Vec::new(),
+            children:Vec::new(),child_next:0,child_due:None,
         }
     }
 
@@ -807,7 +891,13 @@ impl CodexSource {
     /// has arrived, without waiting.
     pub fn poll(&mut self, now_ms: i64) -> CodexPolled {
         let mut out = CodexPolled::default();
-        let Some(socket) = self.socket.clone() else { return out };
+        out.polled.facts.push(super::activity::Fact::Source {
+            agent: None,
+            available: false,
+        });
+        let Some(socket) = self.socket.clone() else {
+            return out;
+        };
         if self.client.as_ref().is_none_or(SocketClient::closed) {
             self.client = None;
             if self.retry_at.is_some_and(|at| Instant::now() < at) {
@@ -835,12 +925,144 @@ impl CodexSource {
                 return out;
             }
         }
-        let Some(client) = self.client.as_mut() else { return out };
+        let Some(client) = self.client.as_mut() else {
+            return out;
+        };
+        out.polled.facts.clear();
+        out.polled.facts.push(super::activity::Fact::Source {
+            agent: Some("main".into()),
+            available: true,
+        });
         for message in client.drain() {
             self.note_started(&message);
             self.map.message(&message, now_ms, &mut out);
         }
+        let mut unavailable = Vec::new();
+        for fact in &self.map.facts {
+            if let super::activity::Fact::Agent { id, status, .. } = fact {
+                if id != "main"
+                    && !matches!(status.as_str(), "completed" | "failed" | "interrupted")
+                    && !self.children.iter().any(|(known, _)| known == id)
+                {
+                    if self.children.len() >= 32 {
+                        unavailable.push(super::activity::Fact::Source {
+                            agent: Some(id.clone()),
+                            available: false,
+                        });
+                        continue;
+                    }
+                    self.children
+                        .push((id.clone(), Mapper::new(id, self.epoch)));
+                }
+            }
+        }
+        out.polled.facts.append(&mut self.map.facts);
+        out.polled.facts.extend(unavailable);
+        self.poll_child(now_ms, &mut out);
+        let completed: Vec<_> = out
+            .polled
+            .facts
+            .iter()
+            .filter_map(|f| match f {
+                super::activity::Fact::Agent { id, status, .. }
+                    if matches!(status.as_str(), "completed" | "failed" | "interrupted") =>
+                {
+                    Some(id.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        self.children.retain(|(id, _)| !completed.contains(id));
         out
+    }
+
+    /// One explicitly linked child per second, read-only and bounded. Never
+    /// resume a child, submit a prompt, or answer one of its approvals.
+    fn poll_child(&mut self, now_ms: i64, out: &mut CodexPolled) {
+        use super::activity::Fact;
+        if self.children.is_empty() || self.child_due.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        self.child_due = Some(Instant::now() + Duration::from_secs(1));
+        let index = self.child_next % self.children.len();
+        self.child_next += 1;
+        let (id, map) = &mut self.children[index];
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_millis(200);
+        let read = (|| -> Result<(Vec<Value>, Vec<Value>), String> {
+            let items = client
+                .call(
+                    "thread/items/list",
+                    json!({"threadId":id,"sortDirection":"desc","limit":20}),
+                    deadline,
+                )
+                .map_err(|e| e.to_string())?;
+            let turns = client
+                .call(
+                    "thread/turns/list",
+                    json!({"threadId":id,"sortDirection":"desc","limit":1,"itemsView":"notLoaded"}),
+                    deadline,
+                )
+                .map_err(|e| e.to_string())?;
+            let mut entries = items
+                .get("data")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            entries.reverse();
+            Ok((
+                entries,
+                turns
+                    .get("data")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default(),
+            ))
+        })();
+        match read {
+            Ok((entries, turns)) => {
+                out.polled.facts.push(Fact::Source {
+                    agent: Some(id.clone()),
+                    available: true,
+                });
+                let mut events = map.listed(&entries, now_ms);
+                events.extend(map.ends(&turns, now_ms));
+                for event in events {
+                    out.polled.facts.push(Fact::Event {
+                        agent: id.clone(),
+                        event,
+                    });
+                }
+                for f in map.facts.drain(..) {
+                    if let Fact::Agent {
+                        id: who,
+                        turn,
+                        status,
+                        ts,
+                        ..
+                    } = f
+                    {
+                        if who == "main" {
+                            out.polled.facts.push(Fact::Agent {
+                                id: id.clone(),
+                                launch: None,
+                                turn,
+                                task: None,
+                                status,
+                                summary: None,
+                                ts,
+                            });
+                        }
+                    }
+                }
+            }
+            Err(_) => out.polled.facts.push(Fact::Source {
+                agent: Some(id.clone()),
+                available: false,
+            }),
+        }
     }
 
     fn note_started(&mut self, message: &Value) {

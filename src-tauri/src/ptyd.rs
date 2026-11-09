@@ -173,6 +173,7 @@ pub struct TermInfo {
 }
 
 struct Term {
+    screen_tail: Vec<u8>,
     info: TermInfo,
     channel: Option<Channel<Response>>,
     attachment: Option<String>,
@@ -199,6 +200,7 @@ impl Term {
             channel: None,
             attachment: None,
             attaching: Vec::new(),
+            screen_tail: Vec::new(),
         }
     }
 }
@@ -630,6 +632,14 @@ impl Client {
             .collect()
     }
 
+    /// A bounded local observation, never a request to the helper. Contention
+    /// yields no observation rather than delaying a startup-status poll.
+    pub fn cached_tail(&self, id: &str) -> Option<Vec<u8>> {
+        let terms = self.shared.terms.try_lock().ok()?;
+        let term = terms.get(id)?;
+        term.info.alive.then(|| term.screen_tail.clone())
+    }
+
     /// The newest `max` bytes of a terminal's ring (live or tombstone).
     pub fn tail(&self, id: &str, max: usize) -> Vec<u8> {
         let handle = self.handle_of(id).or_else(|| lock(&self.shared.tombs).get(id).map(|t| t.handle));
@@ -719,6 +729,14 @@ fn send_or_drop(term: &mut Term, bytes: Vec<u8>, out: &Sender<Out>) {
     }
 }
 
+fn remember_screen(screen_tail: &mut Vec<u8>, bytes: &[u8]) {
+    const CAP: usize = crate::pty_local::SCREEN_TAIL_BYTES;
+    let keep = bytes.len().min(CAP);
+    let excess = (screen_tail.len() + keep).saturating_sub(CAP);
+    screen_tail.drain(..excess);
+    screen_tail.extend_from_slice(&bytes[bytes.len() - keep..]);
+}
+
 fn dispatch(frame: Frame, shared: &Shared, out: &Sender<Out>, sink: &Sink) {
     let handle = frame.pty;
     let reply_seq = match &frame.msg {
@@ -757,6 +775,7 @@ fn dispatch(frame: Frame, shared: &Shared, out: &Sender<Out>, sink: &Sink) {
                         channel: None,
                         attachment: None,
                         attaching: Vec::new(),
+                        screen_tail: Vec::new(),
                     },
                 );
             }
@@ -782,11 +801,13 @@ fn dispatch(frame: Frame, shared: &Shared, out: &Sender<Out>, sink: &Sink) {
             let (_, channel) = drained.pop().expect("position found");
             term.channel = Some(channel);
             term.attachment = (!attachment.is_empty()).then_some(attachment);
+            remember_screen(&mut term.screen_tail, &bytes);
             send_or_drop(term, bytes, out);
         }
         Msg::Output { bytes } => {
             let mut terms = lock(&shared.terms);
             if let Some(term) = terms.values_mut().find(|t| t.info.handle == handle) {
+                remember_screen(&mut term.screen_tail, &bytes);
                 send_or_drop(term, bytes, out);
             }
         }
@@ -840,6 +861,20 @@ fn dispatch(frame: Frame, shared: &Shared, out: &Sender<Out>, sink: &Sink) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_cache_is_bounded_and_keeps_split_prompt_and_clear_sequences() {
+        let mut cache = Vec::new();
+        remember_screen(&mut cache, &vec![b'x'; crate::pty_local::SCREEN_TAIL_BYTES * 2]);
+        assert_eq!(cache.len(), crate::pty_local::SCREEN_TAIL_BYTES);
+        remember_screen(&mut cache, b"1. Yes, I trust ");
+        remember_screen(&mut cache, b"this folder\n2. No, exit");
+        assert!(crate::pty_local::startup_screen_text(&cache).ends_with("1. Yes, I trust this folder\n2. No, exit"));
+        remember_screen(&mut cache, b"\x1b[");
+        remember_screen(&mut cache, b"2J");
+        assert_eq!(crate::pty_local::startup_screen_text(&cache), "");
+    }
+
 
     #[test]
     fn a_write_over_the_frame_cap_is_split_and_keeps_its_pacing() {
