@@ -12,9 +12,8 @@ import {
   useRef,
   useState,
 } from "react";
-import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { ArrowUp, Check, ChevronRight, CornerDownLeft, Globe, History, Mic, Plus, Square, X, Sparkles, MessageSquare, FileText } from "lucide-react";
+import { ArrowUp, Check, ChevronRight, CornerDownLeft, Globe, Hammer, History, Mic, Plus, Search, Square, X, Sparkles, MessageSquare, FileText } from "lucide-react";
 import { ProjectPicker, type ProjectOption } from "./ProjectPicker";
 import { BlockedLaunch, ReadinessStrip } from "./ReadinessStrip";
 import { WorkingIndicator } from "./WorkingIndicator";
@@ -36,6 +35,7 @@ import {
 import {
   attemptChat as gateChat,
   attemptLaunch as gateLaunch,
+  attemptRun as gateRun,
   MIN_COMBINE,
   nextBlocker,
   resolveLaunchProject,
@@ -55,11 +55,15 @@ import {
   type BackendChoice,
   type ModelCatalogs,
 } from "../lib/backendChoice";
+import { runSupported } from "../lib/planLaunchCommand";
 
 import "./ComposerLook.css";
 
 // A chat composer's notices ride above its card; a well machine never loads them.
 const ComposerNotices = lazy(() => import("./plan/ComposerNotices").then((m) => ({ default: m.ComposerNotices })));
+// The new-folder offer shows only when there is nowhere to build — a first
+// run, or a pick from the project chip — so it never rides the boot path.
+const NewProjectOffer = lazy(() => import("./NewProjectOffer"));
 
 // The front door. The document plate's resting state and where Redline opens:
 // one line of type, one box, and ⏎ starts a real plan-mode session in a real
@@ -153,8 +157,15 @@ export interface FrontDoorProps {
    *  so the same blocker twice nudges twice. */
   refusal: { item: ReadinessItem | null; reason: string | null; nonce: number } | null;
   onDrafter: () => void;
-  /** Open the composer's text as a new chat — the third destination. */
+  /** Open the composer's text as a new chat. */
   onChat: () => void;
+  /** Auto Build: launch the sentence as a direct (non-plan) session. Same
+   *  project-override contract as `onLaunch`. Absent, the row is too. */
+  onBuild?: (projectOverride?: string) => void;
+  /** Agent Websearch: a browser tab on a search for the sentence, its agent
+   *  handed the sentence as a research ask. Offered only where the browser
+   *  is among the door's Open targets; absent, the row is too. */
+  onWebsearch?: () => void;
   /** The manifest keeps the chat surface. False removes the destination
    *  entirely rather than offering a route that bounces straight back off a
    *  disabled surface. */
@@ -272,6 +283,8 @@ function FrontDoorView(props: FrontDoorProps) {
     refusal,
     onDrafter,
     onChat,
+    onBuild,
+    onWebsearch,
     chatEnabled,
     allowedDestinations,
     openTargets,
@@ -404,6 +417,9 @@ function FrontDoorView(props: FrontDoorProps) {
     name: string;
     launchAfter: boolean;
     kind: "app" | "extension" | "harness";
+    /** The ⏎ being held is an Auto Build, not a plan. A build edits files,
+     *  so it never gets the "skip — launch in $HOME" escape a plan does. */
+    build?: boolean;
   } | null>(null);
   const [creating, setCreating] = useState(false);
   // A refused ⏎ has to LOOK refused. Every refusal below is a real condition
@@ -614,6 +630,43 @@ function FrontDoorView(props: FrontDoorProps) {
         onOpenTarget?.("browser", text);
         return;
       }
+      if (to === "build") {
+        // A build's gate is the harness alone (`runBlockingItems`): no plan
+        // comes back, so the hook, the interception mode and the daemon port
+        // cannot touch it. But it EDITS files, so with nowhere to build it is
+        // offered a folder — and, unlike a plan, never the $HOME escape.
+        const gate = gateRun(readiness);
+        if (gate.kind === "blocked") {
+          setBlocked(gate.item);
+          refuse();
+          return;
+        }
+        if (projectOptions.length === 0 && !choice) {
+          setOffer({ name: projectNameFromPrompt(text), launchAfter: true, kind: "app", build: true });
+          refuse();
+          return;
+        }
+        setBlocked(null);
+        setOffer(null);
+        setRefusedWhy(null);
+        onBuild?.();
+        return;
+      }
+      if (to === "websearch") {
+        // The tab's agent is a `claude` the daemon spawns, so it shares a
+        // chat's gate: a missing binary or a stolen port would swallow the
+        // ask. No project, hook or interception mode is involved.
+        const gate = gateChat(readiness);
+        if (gate.kind === "blocked") {
+          setBlocked(gate.item);
+          refuse();
+          return;
+        }
+        setBlocked(null);
+        setRefusedWhy(null);
+        onWebsearch?.();
+        return;
+      }
       if (to === "chat") {
         if (chatPending) { refuse("Opening the conversation. Your message is saved."); return; }
         // A chat's gate is NARROWER than the plan's and wider than the
@@ -640,6 +693,8 @@ function FrontDoorView(props: FrontDoorProps) {
       refuse,
       onDrafter,
       onChat,
+      onBuild,
+      onWebsearch,
       onOpenTarget,
       chatPending,
       readiness,
@@ -656,14 +711,18 @@ function FrontDoorView(props: FrontDoorProps) {
   // press ⏎ into a route that bounces straight back.
   //
   // Same for a destination this build no longer has (a stored "run", from
-  // before the door's "Just run it" was cut).
+  // before the door's "Just run it" was cut), an Auto Build left selected on
+  // a harness that has no direct run, and the browser's two routes where
+  // the browser isn't offered.
+  const browserOffered = !!openTargets?.some((t) => t.id === "browser");
+  const offered = (d: LaunchDestination) =>
+    (!allowedDestinations || allowedDestinations.includes(d)) &&
+    (d !== "chat" || chatEnabled) &&
+    (d !== "build" || (!!onBuild && runSupported(backend.backend))) &&
+    (d !== "websearch" || (!!onWebsearch && browserOffered)) &&
+    (d !== "browser" || browserOffered);
   const liveDestination: LaunchDestination =
-    !DESTINATIONS.some((d) => d.id === destination) ||
-    (allowedDestinations && !allowedDestinations.includes(destination)) ||
-    (destination === "chat" && !chatEnabled) ||
-    (destination === "browser" && !openTargets?.some((t) => t.id === "browser"))
-      ? "plan"
-      : destination;
+    DESTINATIONS.some((d) => d.id === destination) && offered(destination) ? destination : "plan";
 
   // Dictation (the hold key, or the mic locking it open) writes into the box
   // through its own onChange; the live strip sits over the island. "Send it"
@@ -699,7 +758,7 @@ function FrontDoorView(props: FrontDoorProps) {
     if (action === "ignore" || action === "newline") return;
     e.preventDefault();
     const allowedAction = allowedDestinations && !allowedDestinations.includes(action)
-      ? allowedDestinations.find(value => value !== liveDestination) ?? liveDestination
+      ? allowedDestinations.find(value => value !== liveDestination && offered(value)) ?? liveDestination
       : action;
     send(allowedAction);
   };
@@ -736,7 +795,7 @@ function FrontDoorView(props: FrontDoorProps) {
     // Launch into the fresh folder directly: the chip's state change hasn't
     // reached `resolvedProject` yet, and this launch is that folder's
     // whole reason to exist.
-    if (launchAfter) onLaunch(path);
+    if (launchAfter) (offer.build ? onBuild ?? onLaunch : onLaunch)(path);
   };
 
   // Setup that needs finishing waits here, in the composer, as one chip —
@@ -899,7 +958,7 @@ function FrontDoorView(props: FrontDoorProps) {
           <ComposerNotices items={readiness} refused={!blocked && !offer ? refusedWhy : null} onFix={handleFix} />
         </Suspense>
       )}
-      <div ref={islandRef} className={`${islandClass}${dropHot ? " is-drop-target" : ""}`} style={workbench?.mode === "build" ? { borderColor: "var(--color-warning)", boxShadow: "0 0 0 1px var(--color-warning)" } : undefined}>
+      <div ref={islandRef} className={`${islandClass}${dropHot ? " is-drop-target" : ""}`} style={workbench?.mode === "build" || (!workbench && combine.length === 0 && liveDestination === "build") ? { borderColor: "var(--color-warning)", boxShadow: "0 0 0 1px var(--color-warning)" } : undefined}>
         <div className="rl-fd-morph">
           {/* Plan pills. Deliberately NOT the attachment chip: an
               attachment is a file handed to a prompt, and these are whole
@@ -1009,7 +1068,7 @@ function FrontDoorView(props: FrontDoorProps) {
               onLocate={locateCli}
               onOpen={onNeedModels}
               compact={chipsTight}
-              allowedBackends={liveDestination === "chat" ? ["claude-code", "codex"] : undefined}
+              allowedBackends={liveDestination === "chat" || liveDestination === "build" ? ["claude-code", "codex"] : undefined}
             />}
             <ProjectPicker
               options={projectOptions}
@@ -1032,11 +1091,20 @@ function FrontDoorView(props: FrontDoorProps) {
               <PlanMenu
                 destination={liveDestination}
                 onDestinationChange={onDestinationChange}
-                chatEnabled={chatEnabled}
-                allowedDestinations={allowedDestinations}
+                offered={offered}
                 openTargets={openTargets}
                 onOpenTarget={onOpenTarget ? (id) => onOpenTarget(id, text) : undefined}
               />
+            )}
+            {/* Honesty, in the chip row and never as a modal: on Codex an
+                Auto Build edits and executes without asking, unsandboxed. */}
+            {!workbench && combine.length === 0 && liveDestination === "build" && backend.backend === "codex" && (
+              <span
+                className="rl-fd-runmode is-unsafe"
+                title="Codex builds in yolo mode: it edits and executes without asking, outside any sandbox."
+              >
+                No approvals · no sandbox
+              </span>
             )}
             {setupItem && (
               <button
@@ -1091,9 +1159,15 @@ function FrontDoorView(props: FrontDoorProps) {
                     ? "Open this in the drafter (⏎)"
                     : liveDestination === "chat"
                       ? "Talk this through (⏎)"
-                      : liveDestination === "browser"
-                        ? "Open it, or search for it (⏎)"
-                        : "Plan this (⏎)"
+                      : liveDestination === "build"
+                        ? backend.backend === "codex"
+                          ? "Build this now, no plan first — Codex runs without approvals or a sandbox (⏎)"
+                          : "Build this now, no plan first — auto mode approves each action (⏎)"
+                        : liveDestination === "websearch"
+                          ? "Have an agent research this on the web (⏎)"
+                          : liveDestination === "browser"
+                            ? "Open it, or search for it (⏎)"
+                            : "Plan this (⏎)"
               }
               className={`rl-fd-go${canSubmit ? " is-armed" : ""}`}
             >
@@ -1118,27 +1192,30 @@ function FrontDoorView(props: FrontDoorProps) {
           readiness={readiness}
           onFix={onFix}
           onShow={setBlocked}
-          onProceed={() => onLaunch()}
+          onProceed={() => (liveDestination === "build" && onBuild ? onBuild() : onLaunch())}
         />
 
         {offer && (
-          <NewProjectOffer
-            name={offer.name}
-            busy={creating}
-            kind={offer.kind}
-            onKind={(kind) => setOffer({ ...offer, kind })}
-            onName={(name) => setOffer({ ...offer, name })}
-            onCreate={createFromOffer}
-            onCancel={() => setOffer(null)}
-            onSkip={
-              offer.launchAfter
-                ? () => {
-                    setOffer(null);
-                    onLaunch();
-                  }
-                : undefined
-            }
-          />
+          <Suspense fallback={null}>
+            <NewProjectOffer
+              name={offer.name}
+              busy={creating}
+              kind={offer.kind}
+              onKind={(kind) => setOffer({ ...offer, kind })}
+              onName={(name) => setOffer({ ...offer, name })}
+              onCreate={createFromOffer}
+              onCancel={() => setOffer(null)}
+              build={offer.build && offer.launchAfter}
+              onSkip={
+                offer.launchAfter && !offer.build
+                  ? () => {
+                      setOffer(null);
+                      onLaunch();
+                    }
+                  : undefined
+              }
+            />
+          </Suspense>
         )}
       </div>
 
@@ -1260,25 +1337,39 @@ function FrontDoorView(props: FrontDoorProps) {
   );
 }
 
-const DESTINATIONS: { id: LaunchDestination; label: string; chip: string }[] = [
-  { id: "plan", label: "Plan a build", chip: "Plan" },
-  { id: "drafter", label: "Draft a document first", chip: "Draft" },
-  // The third: for the thought that isn't a plan or a document yet. The keycap
-  // column already renders "" for "neither", so a third row needs no change
-  // there — only `fallbackDestination` had to stop being an involution.
-  { id: "chat", label: "Talk it through first", chip: "Chat" },
-  // The fourth, a door tab's: the sentence as an address or a search. Shown
-  // only when the host lists the browser among the door's Open targets.
-  { id: "browser", label: "Open in the browser", chip: "Browser" },
+/** The composer's modes, named by the action each one takes — the row and
+ *  the chip say the same word. A row shows only where its route exists
+ *  (`offered`): Auto Build where the harness has a direct run, the two
+ *  browser routes where the browser is among the door's Open targets. */
+const DESTINATIONS: { id: LaunchDestination; label: string }[] = [
+  { id: "plan", label: "Plan" },
+  { id: "chat", label: "Chat" },
+  // No plan, no review — straight to an agent that builds it.
+  { id: "build", label: "Auto Build" },
+  // The Prompt Drafter, for the brief worth shaping before it is sent.
+  { id: "drafter", label: "Draft Prompt" },
+  // A search tab whose agent researches the sentence.
+  { id: "websearch", label: "Agent Websearch" },
+  // The door tab's own: the sentence as an address or a plain search.
+  { id: "browser", label: "Browse" },
 ];
+
+const DESTINATION_ICONS: Record<LaunchDestination, React.ReactNode> = {
+  plan: <Sparkles size={12}/>,
+  chat: <MessageSquare size={12}/>,
+  build: <Hammer size={12}/>,
+  drafter: <FileText size={12}/>,
+  websearch: <Search size={12}/>,
+  browser: <Globe size={12}/>,
+};
 
 /** The prefix an "Open" row's value carries in the destination menu. */
 const OPEN_PREFIX = "open:";
 
-/** `Plan ▾` — a DESTINATION picker, not a model picker, and a STICKY one.
+/** `Plan ▾` — a MODE picker, not a model picker, and a STICKY one.
  *  Choosing a row sets where ⏎ goes and leaves it set: a session spent
  *  shaping long briefs shouldn't mean reaching for a modifier every time.
- *  Picking never sends — you choose the destination, then write.
+ *  Picking never sends — you choose the mode, then write.
  *
  *  The modifier always launches the plan, so the build stays one keystroke
  *  away from every route, and the rows show the live key so the binding is
@@ -1286,20 +1377,18 @@ const OPEN_PREFIX = "open:";
 function PlanMenu({
   destination,
   onDestinationChange,
-  chatEnabled,
-  allowedDestinations,
+  offered,
   openTargets,
   onOpenTarget,
 }: {
   destination: LaunchDestination;
   onDestinationChange: (next: LaunchDestination) => void;
-  chatEnabled: boolean;
-  allowedDestinations?: LaunchDestination[];
+  /** Whether this composer can take a mode at all (`liveDestination`'s rule). */
+  offered: (d: LaunchDestination) => boolean;
   openTargets?: readonly { id: string; label: string }[];
   onOpenTarget?: (id: string) => void;
 }) {
-  const browserOffered = !!openTargets?.some((t) => t.id === "browser");
-  const rows = DESTINATIONS.filter(d => (!allowedDestinations || allowedDestinations.includes(d.id)) && (d.id !== "chat" || chatEnabled) && (d.id !== "browser" || browserOffered));
+  const rows = DESTINATIONS.filter(d => offered(d.id));
   const current = rows.find(d => d.id === destination) ?? rows[0];
   // ⌘⏎ launches the plan (`fallbackDestination`): its row says so unless
   // the plan is already where ⏎ goes.
@@ -1307,16 +1396,16 @@ function PlanMenu({
   // The other Open targets act at once: picking one converts the door tab
   // into that surface, sentence kept.
   const opens = onOpenTarget ? (openTargets ?? []).filter((t) => t.id !== "browser" && !rows.some((d) => d.id === t.id)) : [];
-  return <ComposerMenu label="Destination" value={destination} onChange={next => {
+  return <ComposerMenu label="Mode" value={destination} onChange={next => {
       if (next.startsWith(OPEN_PREFIX)) onOpenTarget?.(next.slice(OPEN_PREFIX.length));
       else onDestinationChange(next as LaunchDestination);
     }}
-    icon={destination === "chat" ? <MessageSquare size={12}/> : destination === "drafter" ? <FileText size={12}/> : destination === "browser" ? <Globe size={12}/> : <Sparkles size={12}/>}
+    icon={DESTINATION_ICONS[current.id]}
     options={[
       ...rows.map(d => ({ value: d.id, label: d.label, detail: d.id === destination ? "Enter to send" : d.id === alternate ? "⌘ Enter shortcut" : undefined })),
       ...opens.map((t) => ({ value: `${OPEN_PREFIX}${t.id}`, label: `Open ${t.label}`, group: "Open" })),
     ]}>
-    {current.chip}
+    {current.label}
   </ComposerMenu>;
 }
 
@@ -1588,113 +1677,6 @@ function EffortNotches({ efforts, selected, defaultEffort, onSelect }: {
  *  crate, and its plan sessions get the staged ABI/SDK/template dirs granted.
  *  A quiet second row here, not a header button: creation is the only moment
  *  the type question exists. */
-function NewProjectOffer({
-  name,
-  busy,
-  kind,
-  onKind,
-  onName,
-  onCreate,
-  onCancel,
-  onSkip,
-}: {
-  name: string;
-  busy: boolean;
-  kind: "app" | "extension" | "harness";
-  onKind: (kind: "app" | "extension" | "harness") => void;
-  onName: (name: string) => void;
-  onCreate: () => void;
-  onCancel: () => void;
-  onSkip?: () => void;
-}) {
-  // The destination prefix comes from the same policy as the write
-  // (`project.rs::default_parent`): `~/Projects/` only on machines that
-  // keep one, else `~/`. A hardcoded label here once promised `~/Projects/`
-  // and the folder landed in `$HOME`.
-  const [parentLabel, setParentLabel] = useState<string | null>(null);
-  useEffect(() => {
-    let alive = true;
-    invoke<string>("projects_parent")
-      .then((p) => {
-        if (alive) setParentLabel(p);
-      })
-      .catch(() => {
-        if (alive) setParentLabel("~/");
-      });
-    return () => {
-      alive = false;
-    };
-  }, []);
-  return (
-    <div className="rl-fd-block">
-      <div className="rl-fd-label">Build this in a new folder</div>
-      <div className="rl-fd-row" role="radiogroup" aria-label="Project type">
-        {(
-          [
-            ["app", "A build"],
-            ["extension", "An extension pack"],
-            ["harness", "A harness"],
-          ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            role="radio"
-            aria-checked={kind === id}
-            className={`rl-fd-suggestion${kind === id ? " is-on" : ""}`}
-            onClick={() => onKind(id)}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <div className="rl-fd-row">
-        <span className="rl-fd-detail font-mono">{parentLabel ?? ""}</span>
-        <input
-          className="rl-fd-name"
-          value={name}
-          onChange={(e) => onName(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              onCreate();
-            }
-          }}
-          spellCheck={false}
-        />
-        <button
-          type="button"
-          onClick={onCreate}
-          disabled={busy || !name.trim()}
-          className="rl-fd-fix is-primary"
-        >
-          {busy ? "Creating…" : onSkip ? "Create & plan" : "Create"}
-        </button>
-        {onSkip && (
-          <button type="button" className="rl-fd-quiet" onClick={onSkip}>
-            just use Home
-          </button>
-        )}
-        <button type="button" className="rl-fd-quiet" onClick={onCancel}>
-          cancel
-        </button>
-      </div>
-      <div className="rl-fd-detail">
-        {kind === "extension"
-          ? "A buildable Redline extension crate — manifest, SDK dependency, " +
-            "build.sh — plus a README and a fresh git repo. Plan sessions in " +
-            "it can read Redline's extension ABI and the worked template."
-          : kind === "harness"
-            ? "A data-only harness pack — surfaces, labels and landing in " +
-              "one harness.json — linked live into this Redline: ⌘K can " +
-              "enter it now, and edits land on refocus."
-            : "A folder with a README and a fresh git repo. Redline won't " +
-              "write into a directory that already has something in it."}
-      </div>
-    </div>
-  );
-}
-
 /** Memoized: App re-renders on every event the shell hears; the door's props
  *  change on none of them. */
 export const FrontDoor = memo(FrontDoorView);

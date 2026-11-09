@@ -898,15 +898,15 @@ describe("the floating replacement composer", () => {
   it("portals the destination picker, supports keyboard choice, and never sends on selection", async () => {
     const destination = vi.fn(), launch = vi.fn();
     await mount({ floating: true, onDestinationChange: destination, onLaunch: launch, text: "Keep this draft" });
-    const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Destination"]')!;
+    const trigger = host.querySelector<HTMLButtonElement>('[aria-label="Mode"]')!;
     await act(async () => trigger.click());
-    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Destination"]')!;
+    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Mode"]')!;
     expect(host.contains(menu)).toBe(false);
     expect(menu.querySelector("select")).toBeNull();
     await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })));
-    expect(document.activeElement?.textContent).toContain("Talk it through first");
+    expect(document.activeElement?.textContent).toContain("Draft Prompt");
     await act(async () => (document.activeElement as HTMLButtonElement).click());
-    expect(destination).toHaveBeenCalledWith("chat");
+    expect(destination).toHaveBeenCalledWith("drafter");
     expect(launch).not.toHaveBeenCalled();
     expect(composer()?.value).toBe("Keep this draft");
     expect(document.activeElement).toBe(trigger);
@@ -950,13 +950,98 @@ describe("dictation into the door", () => {
   });
 });
 
+/** The mode menu's rows, by their one-word-ish names. */
+const rowLabels = (menu: HTMLElement) =>
+  Array.from(menu.querySelectorAll('[role="menuitemradio"] strong')).map((el) => el.textContent);
+
+const openModeMenu = async () => {
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Mode"]')!.click());
+  return document.querySelector<HTMLElement>('[role="menu"][aria-label="Mode"]')!;
+};
+
+describe("FrontDoor — modes named by their action", () => {
+  const browser = [{ id: "browser", label: "Browser" }];
+
+  it("lists Plan, Chat, Auto Build, Draft Prompt and Agent Websearch, in that order", async () => {
+    await mount({ onBuild: () => {}, onWebsearch: () => {}, openTargets: browser, onOpenTarget: () => {} });
+    expect(rowLabels(await openModeMenu())).toEqual(["Plan", "Chat", "Auto Build", "Draft Prompt", "Agent Websearch", "Browse"]);
+    // The chip says the same word the row does.
+    expect(host.querySelector('[aria-label="Mode"]')!.textContent).toContain("Plan");
+  });
+
+  it("offers each route only where it exists", async () => {
+    // No build handler, no browser: neither Auto Build nor the browser's two.
+    await mount({});
+    expect(rowLabels(await openModeMenu())).toEqual(["Plan", "Chat", "Draft Prompt"]);
+    // A harness without a verified direct run hides Auto Build, and a
+    // sticky Auto Build on it falls back to Plan.
+    const onLaunch = vi.fn(), onBuild = vi.fn();
+    // The harness holds the backend as state: a fresh mount takes the new one.
+    await act(async () => root.render(<></>));
+    await mount({ destination: "build", backend: { backend: "cursor", model: null, effort: null }, onBuild, onLaunch, text: "Bump the lockfile" });
+    expect(host.querySelector('[aria-label="Mode"]')!.textContent).toContain("Plan");
+    await pressEnter();
+    expect(onLaunch).toHaveBeenCalledOnce();
+    expect(onBuild).not.toHaveBeenCalled();
+  });
+
+  it("⏎ on Auto Build builds; ⌘⏎ still plans", async () => {
+    const onLaunch = vi.fn(), onBuild = vi.fn();
+    await mount({ destination: "build", onBuild, onLaunch, text: "Add one README line" });
+    expect(host.querySelector('[aria-label="Mode"]')!.textContent).toContain("Auto Build");
+    await pressEnter();
+    expect(onBuild).toHaveBeenCalledOnce();
+    expect(onLaunch).not.toHaveBeenCalled();
+    await mount({ destination: "build", onBuild, onLaunch, text: "Add one README line" });
+    await act(async () => composer()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })));
+    expect(onLaunch).toHaveBeenCalledOnce();
+  });
+
+  it("Auto Build with nowhere to build offers a folder, with no $HOME escape", async () => {
+    const onBuild = vi.fn();
+    await mount({ destination: "build", onBuild, projectOptions: [], lastLaunchProject: null, text: "A todo app" });
+    await pressEnter();
+    // The offer is a lazy chunk: let it arrive.
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flush();
+    expect(onBuild).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Create & build");
+    expect(host.textContent).not.toContain("Create & plan");
+  });
+
+  it("says so in the chip row when Codex builds without approvals or a sandbox", async () => {
+    await mount({ destination: "build", onBuild: () => {}, text: "x" });
+    expect(host.querySelector(".rl-fd-runmode")).toBeNull();
+    await act(async () => root.render(<></>));
+    await mount({ destination: "build", onBuild: () => {}, backend: { backend: "codex", model: null, effort: null }, text: "x" });
+    expect(host.querySelector(".rl-fd-runmode.is-unsafe")?.textContent).toBe("No approvals · no sandbox");
+  });
+
+  it("⏎ on Agent Websearch hands the sentence to the websearch route", async () => {
+    const onWebsearch = vi.fn(), onLaunch = vi.fn(), onOpenTarget = vi.fn();
+    await mount({ destination: "websearch", onWebsearch, onLaunch, onOpenTarget, openTargets: browser, text: "best sqlite wasm build" });
+    await pressEnter();
+    expect(onWebsearch).toHaveBeenCalledOnce();
+    expect(onLaunch).not.toHaveBeenCalled();
+    expect(onOpenTarget).not.toHaveBeenCalled();
+  });
+
+  it("Agent Websearch is refused, with its fix, when claude is missing", async () => {
+    const onWebsearch = vi.fn();
+    const missing: ReadinessItem = { id: "claude-missing", state: "blocked", label: "Claude Code isn't installed", detail: "" };
+    await mount({ destination: "websearch", onWebsearch, openTargets: browser, onOpenTarget: () => {}, readiness: [missing], text: "q" });
+    await pressEnter();
+    expect(onWebsearch).not.toHaveBeenCalled();
+  });
+});
+
 describe("FrontDoor — no Just run it", () => {
   it("restricts a compact browser composer to Plan, including the modifier shortcut", async () => {
     const onLaunch = vi.fn(), onDrafter = vi.fn();
     await mount({ destination: "plan", allowedDestinations: ["plan"], onLaunch, onDrafter, text: "Build this" });
-    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Destination"]')!.click());
-    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Destination"]')!;
-    expect(menu.textContent).not.toContain("Just run it"); expect(menu.textContent).not.toContain("Draft a document"); expect(menu.textContent).not.toContain("Talk it through");
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Mode"]')!.click());
+    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Mode"]')!;
+    expect(rowLabels(menu)).toEqual(["Plan"]);
     await act(async () => composer()!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", metaKey: true, bubbles: true })));
     expect(onLaunch).toHaveBeenCalledOnce(); expect(onDrafter).not.toHaveBeenCalled();
   });
@@ -974,8 +1059,8 @@ describe("FrontDoor — no Just run it", () => {
     await mount({ destination: "run" as unknown as "plan", onLaunch, text: "Bump the lockfile" });
     await pressEnter();
     expect(onLaunch).toHaveBeenCalledOnce();
-    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Destination"]')!.click());
-    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Destination"]')!;
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Mode"]')!.click());
+    const menu = document.querySelector<HTMLElement>('[role="menu"][aria-label="Mode"]')!;
     expect(menu.textContent).not.toContain("Just run it");
   });
 });

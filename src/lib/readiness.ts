@@ -586,7 +586,7 @@ export function chatBlockingItems(items: ReadinessItem[]): ReadinessItem[] {
   return blockingItems(items).filter((i) => CHAT_BLOCKERS.includes(i.id));
 }
 
-/** The blockers that apply to a direct RUN ("Just run it").
+/** The blockers that apply to a direct RUN (the door's Auto Build).
  *
  *  A run is a plain session in a terminal tile: no plan comes back, so the
  *  hook, the interception mode, the plan contract and the daemon port cannot

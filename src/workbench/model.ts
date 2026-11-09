@@ -63,7 +63,9 @@ export function isSessionKey(value: unknown): value is SessionKey {
 export type DoorDestination =
   | "plan"
   | "chat"
+  | "build"
   | "drafter"
+  | "websearch"
   | "browser"
   | "review"
   | "memory"

@@ -28,6 +28,19 @@ const files = sourceFiles(SRC_ROOT).map((path) => ({
 }));
 
 describe("size guard", () => {
+  it("keeps the door's new-folder offer and the browser's new-tab helpers off the boot path", () => {
+    // The door is first paint; its folder offer shows only with nowhere to
+    // build. A static import anywhere would pull it back into the entry.
+    const door = files.find(({ rel }) => rel === "components/FrontDoor.tsx")!.text;
+    expect(door).toMatch(/const NewProjectOffer = lazy\(\(\) => import\(["']\.\/NewProjectOffer["']\)\)/);
+    const offerImporters = files.filter(({ text }) => /from\s+["'][^"']*\/NewProjectOffer["']/.test(text)).map(({ rel }) => rel);
+    expect(offerImporters).toEqual([]);
+    // `browserNewTab` belongs to the lazy browser; the door's Agent Websearch
+    // reaches it with a dynamic import (a static one cost the boot path 3.7 KB).
+    const app = files.find(({ rel }) => rel === "App.tsx")!.text;
+    expect(app).not.toMatch(/from\s+["']\.\/lib\/browserNewTab["']/);
+  });
+
   it("keeps the Repository view behind its own lazy chunk", () => {
     const panel = files.find(({ rel }) => rel === "components/ReviewPanel.tsx")!.text;
     expect(panel).toMatch(/const GitRepositoryView = lazy\(\(\) => import\(["']\.\/git\/GitRepositoryView["']\)\)/);

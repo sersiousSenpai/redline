@@ -194,10 +194,10 @@ export function focusedDoorDraftKey(state: WorkbenchState, fallback: string): st
 
 /** The destination the focused door pane remembers, among the ones its
  *  composer launches into. */
-export function selectFocusedDoorDestination(state: WorkbenchState): "plan" | "chat" | "drafter" | "browser" | null {
+export function selectFocusedDoorDestination(state: WorkbenchState): "plan" | "chat" | "build" | "drafter" | "websearch" | "browser" | null {
   const pane = focusedPane(state);
   const d = pane?.kind === "door" ? pane.data.destination : undefined;
-  return d === "plan" || d === "chat" || d === "drafter" || d === "browser" ? d : null;
+  return d === "plan" || d === "chat" || d === "build" || d === "drafter" || d === "websearch" || d === "browser" ? d : null;
 }
 
 /** Stable work identity: the plan title survives collapsing to its conversation. */

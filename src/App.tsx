@@ -6800,7 +6800,7 @@ function App() {
   // forgets — which is exactly how the Drafter shipped with zero preflight.
   const launchPlan = async (req: {
     choice?: BackendChoice;
-    /** `run` is "Just run it": the same terminal, handoff and lineage, but a
+    /** `run` is a direct build (the door's Auto Build, a plan hand-off): the same terminal, handoff and lineage, but a
      *  direct session (`buildRunLaunchCommand`) — the harness-only gate, no
      *  plan claim, no pending plan card. Default `plan`. */
     mode?: "plan" | "run";
@@ -6855,7 +6855,7 @@ function App() {
         ? { backend: "claude-code" as const, model: null, effort: null }
         : req.choice ?? backendChoiceRef.current;
     if (run && !runSupported(choice.backend))
-      return { ok: false, reason: `"Just run it" isn't available for ${choice.backend} yet` };
+      return { ok: false, reason: `Auto Build isn't available for ${choice.backend} yet` };
 
     // ── The launch boundary ─────────────────────────────────────────────────
     //
@@ -8202,11 +8202,11 @@ function App() {
     return blocks.filter((block): block is ContextBlock => block !== null);
   };
 
-  const launchFromFrontDoor = async (projectOverride?: string) => {
+  const launchFromFrontDoor = async (projectOverride?: string, mode: "plan" | "run" = "plan") => {
     // Plans pilled → this is a combination, and the composer's text is context
     // on top of them rather than the thing being launched. The plans are its
     // context, so the chips sit this one out.
-    if (frontDoorCombine.length > 0) {
+    if (mode === "plan" && frontDoorCombine.length > 0) {
       const launchId = await launchCombine(projectOverride);
       // Launched from the open door, it is handed off into like any plan.
       if (launchId && frontDoorOpenRef.current) doorLaunchRef.current = launchId;
@@ -8223,10 +8223,12 @@ function App() {
     frontDoorLaunchingRef.current = true;
     try {
       const r = await launchPlan({
-        mode: "plan",
-        origin: browser ? "browser-island" : "front-door",
+        mode,
+        // An Auto Build files as its own origin wherever it came from: the
+        // lake must never read an unreviewed build as a plan launch.
+        origin: mode === "run" ? "front-door-run" : browser ? "browser-island" : "front-door",
         background: browser,
-        prompt: withContext(prompt, await gatherContext("plan")),
+        prompt: withContext(prompt, await gatherContext(mode === "run" ? "build" : "plan")),
         projectPath: project,
         // The front door has no document, and inheriting the active Drafter's id
         // would file this plan under an unrelated draft.
@@ -8238,7 +8240,7 @@ function App() {
       if (!r.ok) {
         // At the top on the browser, where the native page would cover a
         // toast in the corner.
-        const message = `Couldn't launch the plan — ${r.reason}`;
+        const message = `Couldn't ${mode === "run" ? "start the build" : "launch the plan"} — ${r.reason}`;
         setToast(browser ? { message, placement: "top" } : message, 6000);
         // And say it INSIDE the island. A toast in the corner is easy to miss
         // when your eyes are on the sentence you just pressed ⏎ on — which is
@@ -8256,6 +8258,11 @@ function App() {
       // composer would relaunch on the next ⏎.
       setFrontDoorText("");
       setFrontDoorAttachments([]);
+      // A build sends no plan to hand off into: its Agent tab is its status.
+      if (mode === "run") {
+        announceDoor("Auto Build started. An agent is building it in the terminal.");
+        return;
+      }
       // A plan launched from the open door: the door shows it in place, and
       // hands off into the plan when it lands (`doorLaunchRef`).
       if (frontDoorOpenRef.current) doorLaunchRef.current = r.launchId;
@@ -8293,6 +8300,27 @@ function App() {
       setSwapFrom(from);
       setQuietOpen(true);
       void openDrafterWithMarkdown(withContext(prompt, blocks, { rule: true }));
+      setFrontDoorOpen(false);
+      setFrontDoorText("");
+      setFrontDoorAttachments([]);
+    }).finally(() => { frontDoorLaunchingRef.current = false; });
+  };
+
+  // Agent Websearch: the new-tab page's Agent search (⌥⏎), from the door.
+  // The door becomes a browser tab on a search for the sentence, and that
+  // tab's page chat takes the same turn (`agentSearchTurn`), auto-sent over
+  // the plan Search hand-over (`openRequest.chat`). The search is for the
+  // sentence alone; the pressed chips ride with the turn, below a rule.
+  // `browserNewTab` is the lazy browser's module: a static import here would
+  // pull all of it onto the boot path (measured +3.7 KB), so it loads on use.
+  const websearchFromFrontDoor = () => {
+    const text = getFrontDoorText().trim();
+    const prompt = composePrompt(text, frontDoorAttachments);
+    if (!text || !prompt || frontDoorLaunchingRef.current) return;
+    frontDoorLaunchingRef.current = true;
+    void Promise.all([gatherContext("websearch"), import("./lib/browserNewTab")]).then(([blocks, { agentSearchTurn, searchAddress }]) => {
+      if (!convertDoorPane({ kind: "browser", data: { workspace: "regular" } })) selectSurface("browser");
+      setBrowserOpenRequest({ url: searchAddress(text), nonce: Date.now(), chat: { text: withContext(agentSearchTurn(prompt), blocks, { rule: true }) } });
       setFrontDoorOpen(false);
       setFrontDoorText("");
       setFrontDoorAttachments([]);
@@ -8666,7 +8694,7 @@ function App() {
         actions: {
           // ⌘K "Plan a build" lands on the front door, which is now the
           // primary way to start one. The Drafter is still one hop away
-          // there, behind `Plan ▾ → Draft a document first`.
+          // there, behind `Plan ▾ → Draft Prompt`.
           draftNewPlan: openFrontDoor,
           // ⌘T by name: a door tab in the set on screen.
           newTab: openDoorTab,
@@ -9075,6 +9103,8 @@ function App() {
                 refusal={frontDoorRefusal}
                 onDrafter={drafterFromFrontDoor}
                 onChat={() => void chatFromFrontDoor()}
+                onBuild={(project) => void launchFromFrontDoor(project, "run")}
+                onWebsearch={websearchFromFrontDoor}
                 chatEnabled={surfaceEnabled(effectiveWorkspace, "chat")}
                 // A door tab's Open targets, and the destination the pane
                 // remembers (a door opened from a browser pane starts on

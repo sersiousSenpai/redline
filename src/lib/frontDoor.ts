@@ -24,10 +24,19 @@ export const FRONT_DOOR_TEXT_KEY = "redline.frontDoor.text";
  *  `chat` is the third: an unbound conversation, for the half-formed idea that
  *  is not yet a plan and not yet a document.
  *
- *  `browser` is the door tab's fourth (W1): the sentence opens as an address
+ *  `build` ("Auto Build") skips the plan: the sentence goes straight to an
+ *  agent that builds it (`buildRunLaunchCommand` — `--permission-mode auto`
+ *  on Claude, no approvals and no sandbox on Codex). Offered only where
+ *  `runSupported` says the harness's non-plan flags are verified.
+ *
+ *  `websearch` ("Agent Websearch") is the browser new-tab page's Agent search
+ *  from the door: a tab on a search for the sentence, whose page agent finds
+ *  the best page and answers. Offered wherever the browser is.
+ *
+ *  `browser` is the door tab's own (W1): the sentence opens as an address
  *  or a search in the browser the tab converts into. Offered only by a door
  *  pane with that destination among its Open targets. */
-export type LaunchDestination = "plan" | "drafter" | "chat" | "browser";
+export type LaunchDestination = "plan" | "chat" | "build" | "drafter" | "websearch" | "browser";
 
 export type SubmitAction = LaunchDestination | "newline" | "ignore";
 
