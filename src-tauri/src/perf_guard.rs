@@ -13,6 +13,30 @@
 #[cfg(test)]
 mod tests {
     #[test]
+    fn review_browser_lists_and_settings_stay_off_main_in_call_order() {
+        let lib = include_str!("lib.rs");
+        let ordered = crate::codehealth::command_list(lib, "IN_ORDER_COMMANDS");
+        for (source, commands) in [
+            (include_str!("browse_list.rs"), &[
+                "browse_list_get", "browse_list_start", "browse_list_add", "browse_list_update",
+                "browse_list_remove", "browse_list_reorder", "browse_list_clear",
+            ][..]),
+            (include_str!("review.rs"), &[
+                "review_sessions_list", "review_annotation_list", "review_annotation_add", "review_annotation_update",
+                "review_annotation_delete", "review_annotation_clear_source", "review_question_list",
+                "review_question_add", "review_question_delete", "review_list_viewed", "review_mark_viewed",
+            ][..]),
+            (lib, &["get_relay_config", "set_relay_config"][..]),
+            (include_str!("pty.rs"), &["terminal_settings", "set_terminal_setting"][..]),
+        ] {
+            for name in commands {
+                assert_off_main_command(source, "freeze regression", name);
+                assert!(ordered.iter().any(|command| command == name), "{name} must preserve read-after-edit order");
+            }
+        }
+    }
+
+    #[test]
     fn plan_navigation_and_startup_observations_stay_off_main() {
         for name in ["get_session", "prepare_restore", "resume_startup_cwd", "companion_list", "companion_get_thread", "plan_origin_chat", "companion_graduations", "companion_context", "companion_get_project"] {
             let source = if name.starts_with("companion_") || name == "plan_origin_chat" { include_str!("companion.rs") } else { include_str!("lib.rs") };

@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 interface FakeChannel { onmessage: (bytes: ArrayBuffer) => void }
 interface FakeTerminal {
+  options: Record<string, unknown>;
+  clearTextureAtlas: () => void;
+  refresh: () => void;
   disposed: boolean;
   focused: number;
   output: string;
@@ -72,7 +75,8 @@ vi.mock("../lib/xtermLoader", () => {
     }
     writeln(text: string) { this.output += text; }
     resize(cols: number, rows: number) { this.cols = cols; this.rows = rows; }
-    refresh() {}
+    refresh = vi.fn();
+    clearTextureAtlas = vi.fn();
     focus() { this.focused++; }
     dispose() { this.disposed = true; }
   }
@@ -165,6 +169,26 @@ afterEach(async () => {
 });
 
 describe("terminal view lifecycle", () => {
+  it("recovers hidden renderers without resetting their themes or forcing glyph measurements", async () => {
+    await mount(false);
+    const term = currentTerm();
+    const setTheme = vi.fn();
+    Object.defineProperty(term.options, "theme", { configurable: true, set: setTheme });
+    await act(async () => {
+      for (let i = 0; i < 20; i++) {
+        for (const handler of mocks.events.get("browser-geometry-stale") ?? []) handler({ payload: "active" });
+        // Native callbacks need not share one microtask checkpoint.
+        await Promise.resolve();
+      }
+      await new Promise(resolve => requestAnimationFrame(resolve));
+    });
+    expect(term.clearTextureAtlas).toHaveBeenCalledTimes(1);
+    expect(term.refresh).not.toHaveBeenCalled();
+    expect(setTheme).not.toHaveBeenCalled();
+    await act(async () => root.render(<TerminalView id={id} cwd="/repo" theme="aurora" visible={false} onActivity={() => {}} onExit={() => {}} />));
+    expect(setTheme).toHaveBeenCalledTimes(1);
+  });
+
   it("reattaches a surviving shell with one replay and the same PID after a view reload", async () => {
     await mount();
     const pid = mocks.shells.get(id)!.pid;

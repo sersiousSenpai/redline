@@ -25,6 +25,24 @@ const SURFACE_PANES: ReadonlyArray<readonly [Exclude<Surface, "document">, PaneI
 ];
 
 describe("stageView", () => {
+  it("keeps the app's stage snapshot stable through terminal focus and drawer resizing", () => {
+    let s = apply([{ type: "ensureDefaults", key: HOME_KEY }]);
+    const view = selectStageView(s);
+    for (const action of [
+      { type: "revealTerminal", ptyId: "one" },
+      { type: "revealTerminal", ptyId: "two" },
+      { type: "revealTerminal", ptyId: "one" },
+      { type: "drawer", height: 400 },
+      { type: "drawer", maximized: true },
+      { type: "drawer", open: false, maximized: false },
+    ] satisfies WorkbenchAction[]) {
+      s = reduce(s, action);
+      expect(selectStageView(s)).toBe(view);
+    }
+    s = reduce(s, { type: "openSurface", kind: "servers" });
+    expect(selectStageView(s)).not.toBe(view);
+    expect(selectStageView(s)).toEqual(stageView(s));
+  });
   it("an empty workbench is the document with nothing on screen; Home's defaults are its door", () => {
     expect(stageView(emptyWorkbench())).toEqual({ surface: "document", hasDocument: false, activeId: null, activeFile: null, focusedKind: null, visibleKinds: [] });
     const home = apply([{ type: "ensureDefaults", key: HOME_KEY }]);

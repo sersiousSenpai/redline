@@ -859,10 +859,10 @@ export function reduce(state: WorkbenchState, action: WorkbenchAction): Workbenc
     const current = next.sets[state.activeKey];
     const docked = !!wall && Object.values(next.sets).some(set => set && Object.values(set.tabs).some(tab => tab.docked && paneIdsOf(tab.root).includes(wall.id)));
     if (docked && previous?.activeTabId && current?.tabs[previous.activeTabId]) next = { ...next, activeKey: state.activeKey, sets: { ...next.sets, [state.activeKey]: { ...current, activeTabId: previous.activeTabId } } };
-    if (wall && docked) next = { ...next, drawer: { open: true, maximized: false, height: next.drawer?.height ?? 280, paneId: wall.id, scope: drawerScope(next) } };
+    if (wall && docked) next = { ...next, drawer: { open: true, maximized: next.drawer?.maximized ?? false, height: next.drawer?.height ?? 280, paneId: wall.id, scope: drawerScope(next) } };
   }
   if (action.type === "openSurface" && action.kind === "terminals") {
-    next = { ...next, drawer: { open: true, height: next.drawer?.height ?? 280, maximized: false, scope: drawerScope(next) } };
+    next = { ...next, drawer: { open: true, height: next.drawer?.height ?? 280, maximized: next.drawer?.maximized ?? false, scope: drawerScope(next) } };
   }
   if (["promoteTerminal", "selectSession", "ensureDefaults", "rekeySession", "openInActive", "openSurface", "followAgent"].includes(action.type)) next = joinSessionViews(next);
   const set = next.sets[next.activeKey];
@@ -953,7 +953,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
         if (key !== state.activeKey) next = reduceAction(next, { type: "moveTab", from: key, to: state.activeKey, tabId: tab.id });
         return next;
       }
-      return { ...next, drawer: { ...next.drawer, open: true, maximized: false, height: next.drawer?.height ?? 280, paneId: action.paneId, scope: drawerScope(next) } };
+      return { ...next, drawer: { ...next.drawer, open: true, maximized: next.drawer?.maximized ?? false, height: next.drawer?.height ?? 280, paneId: action.paneId, scope: drawerScope(next) } };
     }
     case "sessionView": {
       const set = state.sets[state.activeKey];

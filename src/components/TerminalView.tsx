@@ -285,8 +285,6 @@ export const TerminalView = memo(function TerminalView({
 }: TerminalViewProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
-  const themeRef = useRef(theme);
-  themeRef.current = theme;
   const fitRef = useRef<FitAddon | null>(null);
   // The viewport belongs at the newest line: true until the user scrolls up
   // (a wheel, a key, the scrollbar), true again once they come back down.
@@ -494,9 +492,10 @@ export const TerminalView = memo(function TerminalView({
     const unregisterRenderer = registerTerminalRenderer({
       invalidate: () => { term.clearTextureAtlas?.(); },
       repaint: () => {
-        // Reapplying colors invalidates this renderer's cell model, including
-        // hidden siblings whose shared texture atlas has just been cleared.
-        term.options.theme = readXtermTheme(themeRef.current);
+        // Atlas invalidation already clears the WebGL cell model. Reassigning
+        // the theme also rebuilds CSS and measures glyphs in every hidden DOM
+        // renderer, turning a window-focus event into synchronous layout work.
+        // Actual theme changes are handled by the [theme] effect below.
         if (!visibleRef.current) return;
         term.write("", () => {
           if (disposed || !visibleRef.current) return;

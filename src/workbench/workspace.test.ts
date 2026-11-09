@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { describe, expect, it } from "vitest";
-import { activeTabOf, emptyWorkbench, isSplit, paneIdsOf, shownPaneIds } from "./model";
+import { MAX_WALL_TILES, activeTabOf, emptyWorkbench, isSplit, paneIdsOf, shownPaneIds } from "./model";
 import { reduce } from "./reducer";
 import { drawerWalls, selectedDrawerWall } from "./drawer";
 import { parseWorkbench, readWorkbench, migrateToWorkbenchOnce, WORKBENCH_KEY } from "./persist";
@@ -39,6 +39,19 @@ describe("a session, one outer tab", () => {
   });
 });
 describe("drawer and tiling preserve process identity", () => {
+  it("keeps the drawer maximized and its saved height while adding terminals, including a new wall", () => {
+    let s = reduce(base(), { type: "revealTerminal", ptyId: "first" });
+    s = reduce(s, { type: "drawer", maximized: true, height: 430 });
+    for (let i = 0; i <= MAX_WALL_TILES; i++) {
+      s = reduce(s, { type: "revealTerminal", ptyId: `shell-${i}` });
+      expect(s.drawer).toMatchObject({ open: true, maximized: true, height: 430 });
+      expect(selectedDrawerWall(s)?.data.tiles).toContain(`shell-${i}`);
+      expect(s.sets.home!.activeTabId).toBe("t");
+    }
+    expect(drawerWalls(s)).toHaveLength(2);
+    s = reduce(s, { type: "revealTerminal", ptyId: "first" });
+    expect(s.drawer).toMatchObject({ maximized: true, height: 430 });
+  });
   it("reveals a drawer without replacing the focused plan, then extracts and docks the same PTY", () => {
     let s = reduce(base(), { type: "revealTerminal", ptyId: "pty" });
     expect(s.sets.home!.activeTabId).toBe("t");

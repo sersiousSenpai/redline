@@ -11445,6 +11445,31 @@ const IN_ORDER_COMMANDS: &[&str] = &[
     // overtaken either.
     "mission_set_active",
     "mission_set_tabs",
+    // Observed on the UI thread in the 2026-11-08 freeze logs. These
+    // small-looking reads still wait on SQLite; their edits also take the
+    // writer. Keep reads behind preceding edits, without blocking the UI.
+    "browse_list_get",
+    "browse_list_start",
+    "browse_list_add",
+    "browse_list_update",
+    "browse_list_remove",
+    "browse_list_reorder",
+    "browse_list_clear",
+    "review_sessions_list",
+    "review_annotation_list",
+    "review_annotation_add",
+    "review_annotation_update",
+    "review_annotation_delete",
+    "review_annotation_clear_source",
+    "review_question_list",
+    "review_question_add",
+    "review_question_delete",
+    "review_list_viewed",
+    "review_mark_viewed",
+    "get_relay_config",
+    "set_relay_config",
+    "terminal_settings",
+    "set_terminal_setting",
 ];
 
 /// The `IN_ORDER_COMMANDS` turn: the next ticket to hand out, and the ticket

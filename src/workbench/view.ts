@@ -137,12 +137,16 @@ export function stageView(state: WorkbenchState): StageView {
 
 let viewState: WorkbenchState | null = null;
 let viewValue: StageView | null = null;
-/** `stageView`, the same object back for an unchanged state (a fresh one
- *  per notification would re-render every reader). */
+/** Terminal focus, drawer geometry and background work do not change the
+ * stage view. Keep its identity so they do not re-render the whole app. */
 export function selectStageView(state: WorkbenchState): StageView {
   if (state !== viewState) {
     viewState = state;
-    viewValue = stageView(state);
+    const next = stageView(state);
+    if (!viewValue || viewValue.activeId !== next.activeId || viewValue.activeFile !== next.activeFile
+      || viewValue.focusedKind !== next.focusedKind || viewValue.surface !== next.surface
+      || viewValue.hasDocument !== next.hasDocument || viewValue.visibleKinds.length !== next.visibleKinds.length
+      || viewValue.visibleKinds.some((kind, i) => kind !== next.visibleKinds[i])) viewValue = next;
   }
   return viewValue!;
 }
