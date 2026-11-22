@@ -215,7 +215,12 @@ async fn capture_png(app: &AppHandle, label: &str, width: f64) -> Result<Shot, S
     let lock = crate::preparation_lock(&format!("thumbnail:{label}"));
     let _guard = lock.lock().await;
     let shots = SHOTS.get_or_init(Default::default);
-    let key = format!("{label}:{}", app.get_webview(label).and_then(|view| view.url().ok()).map(|url| url.to_string()).unwrap_or_default());
+    let view = app.get_webview(label).ok_or("This page is no longer open")?;
+    // A failed or not-yet-committed navigation has no WKWebView.URL. Wry's
+    // getter unwraps that nil on the main thread, taking down the whole app
+    // when a resize/fullscreen transition asks for a thumbnail.
+    let url = crate::webview_current_url(&view).ok_or("This page has not loaded yet")?;
+    let key = format!("{label}:{url}");
     {
         let mut cache = shots.lock().unwrap();
         cache.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(2));

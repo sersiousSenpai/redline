@@ -213,7 +213,9 @@ pub fn browser_inspect(app: tauri::AppHandle, label: String) -> Result<(), Strin
     use tauri::Manager;
     if !browser_label(&label) { return Err("A browser page target is required".into()); }
     let view = app.get_webview(&label).ok_or("This page is no longer open")?;
-    if !matches!(view.url().map_err(|e| e.to_string())?.scheme(), "http" | "https") {
+    let url = crate::webview_current_url(&view)
+        .and_then(|url| tauri::Url::parse(&url).ok());
+    if !url.is_some_and(|url| matches!(url.scheme(), "http" | "https")) {
         return Err("Element picking isn't available on this page".into());
     }
     view.eval(include_str!("browser_inspector.js")).map_err(|e| e.to_string())

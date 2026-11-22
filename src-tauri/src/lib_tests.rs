@@ -6,6 +6,20 @@
 use super::*;
 use crate::db::Database;
 
+/// Fullscreen on a browser page that failed its first load crashed in
+/// wry::url_from_webview (WKWebView.URL was nil). The panic happens on the
+/// event-loop thread, so a Result/.ok() at the caller cannot contain it.
+/// All browser URL readers must use our nil-safe native getter instead.
+#[test]
+fn browser_url_readers_avoid_wry_nil_url_panic() {
+    for (name, source) in [
+        ("thumbnails", include_str!("thumbs.rs")),
+        ("element picker", include_str!("browser_events.rs")),
+    ] {
+        assert!(!source.contains(".url()"), "{name} must not call wry's nil-panicking URL getter");
+    }
+}
+
 #[tokio::test]
 async fn browser_preparation_serializes_same_target_without_blocking_other_targets() {
     let first = preparation_lock("wake:browser-fixture-one");
