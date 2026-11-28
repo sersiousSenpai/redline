@@ -35,4 +35,7 @@ while [ ! -S "$REDLINE_CODEX_SOCKET" ]; do
   fi
   sleep 0.05
 done
+if [ "${1:-}" = resume ]; then
+  __REDLINE_BINARY__ --codex-resume-read-only "$REDLINE_CODEX_SOCKET" "$2"
+fi
 "$codex_bin" --remote "unix://$REDLINE_CODEX_SOCKET" "$@"

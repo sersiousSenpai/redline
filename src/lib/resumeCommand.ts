@@ -233,8 +233,8 @@ function codexResume(
   const bin = codexBin?.trim() ? codexBin.trim() : "codex";
   const prompt = codexTrigger(sessionId, stamp, rescind);
   return (
-    // Remote resume rejects permission flags. The launcher's server config
-    // supplies read-only/never for restore; approval updates the live thread.
+    // Remote resume rejects permission flags. The launcher restores the
+    // thread read-only on its private server before attaching this terminal.
     `${codexPlanLauncher(bin)} resume ${shq(sessionId)} ${model ? `-m ${shq(model)} ` : ""}${effort ? `-c ${shq(`model_reasoning_effort=${JSON.stringify(effort)}`)} ` : ""}` +
     `-p ${shq(CODEX_PLAN_PROFILE)} ${shq(prompt)}`
   );

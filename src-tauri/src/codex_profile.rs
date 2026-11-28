@@ -40,6 +40,12 @@ pub const PROFILE: &str = "redline-plan";
 const LAUNCHER: &str = include_str!("codex_plan_launch.sh");
 const LAUNCHER_NAME: &str = "redline-codex-launch.sh";
 
+fn launcher_contents() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+    let path = exe.to_str().ok_or("Redline's executable path is not valid UTF-8")?;
+    Ok(LAUNCHER.replace("__REDLINE_BINARY__", &format!("'{}'", path.replace('\'', "'\\''"))))
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodexProfileStatus {
@@ -123,7 +129,7 @@ fn get_status_at(path: &Path) -> CodexProfileStatus {
         // so "differs" and "stale" are the same question and there is nothing
         // to keep in sync.
         outdated: current.is_some_and(|text| text != expected
-            || fs::read_to_string(launcher).ok().as_deref() != Some(LAUNCHER)),
+            || launcher_contents().map_or(true, |expected| fs::read_to_string(launcher).ok().as_ref() != Some(&expected))),
         path: path.to_string_lossy().into_owned(),
     }
 }
@@ -140,7 +146,7 @@ fn install_at(path: &Path) -> Result<CodexProfileStatus, String> {
     // name nobody else would pick, in a directory of per-profile files), so
     // there is no foreign content to merge and preserve.
     fs::write(path, expected_contents()).map_err(|e| e.to_string())?;
-    fs::write(path.with_file_name(LAUNCHER_NAME), LAUNCHER).map_err(|e| e.to_string())?;
+    fs::write(path.with_file_name(LAUNCHER_NAME), launcher_contents()?).map_err(|e| e.to_string())?;
     Ok(get_status_at(path))
 }
 
@@ -201,7 +207,7 @@ mod tests {
         fs::remove_file(&launcher).unwrap();
         assert!(get_status_at(&path).outdated);
         install_at(&path).unwrap();
-        assert_eq!(fs::read_to_string(&launcher).unwrap(), LAUNCHER);
+        assert_eq!(fs::read_to_string(&launcher).unwrap(), launcher_contents().unwrap());
         fs::write(&launcher, "stale launcher").unwrap();
         assert!(get_status_at(&path).outdated);
         assert!(!install_at(&path).unwrap().outdated);

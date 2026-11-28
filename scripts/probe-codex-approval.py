@@ -4,13 +4,14 @@
 Uses an isolated CODEX_HOME, a temporary workspace, and a local mock Responses
 server; no model service or user account is contacted. Requires Codex >=0.154,
 Cargo, and permission to bind loopback / run Codex's native sandbox.
-Run: python3 scripts/probe-codex-approval.py [--restore]
+Run: python3 scripts/probe-codex-approval.py [--restore] [--full-access]
 """
-import fcntl, json, os, pathlib, pty, signal, struct, subprocess, sys, tempfile, termios, threading, time
+import fcntl, json, os, pathlib, pty, shlex, signal, struct, subprocess, sys, tempfile, termios, threading, time
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
 CODEX = os.environ.get('REDLINE_PROBE_CODEX', 'codex')
 RESTORE = '--restore' in sys.argv
+FULL_ACCESS = '--full-access' in sys.argv
 PLAN_TURNS = 2 if RESTORE else 1
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -19,6 +20,13 @@ home = root / "home"
 home.mkdir()
 workspace = root / "workspace"
 workspace.mkdir()
+manifest = str(REPO / 'src-tauri/Cargo.toml')
+build = subprocess.run(['cargo', 'build', '--manifest-path', manifest, '--bin', 'redline', '--message-format=json'],
+                       cwd=REPO, check=True, stdout=subprocess.PIPE, text=True)
+binary = next(item['executable'] for line in build.stdout.splitlines() if line.startswith('{')
+              for item in [json.loads(line)] if item.get('executable') and item['target']['name'] == 'redline')
+launcher = home / 'redline-codex-launch.sh'
+launcher.write_text((REPO / 'src-tauri/src/codex_plan_launch.sh').read_text().replace('__REDLINE_BINARY__', shlex.quote(binary)))
 requests = []
 restore_after_build = False
 
@@ -66,7 +74,8 @@ print((root/"release.json").read_text())
 ''')
 # Only this isolated fixture bypasses trust; the production launcher never does.
 (home/'hooks.json').write_text(json.dumps({'hooks':{'Stop':[{'hooks':[{'type':'command','command':'/usr/bin/python3 '+str(hook),'timeout':240}]}]}}))
-(home/'config.toml').write_text('bypass_hook_trust = true\nmodel = "gpt-5.5"\nmodel_provider = "probe"\n[model_providers.probe]\nname = "Probe"\nbase_url = "http://127.0.0.1:'+str(server.server_port)+'/v1"\nwire_api = "responses"\nrequires_openai_auth = false\nsupports_websockets = false\n')
+access_config = 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n' if FULL_ACCESS else ''
+(home/'config.toml').write_text(access_config + 'bypass_hook_trust = true\nmodel = "gpt-6.2-sol"\nmodel_provider = "probe"\n[model_providers.probe]\nname = "Probe"\nbase_url = "http://127.0.0.1:'+str(server.server_port)+'/v1"\nwire_api = "responses"\nrequires_openai_auth = false\nsupports_websockets = false\n')
 contract = (REPO/'src-tauri/src/codex_plan_contract.txt').read_text()
 (home/'redline-plan.config.toml').write_text('developer_instructions = '+json.dumps(contract)+'\n')
 with (home/'config.toml').open('a') as config:
@@ -76,8 +85,8 @@ def launch(resume=None):
     master, slave = pty.openpty()
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
     args = ['resume', resume] if resume else ['-s', 'read-only', '-a', 'never']
-    child = subprocess.Popen(['/bin/sh', str(REPO/'src-tauri/src/codex_plan_launch.sh'), CODEX, *args,
-        '-m', 'gpt-5.5', '-c', 'model_reasoning_effort="high"',
+    child = subprocess.Popen(['/bin/sh', str(launcher), CODEX, *args,
+        '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="high"',
         '-p', 'redline-plan', '--dangerously-bypass-hook-trust', '--no-alt-screen', 'Return the plan.'],
         stdin=slave, stdout=slave, stderr=slave, env=env, cwd=workspace, start_new_session=True,
         preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
@@ -134,7 +143,7 @@ try:
     assert held['redline_socket'], 'Launcher did not propagate its socket to the hook'
     first=json.dumps(requests[0])
     assert 'read-only' in first and 'rl:blk-' in first, 'Planning permissions or profile lost in remote TUI'
-    assert requests[0]['model']=='gpt-5.5'
+    assert requests[0]['model']=='gpt-6.2-sol'
     assert requests[0]['reasoning']['effort']=='high'
     print('PASS: remote TUI preserved profile, read-only sandbox, model, effort, and hook socket.', flush=True)
     result=subprocess.run(['cargo','test','--manifest-path',str(REPO/'src-tauri/Cargo.toml'),
@@ -151,10 +160,14 @@ try:
     (root/'requests.json').write_text(json.dumps(requests,indent=2))
     second=json.dumps(requests[PLAN_TURNS])
     assert requests[PLAN_TURNS]["reasoning"]["effort"] == "high"
-    assert requests[PLAN_TURNS]["model"] == "gpt-5.5"
-    assert 'Redline plan approved' in second
-    assert 'workspace-write' in second, 'Continuation stayed read-only'
-    assert 'earlier Redline planning-only instructions are complete' in second, 'Continuation kept old mode instructions'
+    assert requests[PLAN_TURNS]["model"] == "gpt-6.2-sol"
+    expected_mode = 'danger-full-access' if FULL_ACCESS else 'workspace-write'
+    current_permissions = second[second.rfind('<permissions instructions>'):]
+    assert f'`sandbox_mode` is `{expected_mode}`' in current_permissions, 'Wrong implementation permissions: ' + expected_mode
+    # Codex versions differ in how they render the default collaboration
+    # instructions. Check the actual approved user turn and its file write.
+    assert any(item.get('role') == 'user' and 'Redline plan approved. Begin implementing' in json.dumps(item)
+               for item in requests[PLAN_TURNS]['input']), 'Missing approval turn'
     until=time.time()+10
     while not (workspace/'approved.txt').exists() and time.time()<until: time.sleep(.05)
     assert (workspace/'approved.txt').read_text().strip() == 'approved', 'Implementation did not write the workspace file'

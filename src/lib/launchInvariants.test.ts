@@ -134,9 +134,12 @@ describe("one launch pipeline", () => {
     // edit the repo.
     const hits = countIn("src", "-s read-only -a never");
     expect(hits, `codex sandbox flags written in ${hits} places`).toBe(1);
-    // Remote resume rejects permission flags; its server owns the defaults.
+    // Remote resume rejects permission flags. The launcher resets a saved
+    // implementation thread before the TUI can send the restore prompt.
     const launcher = read("src-tauri/src/codex_plan_launch.sh");
     expect(launcher).toContain('sandbox_mode="read-only"');
+    expect(launcher.indexOf("--codex-resume-read-only")).toBeGreaterThan(0);
+    expect(launcher.indexOf("--codex-resume-read-only")).toBeLessThan(launcher.indexOf('"$codex_bin" --remote'));
     expect(launcher).toContain('approval_policy="never"');
   });
 

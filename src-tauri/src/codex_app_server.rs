@@ -551,7 +551,7 @@ fn restore_on_thread_with_rpc(
 
 /// The approval hand-off in reverse: a restore starts a new read-only review
 /// (the plan contract says so), whatever the thread was last allowed to do. A
-/// resume gets this from the launcher's server config; a live thread is told.
+/// restored terminal requests this before attaching; a live thread is told.
 fn review_settings(thread_id: &str, response: &Value) -> Result<Value, String> {
     let thread = response.get("thread").ok_or("Codex returned no thread")?;
     if thread.get("id").and_then(Value::as_str) != Some(thread_id) {
@@ -569,6 +569,26 @@ fn review_settings(thread_id: &str, response: &Value) -> Result<Value, String> {
             "developer_instructions":crate::codex_profile::CONTRACT
         }}
     }))
+}
+
+/// A remote TUI cannot override a resumed thread's saved permissions. Resume
+/// it on the launcher's private server before attaching the TUI or sending
+/// the restore prompt. The same ID, model, and conversation are retained.
+pub fn resume_read_only(socket: &str, thread_id: &str) -> Result<(), String> {
+    let timeout = Duration::from_secs(15);
+    let deadline = Instant::now() + timeout;
+    let mut client = SocketClient::connect(socket, timeout)?;
+    client.call("initialize", json!({"clientInfo":{"name":"redline","version":env!("CARGO_PKG_VERSION")}}), deadline)
+        .map_err(|error| error.to_string())?;
+    let result = client.call("thread/resume", json!({
+        "threadId":thread_id,"sandbox":"read-only","approvalPolicy":"never"
+    }), deadline).map_err(|error| error.to_string())?;
+    if result.pointer("/thread/id").and_then(Value::as_str) != Some(thread_id)
+        || result.pointer("/sandbox/type").and_then(Value::as_str) != Some("readOnly")
+        || result["approvalPolicy"] != "never" {
+        return Err("Codex did not confirm read-only review for this thread.".into());
+    }
+    Ok(())
 }
 
 /// Why a [`SocketClient::call`] got no result.
@@ -749,7 +769,7 @@ fn queue_implementation_with_rpc(
         "capabilities":{"experimentalApi":true}
     }))?;
     let thread = request("thread/read", json!({"threadId":thread_id,"includeTurns":false}))?;
-    let params = implementation_settings(thread_id, &thread)?;
+    let mut params = implementation_settings(thread_id, &thread)?;
     // Codex does NOT deduplicate queue/add by clientUserMessageId. Check
     // the durable queue ourselves on retry after a lost acknowledgement.
     let mut cursor = Value::Null;
@@ -765,6 +785,16 @@ fn queue_implementation_with_rpc(
         if cursor.is_null() { break; }
         if !cursors.insert(cursor.to_string()) { return Err("Codex returned a repeated queue cursor; approval was not sent.".into()); }
     }
+    // Read the launcher's own Codex configuration on its own server. The
+    // session flags used for plan review mask the user's normal preferences.
+    if let Some(cwd) = thread.pointer("/thread/cwd").and_then(Value::as_str) {
+        if let Ok(config) = request("config/read", json!({"cwd":cwd, "includeLayers":true})) {
+            if explicitly_uses_full_access(&config) {
+                params["sandboxPolicy"] = json!({"type":"dangerFullAccess"});
+                params["approvalPolicy"] = json!("never");
+            }
+        }
+    }
     request("thread/settings/update", params)?;
     // Stop "block" inherits the OLD turn's frozen settings. Queue a fresh
     // user turn; the server starts it as soon as Stop returns {}.
@@ -776,6 +806,28 @@ fn queue_implementation_with_rpc(
         return Err("Codex did not acknowledge the queued implementation turn. The plan is still waiting for approval.".into());
     }
     Ok(())
+}
+
+/// Codex supplies enabled layers in precedence order. Only the user's own
+/// explicit pair opts in. A project setting, permission profile, or unknown
+/// layer cannot grant broader access. Codex enforces its managed requirements
+/// again when the thread requests the new settings.
+fn explicitly_uses_full_access(config: &Value) -> bool {
+    let Some(layers) = config["layers"].as_array() else { return false };
+    for layer in layers {
+        if layer.get("disabledReason").is_some_and(|reason| !reason.is_null()) { continue; }
+        let settings = &layer["config"];
+        let mode = settings["sandbox_mode"].as_str();
+        let approval = settings["approval_policy"].as_str();
+        if settings.get("default_permissions").is_some() { return false; }
+        if mode.is_none() && approval.is_none() { continue; }
+        match layer.pointer("/name/type").and_then(Value::as_str) {
+            Some("sessionFlags") if mode == Some("read-only") && approval == Some("never") => continue,
+            Some("user") => return mode == Some("danger-full-access") && approval == Some("never"),
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn implementation_settings(thread_id: &str, response: &Value) -> Result<Value, String> {
@@ -971,6 +1023,22 @@ mod tests {
         unknown_model["thread"]["model"] = Value::Null;
         assert!(implementation_settings("thread-1", &unknown_model).is_err());
     }
+    #[test]
+    fn only_an_explicit_user_choice_restores_full_access_after_review() {
+        let review = json!({"name":{"type":"sessionFlags"},"config":{"sandbox_mode":"read-only","approval_policy":"never"}});
+        let user = json!({"name":{"type":"user"},"config":{"sandbox_mode":"danger-full-access","approval_policy":"never"}});
+        assert!(explicitly_uses_full_access(&json!({"layers":[review, user]})));
+        assert!(!explicitly_uses_full_access(&json!({"layers":[review]})));
+        for other in [
+            json!({"name":{"type":"project"},"config":{"sandbox_mode":"workspace-write"}}),
+            json!({"name":{"type":"project"},"config":{"sandbox_mode":"danger-full-access","approval_policy":"never"}}),
+            json!({"name":{"type":"user"},"config":{"default_permissions":"restricted"}}),
+            json!({"name":{"type":"user"},"config":{"sandbox_mode":"danger-full-access","approval_policy":"on-request"}}),
+        ] {
+            assert!(!explicitly_uses_full_access(&json!({"layers":[review, other, user]})));
+        }
+    }
+
     #[test]
     fn required_subcommands_gate_on_the_real_banners() {
         // The 0.149 bundle lists both; the 0.24 brew build lists neither.

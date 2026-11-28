@@ -30,6 +30,7 @@ mod claude_proc;
 mod code;
 mod codehealth;
 mod codex_app_server;
+pub use codex_app_server::resume_read_only;
 mod codex_conversation;
 mod monochat;
 mod codex_hook;
