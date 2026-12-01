@@ -3891,12 +3891,28 @@ const SAFARI_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWe
 /// tab has the same user agent and the Safari-style download handler. A
 /// webview made through the JS `Webview` API could never get `on_download`, and
 /// wry cancels downloads on a webview without one.
-fn browser_tab_builder(label: &str, url: tauri::Url) -> tauri::webview::WebviewBuilder<tauri::Wry> {
-    tauri::webview::WebviewBuilder::new(label, tauri::WebviewUrl::External(url))
+fn add_browser_tab(
+    window: &tauri::Window,
+    label: &str,
+    url: tauri::Url,
+    size: tauri::LogicalSize<f64>,
+) -> Result<tauri::Webview, String> {
+    let builder = tauri::webview::WebviewBuilder::new(label, tauri::WebviewUrl::External(url))
         .focused(false)
         .accept_first_mouse(true)
         .user_agent(SAFARI_UA)
-        .on_download(browser_output::on_download)
+        .on_download(browser_output::on_download);
+    let view = window
+        .add_child(builder, tauri::LogicalPosition::new(-10000.0, -10000.0), size)
+        .map_err(|e| e.to_string())?;
+    // Install the site's permission prompt in the same main-thread callback
+    // that creates the view. A restored page can request its camera on load.
+    #[cfg(target_os = "macos")]
+    if let Err(error) = browser_popup::install_new_window_delegate(&view) {
+        let _ = view.close();
+        return Err(error);
+    }
+    Ok(view)
 }
 
 /// Where a new tab starts: the page itself for http(s) and about:blank, or
@@ -3962,9 +3978,7 @@ async fn browser_create_tab(app: AppHandle, label: String, url: String, css: Opt
     let (send, receive) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
         if handle.get_webview(&label).is_some() { let _ = send.send(Ok(())); return; }
-        let result = window
-            .add_child(browser_tab_builder(&label, initial), tauri::LogicalPosition::new(-10000.0, -10000.0), tauri::LogicalSize::new(1.0, 1.0))
-            .map_err(|e| e.to_string())
+        let result = add_browser_tab(&window, &label, initial, tauri::LogicalSize::new(1.0, 1.0))
             .and_then(|view| match &file { Some(path) => load_file_url(&view, path), None => Ok(()) });
         let _ = send.send(result);
     })
@@ -3977,10 +3991,7 @@ async fn browser_create_tab(app: AppHandle, label: String, url: String, css: Opt
 }
 
 /// Set a freshly created or woken tab up: gestures, autoresize, the floating
-/// overlays' cut-outs, Redline's user scripts, and the new-window UI delegate
-/// (installed here, once per webview, NOT from `install_user_scripts`, which
-/// re-runs on every view-filter swap and would otherwise churn the delegate
-/// and drop any open popups).
+/// overlays' cut-outs, and Redline's user scripts.
 fn configure_browser_tab(app: &AppHandle, label: &str, css: &str, website: &str, zoom: f64, selection_actions: bool) -> Result<(), String> {
     let view = app.get_webview(label).ok_or("Browser view unavailable")?;
     browser_enable_gestures(app.clone(), label.to_owned())?;
@@ -3989,7 +4000,6 @@ fn configure_browser_tab(app: &AppHandle, label: &str, css: &str, website: &str,
     #[cfg(target_os = "macos")] {
         browser_events::install(app.clone(), &view)?;
         install_user_scripts(&view, css, selection_actions)?;
-        let _ = browser_popup::install_new_window_delegate(&view);
     }
     #[cfg(not(target_os = "macos"))] let _ = (view, css, selection_actions);
     browser_events::browser_set_appearance(app.clone(), label.to_owned(), website.to_owned(), zoom)
@@ -4016,10 +4026,7 @@ async fn ensure_live(app_state: &AppState, label: &str) -> Result<(), axum::resp
         // The pane may have created the same stable label while this callback
         // was queued. Reuse it; do not hide or refocus an already visible tile.
         if handle.get_webview(&label_owned).is_some() { let _ = send.send(Ok(())); return; }
-        let result = window.add_child(
-            browser_tab_builder(&label_owned, url),
-            tauri::LogicalPosition::new(-10000.0, -10000.0), tauri::LogicalSize::new(1024.0, 768.0),
-        ).map_err(|e| e.to_string()).and_then(|view| {
+        let result = add_browser_tab(&window, &label_owned, url, tauri::LogicalSize::new(1024.0, 768.0)).and_then(|view| {
             let setup = (|| {
                 view.hide().map_err(|e| e.to_string())?;
                 configure_browser_tab(&handle, &label_owned, "", "default", 1.0, true)?;

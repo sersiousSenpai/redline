@@ -20,9 +20,8 @@
 //!   * hosts the WebKit-created child in a floating `NSWindow` (exactly what a
 //!     browser popup is — real opener, shared cookies via the inherited
 //!     `configuration`, auto-closing on `window.close()`), and
-//!   * re-implements wry's other two delegate methods verbatim (file-`<input>`
-//!     upload panel + camera/mic permission grant) so replacing wry's delegate
-//!     doesn't regress those on every site, and
+//!   * supports file uploads and uses WebKit's default per-site permission
+//!     prompt for camera and microphone requests, and
 //!   * answers WebKit's private print/save requests (`window.print()`, the PDF
 //!     viewer's Print and Save buttons; selectors checked against
 //!     `WKUIDelegatePrivate.h`) through `browser_output`.
@@ -51,8 +50,8 @@ use objc2_foundation::{
     NSString, NSURL,
 };
 use objc2_web_kit::{
-    WKFrameInfo, WKMediaCaptureType, WKNavigationAction, WKOpenPanelParameters, WKPermissionDecision,
-    WKSecurityOrigin, WKUIDelegate, WKWebView, WKWebViewConfiguration, WKWindowFeatures,
+    WKFrameInfo, WKNavigationAction, WKOpenPanelParameters, WKUIDelegate, WKWebView,
+    WKWebViewConfiguration, WKWindowFeatures,
 };
 
 // libobjc associated-object retention. `WKWebView.UIDelegate` is a WEAK
@@ -258,8 +257,7 @@ define_class!(
             }
         }
 
-        // --- Copied verbatim from wry's UI delegate so replacing it doesn't ---
-        // --- drop file uploads or camera/mic on these child webviews. ---------
+        // Preserve wry's file upload panel for child webviews.
         #[unsafe(method(webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:))]
         fn run_file_upload_panel(
             &self,
@@ -285,18 +283,6 @@ define_class!(
                     }
                 }
             }
-        }
-
-        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
-        fn request_media_capture_permission(
-            &self,
-            _webview: &WKWebView,
-            _origin: &WKSecurityOrigin,
-            _frame: &WKFrameInfo,
-            _capture_type: WKMediaCaptureType,
-            decision_handler: &Block<dyn Fn(WKPermissionDecision)>,
-        ) {
-            (*decision_handler).call((WKPermissionDecision::Grant,));
         }
     }
 
@@ -354,7 +340,7 @@ impl BrowserUIDelegate {
 }
 
 /// Install our new-window UI delegate on one browser child webview. Called once
-/// per webview at creation (`configure_browser_tab`). The delegate is retained
+/// per webview at creation (`add_browser_tab`). The delegate is retained
 /// as an associated object, so it lives exactly as long as the webview. Safe to
 /// be a no-op if the webview handle is gone.
 pub fn install_new_window_delegate(wv: &tauri::Webview) -> Result<(), String> {

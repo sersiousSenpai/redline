@@ -5,7 +5,7 @@
 //! style downloads, "Save page/PDF", and printing.
 //!
 //! * **Downloads.** Every browser tab is built with `on_download` (see
-//!   `browser_tab_builder` in lib.rs). A request lands in `~/Downloads` under a
+//!   `add_browser_tab` in lib.rs). A request lands in `~/Downloads` under a
 //!   sanitized, de-duplicated name; when it finishes we emit
 //!   `browser-download {label, url, path, name, success}` and the app shows a
 //!   toast with Open / Show in Finder. On macOS Tauri's `Finished` event never
