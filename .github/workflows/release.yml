@@ -105,6 +105,10 @@ jobs:
           MOUNT="$RUNNER_TEMP/dmg-mount"
           hdiutil attach -readonly -nobrowse -mountpoint "$MOUNT" "$DMG"
           test -d "$MOUNT/Redline.app"
+          for key in NSCameraUsageDescription NSMicrophoneUsageDescription; do
+            description=$(plutil -extract "$key" raw -expect string "$MOUNT/Redline.app/Contents/Info.plist")
+            test -n "$description"
+          done
           codesign -dv "$MOUNT/Redline.app" 2>&1 || true
           hdiutil detach "$MOUNT"
 
