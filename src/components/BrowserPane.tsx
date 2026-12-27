@@ -52,7 +52,7 @@ import { agentSearchTurn, rememberClosed, searchAddress, type ClosedPage } from 
 import { pagesLeaving, useBrowserPanes } from "../lib/browserClose";
 import { HOME_KEY } from "../workbench/model";
 import type { WorkbenchStore } from "../workbench/store";
-import type { PageSound } from "./BrowserTabRail";
+import type { PageSound, TabPlacement } from "./BrowserTabRail";
 import { liveStepLabel } from "../lib/browserChat/transcript";
 import { Spinner } from "./Spinner";
 import {
@@ -394,6 +394,8 @@ function BrowserPaneBase({
   const [stageWidth, setStageWidth] = useState(window.innerWidth);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
+  /** Where the tabs are: a browsing preference, the same in every workspace. */
+  const [tabsAt, setTabsAt] = usePersistedState<TabPlacement>("redline.browser.tabsAt", "left");
   const [reloading, setReloading] = useState<Set<string>>(() => new Set());
   const reloadingRef = useRef(reloading); reloadingRef.current = reloading;
   const switchTiming = useRef<{ id: string; at: number } | null>(null);
@@ -1932,7 +1934,7 @@ function BrowserPaneBase({
     if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
     tabDragCleanupRef.current?.();
     tabDragCleanupRef.current = startTabPointerDrag(e.nativeEvent, e.currentTarget as HTMLElement, {
-      axis: "y",
+      axis: tabsAt === "top" ? "x" : "y",
       onDragging: setTabDragging,
       onDrop: (overId, tileIndex) => flushSync(() => {
         suppressTabClickRef.current = true;
@@ -2779,8 +2781,8 @@ function BrowserPaneBase({
   } : null);
 
   return (
-    <div className="rb-workspace">
-      {!browserFullscreen && <Suspense fallback={null}><BrowserTabRail tabs={tabs} owner={ownerKey} activeId={activeId} acting={actingTabs} loading={loadingTabs} suspended={suspendedTabs} failed={pageErrors} sounds={sounds} onMute={mutePage} closed={closedPages} onReopen={reopenClosed} onSelect={selectTab} onCloseTab={closeTab} onNewTab={() => openTab(NEWTAB)} onTabDrag={startTabDrag} onResize={scheduleSync} tileBadges={tileBadges(visibleBrowseIds)} hoveredTileTab={hoveredTileTab} onHoverTile={setHoveredTileTab}
+    <div className="rb-workspace" data-tabs={tabsAt}>
+      {!browserFullscreen && <Suspense fallback={null}><BrowserTabRail placement={tabsAt} tabs={tabs} owner={ownerKey} activeId={activeId} acting={actingTabs} loading={loadingTabs} suspended={suspendedTabs} failed={pageErrors} sounds={sounds} onMute={mutePage} closed={closedPages} onReopen={reopenClosed} onSelect={selectTab} onCloseTab={closeTab} onNewTab={() => openTab(NEWTAB)} onTabDrag={startTabDrag} onResize={scheduleSync} tileBadges={tileBadges(visibleBrowseIds)} hoveredTileTab={hoveredTileTab} onHoverTile={setHoveredTileTab}
         groups={groups} organized={organized} organizing={organizing} onMode={value => setOrganizedByWorkspace(prev => ({ ...prev, [workspaceKey]: value }))} onOrganize={() => void organizeTabs()} onToggleGroup={id => setGroups(groups.map(group => group.id === id ? { ...group, collapsed: !group.collapsed } : group))}/></Suspense>}
       <div className="rb-workspace-pages">
       {!browserFullscreen && <BrowserChrome devServerPorts={devServerPorts} tabs={tabs} activeId={activeId} address={addr} onAddress={setAddr}
@@ -2941,7 +2943,7 @@ function BrowserPaneBase({
         onChoose={(preset, count) => updateTileLayout({ ...tileLayout, grid: undefined, preset, maximized: null, tiles: arrangementTiles(tileLayout, tabs.map(tab => tab.browseId), activeBrowseId!, count) })}
         onSaveDefault={() => setLayouts((prev) => ({ ...prev, default: { ...tileLayout, grid: undefined, tiles: [], maximized: null, focused: null } }))}/>}
       {bookmarksOpen && <BrowserBookmarksDialog bookmarks={bookmarks} title={tabs.find((tab) => tab.id === activeId)?.title ?? activeUrl} url={activeUrl} onSave={saveBookmarkFor} onRemove={removeBookmark} onOpen={(url) => openTab(url)} onClose={() => setBookmarksOpen(false)}/>}
-      {preferencesOpen && <BrowserPreferencesDialog selectionActions={selectionActions} onSelectionActions={setSelectionActions} onClose={() => setPreferencesOpen(false)}/>}
+      {preferencesOpen && <BrowserPreferencesDialog tabsAt={tabsAt} onTabsAt={setTabsAt} selectionActions={selectionActions} onSelectionActions={setSelectionActions} onClose={() => setPreferencesOpen(false)}/>}
       {missionMenuOpen && <MissionMenu missions={mission.missions} activeId={mission.activeMission?.missionId ?? null}
         onStartNew={() => { setMissionMenuOpen(false); setMissionDialogOpen(true); }}
         onResume={(id) => { setMissionMenuOpen(false); void switchToMission(id).then(() => setChatHere({ open: true, pill: "mission" })).catch((error) => setWorkspaceError(String(error))); }}

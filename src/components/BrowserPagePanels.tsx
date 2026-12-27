@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Pencil, Star, X } from "lucide-react";
 import { BrowserDialog } from "./BrowserSurfaces";
+import type { TabPlacement } from "./BrowserTabRail";
 import { arrangementTiles, type BrowserLayout, type BrowserPreset } from "../lib/browserLayout";
 
 const arrangements: { preset: BrowserPreset; count: number; label: string }[] = [
@@ -24,10 +25,13 @@ export function BrowserLayoutDialog({ layout, available, tabs = [], activeBrowse
   </BrowserDialog>;
 }
 
-export function BrowserPreferencesDialog({ selectionActions, onSelectionActions, onClose }: {
-  selectionActions: boolean; onSelectionActions: (value: boolean) => void; onClose: () => void;
+export function BrowserPreferencesDialog({ tabsAt, onTabsAt, selectionActions, onSelectionActions, onClose }: {
+  tabsAt: TabPlacement; onTabsAt: (value: TabPlacement) => void; selectionActions: boolean; onSelectionActions: (value: boolean) => void; onClose: () => void;
 }) {
   return <BrowserDialog title="Browsing preferences" onClose={onClose}>
+    <div className="rb-setting"><span>Tabs<small>Down the left side, or across the top with their titles.</small></span><div className="rb-provider-seg" role="group" aria-label="Tabs">
+      {(["left", "top"] as const).map((at) => <button key={at} type="button" aria-pressed={tabsAt === at} onClick={() => onTabsAt(at)}>{at === "left" ? "Left" : "Top"}</button>)}
+    </div></div>
     <label className="rb-setting"><span>Actions on selected text<small>Show shortcuts to discuss, explain or save text when you select it on a page.</small></span><input type="checkbox" checked={selectionActions} onChange={(e) => onSelectionActions(e.target.checked)}/></label>
   </BrowserDialog>;
 }

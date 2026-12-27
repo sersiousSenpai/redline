@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import BrowserTabRail from "./BrowserTabRail";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, root: Root;
@@ -118,4 +118,87 @@ it("offers the pages closed together as one entry", () => {
   expect(items.map(item => item.textContent)).toEqual(["Reopen all 3 pages", "P1", "P2", "P3", "Older"]);
   act(() => items[0].click());
   expect(onReopen).toHaveBeenCalledWith(...pages);
+});
+
+describe("on top", () => {
+  const observers: (() => void)[] = [];
+  beforeEach(() => { observers.length = 0; vi.stubGlobal("ResizeObserver", class { constructor(callback: () => void) { observers.push(callback); } observe() {} disconnect() {} }); });
+  const top = (overrides = {}) => mount({ placement: "top", ...overrides });
+  const tab = (i: number) => host.querySelector<HTMLElement>(`[data-tab-id="tab-${i}"]`)!;
+  const press = (node: Element, key: string) => act(() => { node.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+  const openMenu = () => act(() => host.querySelector<HTMLButtonElement>('[aria-label="Tabs menu"]')!.click());
+  const items = () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Tabs menu"] button')];
+  const labels = () => items().map(item => item.querySelector(".rb-menu-label")!.textContent);
+
+  it("is a row of the same tabs with their titles, moved along by its own arrows", () => {
+    const handlers = top(), row = host.querySelector<HTMLElement>('[role="tablist"]')!;
+    expect(host.querySelector(".rb-tab-strip")).not.toBeNull(); expect(host.querySelector(".rb-tab-rail, .rb-rail-resize")).toBeNull();
+    expect(row.getAttribute("aria-orientation")).toBe("horizontal");
+    act(() => tab(0).focus());
+    press(tab(0), "ArrowDown"); expect(handlers.onSelect).not.toHaveBeenCalled();
+    press(tab(0), "ArrowRight"); expect(handlers.onSelect).toHaveBeenLastCalledWith("tab-1"); expect(document.activeElement).toBe(tab(1));
+    press(tab(0), "ArrowLeft"); expect(handlers.onSelect).toHaveBeenLastCalledWith("tab-2");
+    press(tab(2), "Delete"); expect(handlers.onCloseTab).toHaveBeenLastCalledWith("tab-2");
+    act(() => tab(1).dispatchEvent(new MouseEvent("auxclick", { button: 1, bubbles: true }))); expect(handlers.onCloseTab).toHaveBeenLastCalledWith("tab-1");
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="New tab"]')!.click()); expect(handlers.onNewTab).toHaveBeenCalledOnce();
+  });
+  it("wears every mark the rail does", () => {
+    top({ acting: new Set(["tab-0"]), loading: new Set(["tab-1"]), suspended: new Set(["tab-2"]), tileBadges: { "page-2": 2 }, sounds: { "browser-tab-1": { playing: true, muted: false } } });
+    expect([0, 1, 2].map(i => tab(i).dataset.status)).toEqual(["working", "working", "suspended"]);
+    // The page's own loading takes the icon's place; the agent's work does not.
+    expect([0, 1].map(i => tab(i).hasAttribute("data-agent-acting"))).toEqual([true, false]);
+    expect(tab(2).querySelector('[aria-label="Tile 2"]')).not.toBeNull(); expect(tab(1).querySelector('[aria-label="Mute Second"]')).not.toBeNull();
+    expect(tab(1).title).toBe("2 · Second\nhttps://page1.test");
+    top({ failed: { "tab-1": "Could not connect" } }); expect(tab(1).querySelector(".rb-needs-dot")).not.toBeNull();
+  });
+  it("keeps the ordering and Recently closed in the menu at its end", () => {
+    const onReopen = vi.fn(), closed = [1, 2].map(n => ({ url: `https://${n}.test`, title: `P${n}`, at: 9 }));
+    top(); openMenu(); expect(labels()).toEqual(["In order", "Organized"]); expect(document.querySelector('[role="menu"]')!.textContent).toContain("Nothing closed yet");
+    const handlers = top({ closed, onReopen }); expect(labels()).toEqual(["In order", "Organized", "Reopen all 2 pages", "P1", "P2"]);
+    expect(items().slice(0, 2).map(item => item.getAttribute("aria-checked"))).toEqual(["true", "false"]);
+    act(() => items()[1].click()); expect(handlers.onMode).toHaveBeenCalledWith(true); expect(items()).not.toHaveLength(0);
+    act(() => items()[2].click()); expect(onReopen).toHaveBeenCalledWith(...closed); expect(items()).toHaveLength(0);
+  });
+  it("lists the groups in the menu, and one folded away leaves its name in the row", () => {
+    const groups = [{ id: "a", name: "Docs", browseIds: ["page-2"] }, { id: "b", name: "News", browseIds: ["page-0", "page-1"], collapsed: true }];
+    const handlers = top({ organized: true, groups });
+    // In the groups' order, parted by a rule; the selected page is never folded away.
+    expect([...host.querySelectorAll<HTMLElement>("[data-tab-id]")].map(node => node.dataset.tabId)).toEqual(["tab-2", "tab-0"]);
+    expect(host.querySelectorAll(".rb-rail-rule")).toHaveLength(1);
+    const names = [...host.querySelectorAll<HTMLButtonElement>(".rb-group-title")]; expect(names.map(name => name.textContent)).toEqual(["News2"]);
+    act(() => names[0].click()); expect(handlers.onToggleGroup).toHaveBeenLastCalledWith("b");
+    openMenu(); expect(labels()).toEqual(["In order", "Organized", "Organize", "Docs", "News"]);
+    expect(items().slice(3).map(item => item.getAttribute("aria-expanded"))).toEqual(["true", "false"]);
+    act(() => items()[3].click()); expect(handlers.onToggleGroup).toHaveBeenLastCalledWith("a"); expect(items()).toHaveLength(5);
+    act(() => items()[2].click()); expect(handlers.onOrganize).toHaveBeenCalledOnce(); expect(items()).toHaveLength(0);
+  });
+  it("a session's own pages lead, with a rule before the rest", () => {
+    const owned = [{ ...tabs[0], owner: "plan:s2" }, { ...tabs[1], owner: "plan:s1" }, tabs[2]];
+    top({ tabs: owned, owner: "plan:s1" });
+    expect([...host.querySelectorAll<HTMLElement>("[data-tab-id]")].map(node => node.dataset.tabId)).toEqual(["tab-1", "tab-0", "tab-2"]);
+    expect(host.querySelector('[data-owner-group="others"] .rb-rail-rule')).not.toBeNull(); expect(host.querySelector(".rb-owner-title")).toBeNull();
+    top({ tabs: owned, owner: "plan:s9" }); expect(host.querySelector(".rb-rail-rule")).toBeNull();
+  });
+  it("scrolls the selected tab into view when it changes or the row is resized, not when another closes", () => {
+    const scrollTo = vi.fn(); let width = 200;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      const i = this.dataset.tabId ? Number(this.dataset.tabId.slice(4)) : -1, left = i < 0 ? 0 : i * 122, w = i < 0 ? width : 120;
+      return { left, right: left + w, width: w, top: 0, bottom: 30, height: 30 } as DOMRect;
+    });
+    Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value: scrollTo });
+    try {
+      top(); expect(scrollTo).not.toHaveBeenCalled();
+      top({ activeId: "tab-2" }); expect(scrollTo).toHaveBeenCalledTimes(1); expect(scrollTo.mock.calls[0][0].left).toBe(364 + 28 - 200);
+      scrollTo.mockClear(); top({ activeId: "tab-2", tabs: [tabs[0], tabs[2]] }); expect(scrollTo).not.toHaveBeenCalled();
+      width = 150; act(() => observers.forEach(resized => resized())); expect(scrollTo).toHaveBeenCalled();
+    } finally { vi.restoreAllMocks(); delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo; }
+  });
+  it("holds the tabs at their width while the pointer closes them, and lets go when it leaves", () => {
+    const handlers = top(), row = host.querySelector<HTMLElement>(".rb-tabs")!, held = () => row.style.getPropertyValue("--rb-tab-w");
+    const close = (detail: number) => act(() => { tab(1).querySelector(".rb-tab-close")!.dispatchEvent(new MouseEvent("click", { bubbles: true, detail })); });
+    close(0); expect(handlers.onCloseTab).toHaveBeenCalledWith("tab-1"); expect(held()).toBe("");
+    close(1); expect(held()).toBe("0px");
+    act(() => { host.querySelector(".rb-tab-strip")!.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, relatedTarget: document.body })); });
+    expect(held()).toBe("");
+  });
 });
