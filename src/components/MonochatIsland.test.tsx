@@ -174,6 +174,18 @@ describe("the door", () => {
     expect(css).toMatch(/\.rl-frontdoor-return\[data-leaving\] \{ pointer-events: none; animation: rl-return-out 120ms ease-in forwards; \}/);
   });
 
+  // At rest it kept the open door's layer, so the composer and the recents
+  // drew over the Settings menu and every dialog opened from Home.
+  it("resting, the door is under every menu and dialog; open or closing, it covers them", () => {
+    const css = readFileSync(join(process.cwd(), "src/components/MonochatIsland.css"), "utf8");
+    const rest = /^\.rl-frontdoor-focus \{[^}]*z-index: (\d+)/m.exec(css);
+    const open = /^\.rl-frontdoor-focus\[data-open="true"\], \.rl-frontdoor-focus\[data-closing\] \{ z-index: (\d+)/m.exec(css);
+    // Tailwind's z-50 is the menus' and the dialogs'.
+    expect(Number(rest![1])).toBeGreaterThan(0);
+    expect(Number(rest![1])).toBeLessThan(50);
+    expect(Number(open![1])).toBeGreaterThan(50);
+  });
+
   it("preserves the front door when a menu consumes Escape", async () => {
     await render();
     await summon();
@@ -630,8 +642,9 @@ describe("the door's flights", () => {
   });
 
   // The plate: a sidebar on the left, the header above; jsdom's window is
-  // 1024 × 768, so the plate's free area is centred 130 px right of the
-  // window's centre and 14 px below it.
+  // 1024 × 768. The plate itself hasn't landed, so its free area is taken to
+  // start under the tab strip (34): centred 130 px right of the window's
+  // centre and 31 px below it.
   const PLATE = { ".rl-app-header": [0, 0, 1024, 28], ".rl-doc-column": [260, 28, 764, 740] } as Record<string, [number, number, number, number]>;
 
   it("engaged on the plate, the box glides to the window's centre once the press lets go — transform only", async () => {
@@ -640,11 +653,11 @@ describe("the door's flights", () => {
     await render(<Harness landing/>);
     const layer = host.querySelector<HTMLElement>(".rl-frontdoor-focus")!;
     // The paper rests as the plate's rect, to spread from it.
-    expect(layer.style.getPropertyValue("--fd-paper-from")).toBe(`translate(260px, 28px) scale(${764 / 1024}, ${740 / 768})`);
+    expect(layer.style.getPropertyValue("--fd-paper-from")).toBe(`translate(260px, 62px) scale(${764 / 1024}, ${706 / 768})`);
     await pointer(main(), "pointerdown", { button: 0 });
     const flight = calls.filter(call => call.element === room());
     expect(flight).toHaveLength(1);
-    expect(flight[0].frames).toEqual([{ transform: "translate3d(130px, 14px, 0)" }, { transform: "none" }]);
+    expect(flight[0].frames).toEqual([{ transform: "translate3d(130px, 31px, 0)" }, { transform: "none" }]);
     expect(flight[0].options).toEqual({ duration: 340, easing: "cubic-bezier(.2,.8,.2,1)" });
     // Held at its start under the pressed pointer: the box never moves under it.
     const glide = flight[0].animation;
@@ -664,7 +677,7 @@ describe("the door's flights", () => {
     await key(main(), { key: "Escape" });
     expect(pose()).toBe("entry");
     const home = calls.filter(call => call.element === room());
-    expect(home.map(call => [call.frames, call.options])).toEqual([[[{ transform: "translate3d(-130px, -14px, 0)" }, { transform: "none" }], { duration: 300, easing: "cubic-bezier(.2,.8,.2,1)" }]]);
+    expect(home.map(call => [call.frames, call.options])).toEqual([[[{ transform: "translate3d(-130px, -31px, 0)" }, { transform: "none" }], { duration: 300, easing: "cubic-bezier(.2,.8,.2,1)" }]]);
     expect(layer.hasAttribute("data-closing")).toBe(false);
   });
 
@@ -772,7 +785,7 @@ describe("the door's flights", () => {
     // Not held: it plays — after the welcome's 160 ms fade is down to a
     // tenth, so the headline and recents recede in place rather than ride
     // along with the box. Held at its start meanwhile; 440 ms in all.
-    expect(flight[0].frames).toEqual([{ transform: "translate3d(130px, 14px, 0)" }, { transform: "none" }]);
+    expect(flight[0].frames).toEqual([{ transform: "translate3d(130px, 31px, 0)" }, { transform: "none" }]);
     expect(flight[0].options).toEqual({ duration: 340, easing: "cubic-bezier(.2,.8,.2,1)", delay: 100, fill: "backwards" });
     expect(zoomed()).toBe(true);
   });

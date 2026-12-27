@@ -370,7 +370,7 @@ import { createWorkbenchStore, useWorkbench } from "./workbench/store";
 import { bootToHome, migrateToWorkbenchOnce, persistWorkbench, readWorkbench, retireLegacyKeys } from "./workbench/persist";
 import { useDraftPaneSync } from "./workbench/useDraftPaneSync";
 import { captureWorkLaunchOrigin, launchedWorkAction, mintedDraftAction, type WorkLaunchOrigin } from "./workbench/workLaunch";
-import { activePanes, doorLands, findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectFocusedDoorDestination, selectLayoutKey, selectStageView, selectTabCompanion, selectVisibleCompanion, shownPanes, tileOf } from "./workbench/view";
+import { activePanes, doorLands, findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectDrawerCovers, selectFocusedDoorDestination, selectLayoutKey, selectStageView, selectTabCompanion, selectVisibleCompanion, shownPanes, tileOf } from "./workbench/view";
 import { needsYouTerminals, terminalStatus, wallStatus } from "./workbench/status";
 import type { NeedReason } from "./lib/sessionGroups";
 import { HOME_KEY, activeSessionOf, activeTabOf, layoutMinWidth, tabMinWidth, isDocumentKind, isSplit, launchIdOf, launchKey, paneIdsOf, planKey, sessionIdOf, singletonHolder, type AnyPane, type PaneInit, type PaneKind, type SessionKey, type WorkbenchState } from "./workbench/model";
@@ -2926,6 +2926,7 @@ function App() {
   const [fullCanvas, setFullCanvas] = usePersistedState("redline.fullCanvas", false);
   const [canvasDrawer, setCanvasDrawer] = usePersistedState("redline.canvasDrawer", { open: false, maximized: false });
   const canvasDrawerOpen = useWorkbench(wb, state => !!state.drawer?.open);
+  const drawerCovers = useWorkbench(wb, selectDrawerCovers);
   useEffect(() => { if (fullCanvas && canvasDrawerOpen) setFullCanvas(false); }, [fullCanvas, canvasDrawerOpen, setFullCanvas]);
   const exitFullCanvas = useCallback(() => {
     setFullCanvas(false);
@@ -10662,7 +10663,7 @@ function App() {
         clearanceKey={`${bootAnimating}`}
         // The door rests on the focused door pane, wherever it sits in the
         // tab's tree and whatever else the tab shows (`doorLands`).
-        landing={doorLands(view) && shellReady && !joinedActive}
+        landing={doorLands(view) && shellReady && !joinedActive && !drawerCovers}
         surfaceKey={doorNavKey}
         plateKey={wbLayoutKey}
         onVisibilityChange={setDoorVisible}

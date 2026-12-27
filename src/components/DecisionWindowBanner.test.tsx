@@ -56,11 +56,9 @@ describe("the decision countdown", () => {
     expect(document.activeElement).toBe(before);
     // Above the door's layer (D27 took the pill's dock and its card).
     const island = readFileSync(join(process.cwd(), "src/components/MonochatIsland.css"), "utf8");
-    for (const selector of [".rl-frontdoor-focus"]) {
-      const rule = new RegExp(`^\\${selector} \\{[^}]*z-index: (\\d+)`, "m").exec(island);
-      expect(rule, selector).not.toBeNull();
-      expect(RAISED_Z).toBeGreaterThan(Number(rule![1]));
-    }
+    const open = /^\.rl-frontdoor-focus\[data-open="true"\][^{]*\{ z-index: (\d+)/m.exec(island);
+    expect(open).not.toBeNull();
+    expect(RAISED_Z).toBeGreaterThan(Number(open![1]));
     // Never over a toast, though: one placed at the top would hide under it.
     // Level is enough, because App mounts the toast after the banner.
     const toast = /^\.rl-toast \{[^}]*z-index: (\d+)/m.exec(readFileSync(join(process.cwd(), "src/styles.css"), "utf8"));

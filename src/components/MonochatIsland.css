@@ -3,7 +3,10 @@
    opens. Its layer is fixed: it adds no height and never moves the footer.
    The footer pill and its compact card went with D27; the compact composer
    lives on as the chat pane's own (`.rl-compact-composer`, ChatWorkbench.css). */
-.rl-frontdoor-focus { position: fixed; inset: 0; z-index: 55; display: flex; align-items: center; justify-content: center; pointer-events: none; visibility: hidden; }
+.rl-frontdoor-focus { position: fixed; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; pointer-events: none; visibility: hidden; }
+/* At rest it is part of the page it sits on: over the plate, under every menu
+   and dialog (50). Only the open door, and one on its way out, covers them. */
+.rl-frontdoor-focus[data-open="true"], .rl-frontdoor-focus[data-closing] { z-index: 55; }
 /* Closing, the door stays painted while it fades — inert and see-through to
    the pointer from its first frame (MonochatIsland). */
 .rl-frontdoor-focus[data-visible="true"], .rl-frontdoor-focus[data-closing] { visibility: visible; }

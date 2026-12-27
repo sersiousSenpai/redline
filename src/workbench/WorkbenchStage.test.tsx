@@ -570,10 +570,10 @@ describe("a door at rest in a split (W5)", () => {
 // box, focused it showed nothing.
 describe("a focused door in a split has the composer (W5 fix)", () => {
   const rect = (left: number, top: number, width: number, height: number) => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
-  const mountWithIsland = async () => {
+  const mountWithIsland = async ({ stageLater = false } = {}) => {
     const { DoorPane } = await import("./panes/door");
     const { MonochatIsland } = await import("../components/MonochatIsland");
-    const { doorLands, selectStageView } = await import("./view");
+    const { doorLands, selectDrawerCovers, selectStageView } = await import("./view");
     const { useWorkbench } = await import("./store");
     const render = (pane: AnyPane, ctx: { visible: boolean; focused: boolean; active: boolean }) =>
       pane.kind === "door"
@@ -583,8 +583,9 @@ describe("a focused door in a split has the composer (W5 fix)", () => {
     // focused plate.
     function Island() {
       const view = useWorkbench(store, selectStageView);
+      const covered = useWorkbench(store, selectDrawerCovers);
       return (
-        <MonochatIsland landing={doorLands(view)} open={false} onOpenChange={() => {}} context="Front door" plateKey={JSON.stringify(view)}>
+        <MonochatIsland landing={doorLands(view) && !covered} open={false} onOpenChange={() => {}} context="Front door" plateKey={JSON.stringify(view)}>
           <textarea aria-label="Main reply" />
         </MonochatIsland>
       );
@@ -593,7 +594,9 @@ describe("a focused door in a split has the composer (W5 fix)", () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       return this.matches("[data-rl-door-plate]") ? rect(600, 40, 600, 700) : rect(0, 0, 0, 0);
     });
-    await act(async () => root.render(<><WorkbenchStage store={store} renderPane={render} onNewTab={() => {}} /><Island /></>));
+    const draw = (stage: boolean) => act(async () => root.render(<>{stage && <WorkbenchStage store={store} renderPane={render} onNewTab={() => {}} />}<Island /></>));
+    if (stageLater) await draw(false);
+    await draw(true);
   };
   const layer = () => document.querySelector<HTMLElement>(".rl-frontdoor-focus")!;
   const plates = () => [...host.querySelectorAll<HTMLElement>(".rl-wb-tab-body:not([data-hidden]) [data-rl-door-plate]")];
@@ -611,6 +614,31 @@ describe("a focused door in a split has the composer (W5 fix)", () => {
     expect(layer().getAttribute("aria-hidden")).not.toBe("true");
     expect(layer().querySelector('[aria-label="Main reply"]')).not.toBeNull();
     expect(layer().style.getPropertyValue("--fd-rest-left")).toBe("600px");
+  });
+
+  // The stage is a lazy chunk: the plate used to land after the island had
+  // measured, so it kept the whole column's rect, and the terminal drawer
+  // opened under the door's composer.
+  it("a plate that lands after the island is measured, then watched", async () => {
+    const watched = new Set<Element>();
+    vi.stubGlobal("ResizeObserver", class {
+      observe(e: Element) { watched.add(e); }
+      unobserve(e: Element) { watched.delete(e); }
+      disconnect() { watched.clear(); }
+    });
+    await mountWithIsland({ stageLater: true });
+    expect(layer().style.getPropertyValue("--fd-rest-left")).toBe("600px");
+    expect([...watched]).toContain(plates()[0]);
+  });
+
+  it("a maximized terminal drawer has the stage: the door leaves it, and comes back", async () => {
+    await mountWithIsland();
+    await act(async () => store.dispatch({ type: "drawer", open: true }));
+    expect(layer().dataset.landed).toBe("true");
+    await act(async () => store.dispatch({ type: "drawer", maximized: true }));
+    expect(layer().dataset.landed).toBeUndefined();
+    await act(async () => store.dispatch({ type: "drawer", maximized: false }));
+    expect(layer().dataset.landed).toBe("true");
   });
 
   it("a door split down under a browser (⌘⇧D), and one beside it: focused, each gets the island; at rest, its box", async () => {

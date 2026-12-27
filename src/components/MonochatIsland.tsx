@@ -260,7 +260,7 @@ export function MonochatIsland({ open, onOpenChange, handoff = false, landing = 
     // The flow shell's stage names its own rect (`data-rl-door-plate`), and
     // that rect is the whole of the free area: its stage already sits between
     // the top bar, the sidebar and whatever is below.
-    // Found here for the observer, and again on every measure: a plate whose
+    // Found again on every measure: a plate whose
     // tab unmounted (a set switch, a closed door tab) measures as all zeros,
     // and a fit taken from it would leave the next door tab blank.
     const findPlate = () => {
@@ -268,9 +268,18 @@ export function MonochatIsland({ open, onOpenChange, handoff = false, landing = 
       const stage = found?.isConnected ? found : null;
       return { stage, plate: stage ?? document.querySelector<HTMLElement>(".rl-doc-column") };
     };
-    const { plate: observed } = findPlate();
+    let observed: HTMLElement | null = null;
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => position());
     const position = () => {
       const { stage, plate } = findPlate();
+      // The plate is drawn by a lazy chunk, so it can land after this did.
+      // Watching the column instead would miss what shrinks the plate alone:
+      // the terminal drawer.
+      if (plate !== observed) {
+        if (observed) observer?.unobserve(observed);
+        if (plate) observer?.observe(plate);
+        observed = plate;
+      }
       // Keep the existing title-bar reach without covering conversation
       // content. Only transparent hit regions use this measurement. The
       // room's box is read without its transform: an observer can land
@@ -284,7 +293,9 @@ export function MonochatIsland({ open, onOpenChange, handoff = false, landing = 
       // keeps at rest on the empty plate, and as where its paper spreads from
       // and its box glides from when it is engaged there.
       const stageRect = stage?.getBoundingClientRect();
-      const areaTop = stageRect ? stageRect.top : header?.getBoundingClientRect().bottom ?? 0;
+      // Until the plate lands, where it will: under the top bar (38) and the
+      // tab strip (34), so the door doesn't hop as they arrive.
+      const areaTop = stageRect ? stageRect.top : (header?.getBoundingClientRect().bottom ?? 38) + 34;
       const areaBottom = stageRect ? stageRect.bottom : window.innerHeight;
       layer.current?.style.setProperty("--fd-rest-top", `${Math.max(0, areaTop)}px`);
       layer.current?.style.setProperty("--fd-rest-bottom", `${Math.max(0, window.innerHeight - areaBottom)}px`);
@@ -301,11 +312,14 @@ export function MonochatIsland({ open, onOpenChange, handoff = false, landing = 
       setFit(areaRight - areaLeft < MIN_LANDING_WIDTH ? "none" : landingFit(areaBottom - areaTop));
     };
     position();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(position);
     if (header) observer?.observe(header);
-    if (observed) observer?.observe(observed);
     window.addEventListener("resize", position);
-    return () => { observer?.disconnect(); window.removeEventListener("resize", position); };
+    window.addEventListener("redline:door-plate", position);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", position);
+      window.removeEventListener("redline:door-plate", position);
+    };
   }, [surfaceKey, clearanceKey, open, landing, plateKey]);
 
   useEffect(() => { onVisibilityChange?.(visible); }, [visible, onVisibilityChange]);
