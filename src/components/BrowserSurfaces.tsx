@@ -48,8 +48,10 @@ function containKeys(event: React.KeyboardEvent, close: () => void) {
   }
 }
 
-export function BrowserPopover({ anchor, title, onClose, children, menu = true, width = 272 }: {
+export function BrowserPopover({ anchor, title, onClose, children, menu = true, width = 272, start = false }: {
   anchor: RefObject<HTMLElement | null>; title: string; onClose: () => void; children: ReactNode; menu?: boolean; width?: number;
+  /** Opens rightwards from the anchor's left edge, not leftwards from its right. */
+  start?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState({ left: 16, top: 64 });
@@ -61,7 +63,7 @@ export function BrowserPopover({ anchor, title, onClose, children, menu = true, 
       if (!rect || !trigger?.isConnected) return;
       const maxWidth = Math.min(width, window.innerWidth - 32);
       const height = ref.current?.getBoundingClientRect().height ?? 0;
-      const next = { left: Math.max(16, Math.min(rect.right - maxWidth, window.innerWidth - maxWidth - 16)), top: Math.max(48, Math.min(rect.bottom + 8, window.innerHeight - height - 16)) };
+      const next = { left: Math.max(16, Math.min(start ? rect.left : rect.right - maxWidth, window.innerWidth - maxWidth - 16)), top: Math.max(48, Math.min(rect.bottom + 8, window.innerHeight - height - 16)) };
       setPosition((previous) => previous.left === next.left && previous.top === next.top ? previous : next);
     };
     place();
@@ -71,7 +73,7 @@ export function BrowserPopover({ anchor, title, onClose, children, menu = true, 
     window.addEventListener("resize", place);
     window.addEventListener("scroll", place, true);
     return () => { observer.disconnect(); window.removeEventListener("resize", place); window.removeEventListener("scroll", place, true); };
-  }, [anchor, width]);
+  }, [anchor, width, start]);
   useLayoutEffect(() => {
     const trigger = anchor.current, panel = ref.current;
     if (panel) (visibleTabbables(panel)[0] ?? panel).focus();

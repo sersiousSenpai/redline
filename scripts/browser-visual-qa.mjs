@@ -105,7 +105,7 @@ try {
     await cdp.evaluate("window.__qa.setSurface('browser')"); await settle();
     check(`${size}: portal reattaches without remount`, await cdp.evaluate("window.__qaDraft === document.querySelector('[data-chat-composer] textarea') && window.__qaDraft.value === window.__qaDraftValue && window.__qa.host.parentElement.dataset.surfaceSlot === 'browser-chat'"));
     await cdp.evaluate("window.__qa.setChatKind('browser')"); await settle();
-    // The page chat as an agent-IDE panel: one header row, the user's
+    // The page chat as an agent-IDE panel: a two-row header, the user's
     // messages as cards with their chips, replies with their work rows, one
     // live line, a rail of live state and one composer capsule
     // (src/lib/browserChat, BC-34 and BC-38 to BC-41).
@@ -115,7 +115,7 @@ try {
       const pad = getComputedStyle(thread);
       return {
         headerHeight: header.getBoundingClientRect().height, headerNext: header.nextElementSibling === thread,
-        headerButtons: [...header.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')), context: header.querySelector('.rb-thread-context').textContent,
+        headerButtons: [...header.querySelectorAll('button')].map((b) => b.getAttribute('aria-label')).filter(Boolean), context: header.querySelector('.rb-thread-context').textContent, repo: header.querySelector('.rl-composer-chip').textContent,
         cardWidth: card.getBoundingClientRect().width, threadWidth: thread.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight),
         chips: [...thread.querySelectorAll('[data-user-turn] .rb-chip')].map((c) => c.dataset.kind),
         // The screenshot's picture never loads here: its box is all there is.
@@ -131,7 +131,7 @@ try {
         targets: [...chat.querySelectorAll('[data-browser-chat-composer] button, [data-browser-chat-header] button, [data-browser-chat-rail] button')].map((b) => { const r = b.getBoundingClientRect(); return Math.min(r.width, r.height); }),
       };
     })()`);
-    check(`${size}: page chat header is one row naming what it follows`, chat.headerNext && chat.headerHeight <= 52 && JSON.stringify(chat.headerButtons) === JSON.stringify(["Linked mode", "Conversation actions", "Close discussion"]) && chat.context.includes("On tab 1 — Research overview") && !chat.context.includes("Following"), chat);
+    check(`${size}: page chat header names the page and the repo, with its ways out`, chat.headerNext && chat.headerHeight <= 72 && JSON.stringify(chat.headerButtons) === JSON.stringify(["Keep on this tab", "Conversation actions", "Close discussion", "Choose project"]) && chat.context === "On tab 1 — Research overview" && chat.repo === "atlas", chat);
     check(`${size}: the user's messages are full-width cards carrying their chips`, chat.cardWidth >= chat.threadWidth - 1 && chat.chips.includes("quote") && chat.chips.includes("element"), chat);
     check(`${size}: a screenshot keeps the box of its size before the picture paints`, chat.pictureRatio !== null && Math.abs(chat.pictureRatio - 800 / 1200) < 0.02, chat.pictureRatio);
     check(`${size}: replies keep their steps as rows, reads folded and actions named`, ["Explored 2 pages, 1 search", "Clicked “Start free trial” · tab 1", "Stopped — you took over the page · tab 1"].every((r) => chat.rows.includes(r)) && JSON.stringify(chat.weights) === JSON.stringify(["500", "400"]) && chat.rowHeights.length === 1 && chat.rowHeights[0] <= 26, chat);
@@ -150,7 +150,7 @@ try {
     await click('[aria-label="Conversation actions"]'); check(`${size}: conversation menu bounded`, (await bounds('[role="menu"]'))?.within);
     const actions = await cdp.evaluate("[...document.querySelector('[role=menu]').children].map(e=>e.textContent.trim())");
     // …and, under them, what the thread has spent.
-    check(`${size}: the conversation menu holds the chat switch and the rest`, JSON.stringify(actions.slice(0, 5)) === JSON.stringify(["Open this tab’s own chat", "Start a research mission", "Text sizeA−A+", "Show the raw stream", "Clear history"]) && actions.length === 6 && /tok/.test(actions[5]), actions);
+    check(`${size}: the conversation menu holds the rest`, JSON.stringify(actions.slice(0, 4)) === JSON.stringify(["Start a research mission", "Text sizeA−A+", "Show the raw stream", "Clear history"]) && actions.length === 5 && /tok/.test(actions[4]), actions);
     await screenshot(`${size}-conversation-actions`); await key("Escape", "Escape", 27);
     for (const [pill, tray] of [["[data-mission]", "mission"], ["[data-browser-chat-rail] .rb-rail-row button:not([data-mission]):not(.rl-queue-pill):not([data-jump])", "tasks"], [".rl-queue-pill", "queue"]]) {
       const threadBefore = await bounds("[data-browser-chat-messages]");
@@ -185,7 +185,7 @@ try {
         const frame = document.querySelector('[data-browser-chat]'), probe = document.createElement('span');
         probe.style.color = 'var(--color-ink-muted)'; probe.textContent = 'x'; frame.append(probe);
         const out = { "muted ink": ratio(probe) }; probe.remove();
-        for (const [name, sel] of [["row verb", ".rb-work-verb"], ["row object", ".rb-work-object"], ["header context", ".rb-chat-title span:last-child"], ["chip", "[data-user-turn] .rb-chip-label"], ["rail pill", ".rb-rail-pill"], ["tray text", "[data-tray] .rb-tray-more"], ["model", ".rb-harness-chip[data-quiet] span"], ["live line", "[data-reply='live'] [role=status]"], ["card text", "[data-user-turn] .rl-md"]]) {
+        for (const [name, sel] of [["row verb", ".rb-work-verb"], ["row object", ".rb-work-object"], ["header context", ".rb-chat-where span"], ["chip", "[data-user-turn] .rb-chip-label"], ["rail pill", ".rb-rail-pill"], ["tray text", "[data-tray] .rb-tray-more"], ["model", ".rb-harness-chip[data-quiet] span"], ["live line", "[data-reply='live'] [role=status]"], ["card text", "[data-user-turn] .rl-md"]]) {
           const el = document.querySelector('[data-browser-chat] ' + sel); out[name] = el ? ratio(el) : null;
         }
         return out;

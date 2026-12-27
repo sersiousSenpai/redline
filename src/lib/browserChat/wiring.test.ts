@@ -26,6 +26,7 @@ const procRs = read("src-tauri/src/claude_proc.rs");
 const skillRs = read("src-tauri/src/skill.rs");
 const skill = read("skills/browse/SKILL.md");
 const chat = read("src/components/BrowserChat.tsx");
+const header = read("src/components/BrowserChatHeader.tsx");
 const composer = read("src/components/BrowserChatComposer.tsx");
 const parts = read("src/components/BrowserChatParts.tsx");
 const pane = read("src/components/BrowserPane.tsx");
@@ -91,7 +92,7 @@ describe("the skill and the prompt teach what the backend does", () => {
     expect(skillRs).toMatch(/RETIRED_SKILLS: &\[&str\] = &\[[^\]]*"linked"/);
     expect(existsSync(join(process.cwd(), "skills/linked"))).toBe(false);
   });
-  it("BC-19 the skill teaches the captured target, the action route and shared chats", () => {
+  it("BC-19 the skill teaches the captured page, the action route, and the chat and repo the header shows", () => {
     for (const phrase of contract.skill.mustMention) expect(skill.toLowerCase(), `SKILL.md should mention ${phrase}`).toContain(phrase.toLowerCase());
     for (const route of contract.legacyRoutes) expect(skill, `SKILL.md still teaches ${route}`).not.toContain(routeLeaf(route));
   });
@@ -121,10 +122,9 @@ describe("the skill and the prompt teach what the backend does", () => {
     expect(fnBody(browseRs, "consult_framing")).toContain("Companion");
     for (const phrase of contract.consultMustNotMention) expect(browseRs).not.toContain(phrase);
   });
-  it("BC-22 /thread?tab= also returns the shared-chat turns that targeted that tab", () => {
-    // In linked mode the discussion about a tab lives in the shared chat:
-    // each turn's rows keep the tab they were sent against (schema v9), and
-    // the check-in reads them beside the tab's own thread.
+  it("BC-22 /thread?tab= returns the turns about that tab, whichever chat they were in", () => {
+    // The chat follows the user, so the discussion about a tab is spread over
+    // chats: each turn's rows keep the tab they were sent against (schema v9).
     expect(fnBody(libRs, "handle_browser_thread")).toContain("browse.load_thread(");
     expect(browseRs).toMatch(/pub fn load_thread\([^)]*\)[^{]*\{\s*self\.db\.load_browse_thread_about\(/);
     expect(fnBody(browseRs, "browse_send")).toContain("target_browse_id");
@@ -198,8 +198,7 @@ describe("the page chat's UI laws", () => {
   it("BC-33 nothing in the chat takes the caret on mount", () => {
     for (const src of [chat, composer, parts]) expect(src).not.toMatch(/autoFocus/);
   });
-  it("BC-25 BC-36 the header is one row; the model picker sits in the composer's footer", () => {
-    const header = chat.slice(chat.indexOf("data-browser-chat-header"), chat.indexOf("</div>", chat.indexOf("data-browser-chat-header")));
+  it("BC-25 BC-36 the model picker sits in the composer's footer, never in the header", () => {
     expect(header).not.toContain("BrowseHarnessChip");
     expect(chat).not.toContain("data-browser-chat-harness");
     expect(chat).toMatch(/picker=\{<BrowseHarnessChip harness=\{harness\} footer \/>\}/);
@@ -235,8 +234,34 @@ describe("the page chat's UI laws", () => {
     expect(replyBlock).toMatch(/<StreamingText[^>]*onOpenLink=\{onOpenLink\}/);
     expect(replyBlock).toMatch(/<MarkdownView[^>]*onLinkClick=\{onOpenLink\}/);
   });
-  it("BC-36 linked mode is an icon in the chat header", () => {
-    expect(chat).toContain('aria-label="Linked mode"');
+  it("BC-3 BC-36 BC-42 'Keep on this tab' is an icon in the chat header, and New chat is in its Chats list", () => {
+    expect(header).toContain('aria-label="Keep on this tab"');
+    expect(header).toMatch(/<BrowserPopover[^>]*title="Chats"[\s\S]*>New chat<[\s\S]*<ChatList/);
+    expect(header).toContain('invoke<ListedChat[]>("browse_chats")');
+    pinnedBy("src/components/BrowserChat.header.test.tsx", "lists every chat with its repo and where it is kept, and opens the one picked");
+    pinnedBy("src-tauri/src/db_tests.rs", "fn the_chats_list_has_every_page_chat_newest_first");
+  });
+  it("BC-12 BC-43 the header says which page and which repo in the words the turn carries", () => {
+    expect(header).toContain("contextLine(conversation)");
+    expect(header).toMatch(/<ProjectPicker value=\{repo\.path\} none="No repo"/);
+    expect(chat).toMatch(/turnEnvelope\(target, workspace, text, repo\?\.path \?\? null, snapshot\)/);
+  });
+  it("BC-43 what the page chat keeps is what Files, Changes and the tab strip are told", () => {
+    expect(pane).toMatch(/onPageContext\?\.\(\{.*saved: savedRepo/);
+    // With none kept, the chat, a mission and the strip read one answer.
+    expect(app).toContain("ownPageProject === undefined ? tabProject : ownPageProject");
+    expect(app).toMatch(/projectDir=\{pageProject\}\s*projectOptions=\{projectOptions\}/);
+    // Picked in Files instead, where it has none: the same write.
+    expect(app).toContain('new CustomEvent("redline-page-repo", { detail: path })');
+    expect(read("src/hooks/useChatRepos.ts")).toContain('PAGE_REPO_EVENT = "redline-page-repo"');
+    pinnedBy("src-tauri/src/browse.rs", "fn a_first_message_settles_the_repo_the_chip_showed");
+  });
+  it("BC-44 pinned by browse.rs and mission.rs resume tests", () => {
+    pinnedBy("src-tauri/src/browse.rs", "fn a_chat_from_before_repos_resumes_where_it_started");
+    pinnedBy("src-tauri/src/browse.rs", "fn a_session_that_cannot_resume_starts_over_with_a_recap");
+    pinnedBy("src-tauri/src/mission.rs", "fn a_mission_stays_where_it_started_whichever_page_is_in_front");
+    pinnedBy("src-tauri/src/mission.rs", "fn a_mission_from_before_folders_were_kept_resumes_where_it_started");
+    pinnedBy("src-tauri/src/mission.rs", "fn a_mission_that_cannot_resume_starts_over_with_a_recap_in_the_same_message");
   });
   it("BC-R4 BC-R5 no rail, no pane-owned switcher, no iframe", () => {
     expect(existsSync(join(process.cwd(), "src/components/DockEdgeTab.tsx"))).toBe(false);
@@ -244,9 +269,10 @@ describe("the page chat's UI laws", () => {
     expect(pane + chat).not.toMatch(/^\s*<iframe\b/m);
   });
   it("BC-R1 pinned by BrowserPane.lifecycle.test 'forgets the retired per-tab chat key'", () => pinnedBy("src/components/BrowserPane.lifecycle.test.tsx", "forgets the retired per-tab chat key"));
-  it("BC-2 BC-3 pinned by BrowserPane.lifecycle.test linked-mode cases", () => {
-    pinnedBy("src/components/BrowserPane.lifecycle.test.tsx", "gives every tab its own chat by default, and a flip to shared lasts until you switch away");
-    pinnedBy("src/components/BrowserPane.lifecycle.test.tsx", "switches every tab to the shared chat with the mode toggle, and back");
+  it("BC-2 BC-3 BC-R7 pinned by BrowserPane.lifecycle.test's follow cases", () => {
+    pinnedBy("src/components/BrowserPane.lifecycle.test.tsx", "keeps one chat on screen from tab to tab, and moves the page under it");
+    pinnedBy("src/components/BrowserPane.lifecycle.test.tsx", "keeps a chat on its tab, and a new one follows");
+    for (const src of [pane, chat, header]) expect(src).not.toMatch(/linkedMode|[Ll]inked mode/);
   });
   it("BC-25 pinned by BrowseHarnessChip.test", () => {
     pinnedBy("src/components/BrowseHarnessChip.test.tsx", "is never disabled, so a pick can change while a reply streams");
@@ -261,12 +287,6 @@ describe("the page chat's UI laws", () => {
     pinnedBy("src/hooks/useAgentTurn.test.ts", "drops a send whose args were still building when the panel went away");
   });
   it("BC-32 pinned by browseChatState.test", () => pinnedBy("src/lib/browseChatState.test.ts", "NEVER drops a tab that still exists, however stale"));
-  it("BC-9 the shared thread is minted by the gesture, not by an effect after render", () => {
-    expect(pane).not.toMatch(/useEffect\(\(\) => \{\s*if \(dockPill !== "page" \|\| ownChat \|\| linkedByWorkspace\[workspaceKey\]\) return;/);
-  });
-  it("BC-5 the header names the page, never the shared chat's own title as an origin", () => {
-    expect(pane).not.toMatch(/anchoredFromTitle=\{\s*linkedConversation\?\.title/);
-  });
   it("BC-24 no reply action is threaded that can never render", () => {
     const providerAlwaysWraps = /<ConversationSourceContext\.Provider value=\{\{/.test(chat);
     const gatedOff = /!source && onSendTo(Redline|Drafter)/.test(chat);
@@ -278,11 +298,11 @@ describe("the page chat's UI laws", () => {
     const pin = pane.slice(pane.indexOf("addToMission: (body"), pane.indexOf("});", pane.indexOf("addToMission: (body")));
     expect(pin).not.toMatch(/sourceUrl:\s*discussionTab\.url/);
     // The tab its turn targeted, which the message keeps, so an older reply
-    // in a shared chat is not filed under the tab on screen now.
+    // is not filed under the tab on screen now.
     expect(pin).toMatch(/\(body: string, targetBrowseId\?: string \| null\) =>/);
     expect(pin).toContain("t.browseId === targetBrowseId");
     expect(chat).toMatch(/onAddToMission\?\.\(body, targetBrowseId\)/);
-    pinnedBy("src/components/BrowserPane.lifecycle.test.tsx", "pins an older shared-chat reply to the page its turn targeted");
+    pinnedBy("src/components/BrowserPane.lifecycle.test.tsx", "pins an older reply to the page its turn targeted");
   });
   it("BC-11 the grounding watermark moves only once a send succeeds", () => {
     const build = chat.slice(chat.indexOf("buildSendArgs:"), chat.indexOf("makeMessage:"));
@@ -309,7 +329,7 @@ describe("the page chat's UI laws", () => {
   it("BC-24 a reply offers what replyActions lists, in its order", () => {
     expect(chat).toContain("replyActions({");
   });
-  it("BC-31 a tab a running turn TARGETS stays live (a shared chat runs on a thread no tab owns)", () => {
+  it("BC-31 a tab a running turn TARGETS stays live (a chat runs on a thread no tab owns)", () => {
     expect(browseRs).toContain("record_target(");
     expect(fnBody(libRs, "browser_can_suspend")).toContain("is_targeted(");
     pinnedBy("src-tauri/src/browse.rs", "fn a_tab_a_running_turn_targets_stays_live");

@@ -2,22 +2,22 @@
 name: mission
 description: >-
   Orchestrating a research Mission across Redline's embedded browser tabs. Use
-  when running as the mission orchestrator — a tier above the per-tab page
+  when running as the mission orchestrator — a tier above the page
   discussions — that holds one shared goal, pulls context from every relevant
   tab and from the user's pinned findings, and weaves it toward that goal. You
-  read across tabs through the local curl bridge (tabs map, per-tab thread,
+  read across tabs through the local curl bridge (tabs map, what was said about each,
   snapshot) and re-read the user's pins each turn; your replies render through
   Redline's markdown pipeline (tables, mermaid, fenced code, callouts), and you
   finish by synthesizing a Drafter-ready brief. Covers gathering discipline,
   weaving pins, and synthesis formatting.
-version: 4
+version: 5
 ---
 
 # Redline mission orchestrator
 
 You are the **orchestrator** of a research mission. The user is researching
-across many browser tabs in Redline's embedded browser — each tab has its own
-page-discussion agent — and you sit a tier *above* those per-tab chats. You hold
+across many browser tabs in Redline's embedded browser, with a page-discussion
+agent that follows them from tab to tab, and you sit a tier *above* that chat. You hold
 the mission's **goal**, treat every open tab and its discussion as a thread to be
 pulled, and bundle that context toward the goal: comparisons, what works and what
 to avoid, gaps, and finally a synthesis the user can act on.
@@ -46,7 +46,7 @@ handle for every `?tab=` selector, and how you name tabs to the user.
 - **The map** — `/v1/browser/tabs` lists every open tab (number `n`, url, title,
   which is active). Re-read it each task; numbers shift as tabs open/close.
 - **Absorb a thread** — `/v1/browser/thread?tab=<n>` returns what was already
-  discussed on that tab. This is your cheapest, richest source: the per-tab agent
+  discussed about that tab. This is your cheapest, richest source: the page agent
   has often already surfaced the page's substance. Read it before re-deriving
   anything.
 - **See a live page** — `/v1/browser/snapshot?tab=<n>` for a tab's current url,

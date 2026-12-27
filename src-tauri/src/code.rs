@@ -204,6 +204,7 @@ pub(crate) fn is_known_project(db: &Database, repo: &str) -> bool {
         .unwrap_or_default()
         .into_iter()
         .chain(db.companion_project_paths())
+        .chain(db.browse_project_paths())
         .any(|p| {
             p == repo
                 || match (std::fs::canonicalize(&p).ok(), &target) {
@@ -324,6 +325,11 @@ mod tests {
         }).unwrap();
         assert!(is_known_project(&db, "/w/tray"));
         assert!(!is_known_project(&db, "/w/atlas"));
+        // A page chat's counts the same way; its "No repo" is not a path.
+        db.set_browse_project("tab", "/w/loom").unwrap();
+        db.set_browse_project("other", "").unwrap();
+        assert!(is_known_project(&db, "/w/loom"));
+        assert!(!is_known_project(&db, ""));
         // It widens what the user can work on, not what an agent is handed.
         assert!(project_dirs(&db).is_empty());
     }

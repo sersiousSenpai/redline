@@ -32,7 +32,7 @@ vi.mock("./MarkdownView", () => ({ MarkdownView: () => { markdown.renders++; ret
 vi.mock("./StreamingText", () => ({ StreamingText: ({ text, className }: { text: string; className?: string }) => <div className={className}>{text}</div> }));
 import { BrowserChat } from "./BrowserChat";
 import { placeText, targetFor } from "../audio/dictationTarget";
-import { writeSharedDraft } from "../hooks/useSharedDraft";
+import { readSharedDraft, writeSharedDraft } from "../hooks/useSharedDraft";
 import type { ResolvedConversation } from "../lib/browserChat/scope";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -51,14 +51,19 @@ function button(label: string): HTMLButtonElement {
   return match!;
 }
 async function click(label: string) { await act(async () => button(label).click()); }
-/** A tab's own chat on the page it is about, as the structure layer resolves it. */
-const tabChat = (over: Partial<ResolvedConversation> = {}): ResolvedConversation => ({
-  kind: "tab", browseId: "thread", title: "Source page", targetLabel: "browser-page", targetBrowseId: "page", targetTitle: "Source page", targetNumber: 1,
-  scope: "pinned-page", anchoredFrom: null, exception: false, ...over,
+/** The chat that follows the user, on the page in view, as the structure layer
+ *  resolves it. */
+const current = (over: Partial<ResolvedConversation> = {}): ResolvedConversation => ({
+  kind: "current", browseId: "thread", targetLabel: "browser-page", targetBrowseId: "page", targetTitle: "Source page", targetUrl: "https://source.test", targetNumber: 1,
+  scope: "following-tabs", anchoredFrom: null, ...over,
 });
-const sharedChat = (over: Partial<ResolvedConversation> = {}) => tabChat({ kind: "shared", title: "Browser chat", scope: "following-tabs", ...over });
+const kept = (over: Partial<ResolvedConversation> = {}) => current({ kind: "kept", scope: "pinned-page", ...over });
+const PLACES = { kept: {}, elsewhere: [] };
+const REPOS = [{ path: "/w/atlas", name: "atlas", source: "session" as const }, { path: "/w/tray", name: "tray", source: "session" as const }];
+const NO_REPO = { path: null };
+const noop = () => {};
 const chat = (props: Partial<ComponentProps<typeof BrowserChat>> = {}) =>
-  <BrowserChat conversation={tabChat()} workspace="regular" onClose={() => {}} {...props}/>;
+  <BrowserChat conversation={current()} workspace="regular" onClose={() => {}} repo={NO_REPO} projectOptions={REPOS} onRepo={noop} onRepoSettled={noop} places={PLACES} onNewChat={noop} onOpenChat={noop} onToggleKept={noop} {...props}/>;
 const show = (props: Partial<ComponentProps<typeof BrowserChat>> = {}) => act(async () => root.render(chat(props)));
 /** One send as the turn hook makes it: build the args, and on success tell the chat. */
 async function sendTurn(text: string) {
@@ -80,7 +85,7 @@ describe("the transcript while a reply streams", () => {
     expect(settled).toBe(3);
     for (const text of ["It is", "It is $8", "It is $8 a seat"]) {
       turn.liveText = text;
-      await show({ onClose, linkedMode: text.length % 2 === 0 });
+      await show({ onClose, places: { ...PLACES } });
     }
     expect(host.querySelector('[data-reply="live"]')?.textContent).toContain("It is $8 a seat");
     expect(markdown.renders).toBe(settled);
@@ -95,64 +100,115 @@ describe("the transcript while a reply streams", () => {
 });
 
 describe("page conversation header", () => {
-  it("re-grounds a shared conversation when the targeted page changes", async () => {
+  it("re-grounds the conversation when the page under it changes", async () => {
     turn.messages = [{ id: "prior", browseId: "thread", role: "assistant", body: "Prior answer", status: "complete", createdAt: 1 }];
-    await show({ conversation: sharedChat({ targetLabel: "browser-a" }) });
+    await show({ conversation: current({ targetLabel: "browser-a" }) });
     expect(await sendTurn("First question")).toMatchObject({ targetLabel: "browser-a", followingTabs: true, snapshot: "snapshot:browser-a" });
     const followUp = await sendTurn("Follow-up");
     expect(followUp).toMatchObject({ targetLabel: "browser-a" });
     expect(followUp).not.toHaveProperty("snapshot");
-    await show({ conversation: sharedChat({ targetLabel: "browser-b" }) });
+    await show({ conversation: current({ targetLabel: "browser-b" }) });
     expect(await sendTurn("Compare this page")).toMatchObject({ targetLabel: "browser-b", snapshot: "snapshot:browser-b" });
     expect(captureMock.mock.calls.map(([label]) => label)).toEqual(["browser-a", "browser-b"]);
   });
 
   it("keeps the page each row was about, and pins a reply to that page after you move on (BC-24)", async () => {
-    await show({ conversation: sharedChat({ targetLabel: "browser-a", targetBrowseId: "a" }) });
+    await show({ conversation: current({ targetLabel: "browser-a", targetBrowseId: "a" }) });
     // Yours is about the page you send against…
     expect(config.current!.makeMessage({ id: "u", role: "user", body: "Hi", status: "complete" }).targetBrowseId).toBe("a");
     await sendTurn("What is on this page?");
     // …and the reply about the page its turn was sent against, though the
     // chat now follows another tab.
     turn.status = "streaming";
-    await show({ conversation: sharedChat({ targetLabel: "browser-b", targetBrowseId: "b" }) });
+    await show({ conversation: current({ targetLabel: "browser-b", targetBrowseId: "b" }) });
     expect(config.current!.makeMessage({ id: "r", role: "assistant", body: "A table", status: "complete" }).targetBrowseId).toBe("a");
     turn.status = "idle";
     const pin = vi.fn(async () => true);
     turn.messages = [{ id: "r", browseId: "thread", role: "assistant", body: "A table", status: "complete", createdAt: 1, targetBrowseId: "a" }];
-    await show({ conversation: sharedChat({ targetLabel: "browser-b", targetBrowseId: "b" }), onAddToMission: pin });
+    await show({ conversation: current({ targetLabel: "browser-b", targetBrowseId: "b" }), onAddToMission: pin });
     await act(async () => host.querySelector<HTMLButtonElement>('[title="Pin this reply to the active mission"]')!.click());
     expect(pin).toHaveBeenCalledWith("A table", "a");
   });
 
   it("re-grounds the turn after a send that never reached the backend", async () => {
     turn.messages = [{ id: "prior", browseId: "thread", role: "assistant", body: "Prior answer", status: "complete", createdAt: 1 }];
-    await show({ conversation: sharedChat({ targetLabel: "browser-a" }) });
+    await show({ conversation: current({ targetLabel: "browser-a" }) });
     // Built, but the backend never took it: no onSent.
     expect(await config.current!.buildSendArgs("Lost question")).toMatchObject({ snapshot: "snapshot:browser-a" });
     expect(await sendTurn("Asked again")).toMatchObject({ snapshot: "snapshot:browser-a" });
     expect(await sendTurn("Follow-up")).not.toHaveProperty("snapshot");
   });
-  it("draws one header row: what it follows, ⋯ and ×, with the chat switch and the rest in ⋯", async () => {
-    const research = vi.fn(), close = vi.fn(), toggle = vi.fn();
-    await show({ onClose: close, onToggleTabChat: toggle, onResearch: research });
+  it("draws the chat and its ways out on one row, its page and repo under it, with the rest in ⋯", async () => {
+    const research = vi.fn(), close = vi.fn();
+    await show({ onClose: close, onResearch: research });
     const header = host.querySelector("[data-browser-chat-header]")!;
-    expect(header.textContent).toContain("Source page");
-    expect([...header.querySelectorAll("button")].map((b) => b.getAttribute("aria-label"))).toEqual(["Conversation actions", "Close discussion"]);
-    // The thread comes straight after it: no second row.
+    expect([...header.querySelectorAll("button")].map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual(["New chat", "Keep on this tab", "Conversation actions", "Close discussion", "Choose project"]);
+    expect(header.querySelector(".rl-composer-chip")?.textContent).toBe("No repo");
+    expect([...header.querySelectorAll(".rb-thread-context span")].map(span => span.textContent)).toEqual(["On tab 1 — Source page"]);
+    // The thread comes straight after it.
     expect(header.nextElementSibling?.matches("[data-browser-chat-messages]")).toBe(true);
-    expect(host.textContent).not.toContain("This tab’s own chat");
     const composer = host.querySelector("textarea");
     await click("Conversation actions");
-    expect([...document.querySelector('[role="menu"]')!.children].map(row => row.textContent)).toEqual(["Open the shared chat", "Start a research mission", "Text sizeA−A+", "Show the raw stream", "Clear history"]);
+    expect([...document.querySelector('[role="menu"]')!.children].map(row => row.textContent)).toEqual(["Start a research mission", "Text sizeA−A+", "Show the raw stream", "Clear history"]);
     expect(button("Clear history").disabled).toBe(true);
     await click("Larger text"); expect(localStorage.getItem("redline.browseZoom")).toBe("1.1");
-    // A tab's own chat offers the way to the shared one.
-    await click("Open the shared chat"); expect(toggle).toHaveBeenCalledOnce();
-    await click("Conversation actions");
     await click("Start a research mission"); expect(research).toHaveBeenCalledOnce();
     expect(host.querySelector("textarea")).toBe(composer);
     await click("Close discussion"); expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("lists every chat with its repo and where it is kept, and opens the one picked", async () => {
+    turn.messages = [{ id: "u", browseId: "thread", role: "user", body: "Which plan is cheapest?\nCompare them.", status: "complete", createdAt: 1 }];
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd?: string) => cmd === "browse_chats" ? [
+      { browseId: "thread", opening: "Which plan is cheapest?\nCompare them.", at: Date.now(), repo: null },
+      { browseId: "k", opening: "How does login work?", at: Date.now() - 7_200_000, repo: "/w/atlas" },
+      { browseId: "m", opening: "A mission's own", at: 1, repo: null },
+    ] : base(cmd));
+    const open = vi.fn(), fresh = vi.fn();
+    await show({ onOpenChat: open, onNewChat: fresh, places: { kept: { k: 3 }, elsewhere: ["m"] } });
+    await click("Which plan is cheapest?");
+    const menu = document.querySelector('[role="menu"][aria-label="Chats"]')!;
+    expect([...menu.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["New chat", "Which plan is cheapest?No repo · just now✓", "How does login work?atlas · Kept on tab 3 · 2h ago"]);
+    expect(menu.querySelector('[aria-checked="true"]')?.textContent).toContain("Which plan is cheapest?");
+    await act(async () => menu.querySelectorAll("button")[2].click());
+    expect(open).toHaveBeenCalledWith("k");
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    await click("Which plan is cheapest?"); await click("New chat");
+    expect(fresh).toHaveBeenCalledOnce();
+    invokeMock.mockImplementation(base);
+  });
+
+  it("stays on a chat nothing was said in when New chat is pressed, and takes its words to one from the list", async () => {
+    const base = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd?: string) => cmd === "browse_chats" ? [{ browseId: "k", opening: "How does login work?", at: 1, repo: null }] : base(cmd));
+    writeSharedDraft("rl.chatDraft.browse.thread", "half a thought");
+    const open = vi.fn(), fresh = vi.fn();
+    await show({ onOpenChat: open, onNewChat: fresh });
+    await click("New chat");
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="menu"] button')!.click());
+    expect(fresh).not.toHaveBeenCalled();
+    await click("New chat");
+    await act(async () => document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')[1].click());
+    expect(open).toHaveBeenCalledWith("k");
+    expect([readSharedDraft("rl.chatDraft.browse.k"), readSharedDraft("rl.chatDraft.browse.thread")]).toEqual(["half a thought", ""]);
+    invokeMock.mockImplementation(base);
+  });
+
+  it("shows the chat's repo, moves it from the chip, and re-grounds the agent that starts over there", async () => {
+    turn.messages = [{ id: "prior", browseId: "thread", role: "assistant", body: "Prior answer", status: "complete", createdAt: 1 }];
+    const move = vi.fn(), settled = vi.fn();
+    const atlas = { path: "/w/atlas" };
+    await show({ repo: atlas, onRepo: move, onRepoSettled: settled });
+    expect(host.querySelector("[data-browser-chat-header] .rl-composer-chip")?.textContent).toBe("atlas");
+    expect(await sendTurn("First")).toMatchObject({ repo: "/w/atlas", snapshot: "snapshot:browser-page" });
+    expect(settled).toHaveBeenCalledWith("thread", "/w/atlas");
+    expect(await sendTurn("Second")).not.toHaveProperty("snapshot");
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-browser-chat-header] .rl-composer-chip")!.click());
+    await act(async () => [...document.querySelectorAll<HTMLElement>('[role="option"], [role="menuitemradio"], [role="menuitem"]')].find((row) => row.textContent?.includes("tray"))!.click());
+    expect(move).toHaveBeenCalledWith("/w/tray");
+    await show({ repo: { path: "/w/tray" }, onRepo: move, onRepoSettled: settled });
+    expect(await sendTurn("Third")).toMatchObject({ repo: "/w/tray", snapshot: "snapshot:browser-page" });
   });
 
   it("starts a new chat from the composer with a few things to do and one tip", async () => {
@@ -168,32 +224,15 @@ describe("page conversation header", () => {
     expect(document.activeElement).not.toBe(host.querySelector("textarea"));
   });
 
-  it("names the page a shared chat is on, never the shared chat itself as where it came from", async () => {
-    const toggle = vi.fn();
-    await show({ conversation: sharedChat({ targetNumber: 2, targetTitle: "Docs", exception: true }), onToggleTabChat: toggle });
-    expect([...host.querySelectorAll("[data-browser-chat-header] .rb-thread-context span")].map(span => span.textContent)).toEqual(["Shared chat", "On tab 2 — Docs"]);
-    expect(host.textContent).not.toContain("Following");
-    await click("Conversation actions");
-    await click("Open this tab’s own chat"); expect(toggle).toHaveBeenCalledOnce();
-  });
-
-  it("switches linked mode from the header and marks a tab chat only when it is the exception", async () => {
-    const mode = vi.fn();
-    await show({ onToggleTabChat: () => {}, onToggleLinkedMode: mode });
-    expect(button("Linked mode").getAttribute("aria-pressed")).toBe("false");
-    expect(button("Linked mode").textContent).toBe("⛓️‍💥");
-    expect(button("Linked mode").title).toContain("each tab opens its own chat");
-    await click("Linked mode"); expect(mode).toHaveBeenCalledOnce();
-    expect(host.textContent).not.toContain("This tab’s own chat");
-    await show({ conversation: tabChat({ exception: true }), linkedMode: true, onToggleTabChat: () => {}, onToggleLinkedMode: mode });
-    expect(button("Linked mode").getAttribute("aria-pressed")).toBe("true");
-    expect(button("Linked mode").textContent).toBe("🔗");
-    expect(button("Linked mode").title).toContain("stay in the shared chat");
-    expect(host.querySelector("[data-browser-chat-header]")?.textContent).toContain("This tab’s own chat");
-    await show({ conversation: sharedChat(), linkedMode: true, onToggleTabChat: () => {}, onToggleLinkedMode: mode });
-    expect(host.textContent).not.toContain("This tab’s own chat");
-    // The header row holds the linked icon, ⋯ and × and nothing else (BC-36).
-    expect(host.querySelector("[data-browser-chat-header]")?.querySelectorAll("button")).toHaveLength(3);
+  it("keeps the chat on its tab from the header, and says where a kept one's agent has gone", async () => {
+    const keep = vi.fn();
+    await show({ onToggleKept: keep });
+    expect(button("Keep on this tab").getAttribute("aria-pressed")).toBe("false");
+    await click("Keep on this tab"); expect(keep).toHaveBeenCalledOnce();
+    await show({ conversation: kept({ anchoredFrom: "Origin", targetNumber: 3, targetTitle: "Opened" }), onToggleKept: keep });
+    expect(button("Keep on this tab").getAttribute("aria-pressed")).toBe("true");
+    expect(button("Keep on this tab").title).toContain("let it follow you again");
+    expect([...host.querySelectorAll("[data-browser-chat-header] .rb-thread-context span")].map(span => span.textContent)).toEqual(["On tab 3 — Opened", "Kept on Origin"]);
   });
 
   it("clears only this thread through the existing backend action", async () => {
@@ -205,14 +244,13 @@ describe("page conversation header", () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it("puts the model picker in the composer's footer as quiet text, and the context in the header row", async () => {
+  it("puts the model picker in the composer's footer as quiet text, and the context in the header", async () => {
     turn.messages = [{ id: "reply", browseId: "thread", role: "assistant", body: "An answer", status: "complete", createdAt: 1 }];
-    await show({ conversation: tabChat({ exception: true, anchoredFrom: "Origin", targetNumber: 3, targetTitle: "Opened" }), linkedMode: true, onToggleTabChat: () => {}, onToggleLinkedMode: () => {} });
+await show();
     const header = host.querySelector("[data-browser-chat-header]")!;
     expect(header.querySelector('[aria-label="Chat model and effort"]')).toBeNull();
     const picker = host.querySelector('[data-browser-chat-composer] [aria-label="Chat model and effort"]')!;
     expect(picker.hasAttribute("data-quiet")).toBe(true);
-    expect([...header.querySelectorAll(".rb-thread-context span")].map(span => span.textContent)).toEqual(["This tab’s own chat", "On tab 3 — Opened", "From Origin"]);
     expect(host.querySelectorAll(".rb-thread-context")).toHaveLength(1);
     // The reply is attributed to the chat's provider.
     expect(host.querySelector("[data-browser-chat-messages]")?.textContent).toContain("Claude");
@@ -244,16 +282,16 @@ describe("page conversation header", () => {
     const msg = (id: string, role: string, body: string, backend?: string | null): BrowseMessage => ({ id, browseId: "thread", role, body, status: "complete", createdAt: 1, backend });
     // The last reply came from Codex; the chat is back on Claude (its default).
     turn.messages = [msg("q", "user", "Question"), msg("a", "assistant", "Codex's answer", "codex")];
-    await show({ conversation: tabChat({ targetLabel: "browser-a" }) });
+    await show({ conversation: current({ targetLabel: "browser-a" }) });
     expect(await sendTurn("First on Claude")).toMatchObject({ snapshot: "snapshot:browser-a" });
     expect(await sendTurn("Sent again before a reply")).toMatchObject({ snapshot: "snapshot:browser-a" });
     // Once Claude has answered, a follow-up is just a follow-up.
     turn.messages = [...turn.messages, msg("b", "assistant", "Claude's answer", "claude-code")];
-    await show({ conversation: tabChat({ targetLabel: "browser-a" }) });
+    await show({ conversation: current({ targetLabel: "browser-a" }) });
     expect(await sendTurn("Follow-up")).not.toHaveProperty("snapshot");
     // A reply from before Codex page chats was Claude's.
     turn.messages = [msg("old", "assistant", "An old answer")];
-    await show({ conversation: tabChat({ targetLabel: "browser-a" }) });
+    await show({ conversation: current({ targetLabel: "browser-a" }) });
     expect(await sendTurn("Follow-up")).not.toHaveProperty("snapshot");
     expect(captureMock).toHaveBeenCalledTimes(2);
 
@@ -261,7 +299,7 @@ describe("page conversation header", () => {
     await act(async () => root.unmount());
     localStorage.setItem("redline.browse.lastHarness", JSON.stringify({ backend: "codex", model: null, effort: null }));
     root = createRoot(host);
-    await show({ conversation: tabChat({ targetLabel: "browser-a" }) });
+    await show({ conversation: current({ targetLabel: "browser-a" }) });
     await act(async () => { await sendTurn("Prime the label"); });
     expect(await sendTurn("First on Codex")).toMatchObject({ snapshot: "snapshot:browser-a" });
   });
@@ -513,7 +551,7 @@ describe("seeds", () => {
   const frame = () => act(async () => { await new Promise((resolve) => requestAnimationFrame(resolve)); });
   it("takes the caret only for a gesture whose point is typing next, and sends a one-tap intent", async () => {
     // Its own thread: drafts live in a store shared across mounts.
-    const seeded = tabChat({ browseId: "seeded" });
+    const seeded = current({ browseId: "seeded" });
     await show({ conversation: seeded, seed: { text: "> A passage\n\n", nonce: 1, source: { kind: "selection", action: "ask" } } });
     await frame();
     const box = host.querySelector("textarea")!;
@@ -544,7 +582,7 @@ describe("seeds", () => {
   });
 
   it("moves the files a search brings into its own folder before its agent is asked", async () => {
-    const seeded = tabChat({ browseId: "with-file" });
+    const seeded = current({ browseId: "with-file" });
     const seed = (owner: string) => `Find this chair\n\nContext:\n- /data/attachments/${owner}/chair.png`;
     const before = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation(async (cmd?: string) => cmd === "adopt_attachments" ? seed("browse-with-file") : before(cmd));
@@ -557,7 +595,7 @@ describe("seeds", () => {
   });
 
   it("puts a picked element in a chip with the caret after it, merging below what was typed", async () => {
-    const seeded = tabChat({ browseId: "picked" });
+    const seeded = current({ browseId: "picked" });
     await show({ conversation: seeded });
     const box = host.querySelector("textarea")!;
     await act(async () => {

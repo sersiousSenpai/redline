@@ -79,7 +79,7 @@ function flag(name, fallback) {
   return v && !v.startsWith("--") ? v : true;
 }
 const list = (v) => String(v).split(",").map((s) => s.trim()).filter(Boolean);
-const ALL_SCENES = [...CHAIN_SCENES, ...ACTIVITY_SCENES, "home", "door-tab", "plan", "agent", "agent-cli", "browser", "browser-newtab", "sidebar", "chat", "sidebar-click", "door-recents", "tour", "tour-no-wall", "tile", "drafter", "rail-plan-discussion", "rail-plan-talk", "rail-plan-files", "rail-plan-changes", "rail-browser-talk", "rail-browser-files", "rail-browser-changes", "rail-folded", "quick-open", "file-pane", "rail-file-talk", "rail-home-talk", "plan-split-door", "split-plan-browser", "split-three", "split-two-walls", "merge-drop", "plan-detached", "door-min", "door-under-browser"];
+const ALL_SCENES = [...CHAIN_SCENES, ...ACTIVITY_SCENES, "home", "door-tab", "plan", "agent", "agent-cli", "browser", "browser-newtab", "sidebar", "chat", "sidebar-click", "door-recents", "tour", "tour-no-wall", "tile", "drafter", "rail-plan-discussion", "rail-plan-talk", "rail-plan-files", "rail-plan-changes", "rail-browser-talk", "rail-browser-files", "rail-browser-changes", "rail-folded", "quick-open", "file-pane", "rail-file-talk", "rail-home-talk", "plan-split-door", "split-plan-browser", "split-three", "split-two-walls", "merge-drop", "plan-detached", "door-min", "door-under-browser", "page-chat", "page-chat-tiled"];
 const SCENES = list(flag("scene", ALL_SCENES.join(",")));
 const THEMES = list(flag("theme", "aurora"));
 const sizeFlag = flag("size", null);
@@ -139,6 +139,9 @@ const SCENE = {
   // D41: the detached notice as one 28 px strip under the plan header.
   "plan-detached": { board: "plan-detached", sizes: [{ width: 1440, height: 900 }, { width: 900, height: 640 }] },
   "door-under-browser": { board: "workbench", sizes: [{ width: 1440, height: 900 }] },
+  // The page chat across tabs and repos: launched for one, then moved about.
+  "page-chat-tiled": { board: "repos", sizes: [{ width: 1440, height: 900 }] },
+  "page-chat": { board: "repos", sizes: [{ width: 1440, height: 900 }, { width: 900, height: 640 }] },
 };
 const sizesFor = (scene) => (sizeFlag ? SIZES : SCENE[scene].sizes ?? SIZES);
 
@@ -208,6 +211,29 @@ const OPEN_BROWSER = [
   { do: "waitFor", expr: "[...document.querySelectorAll('.rl-wb-strip [role=tab][aria-selected=true]')].some(t => /Browser/.test(t.textContent))", timeout: 15000, why: "the active tab is the browser" },
   ...RAIL_TAB("talk"),
 ];
+// The page chat: ask it something, and hold it to what the header says.
+const CHAT = "[data-browser-chat]";
+const CHAT_HEADER = (page, repo) => ({ do: "waitFor", expr: `(() => { const h = document.querySelector('[data-browser-chat-header]'); return !!h && h.querySelector('.rb-thread-context').textContent.includes(${JSON.stringify(page)}) && h.querySelector('.rl-composer-chip').textContent === ${JSON.stringify(repo)}; })()`, timeout: 8000, why: `the header says ${page} and ${repo}` });
+const ASK = (page, repo) => [
+  CHAT_HEADER(page, repo),
+  { do: "click", css: [`${CHAT} textarea`], why: "the caret in the page chat" },
+  { do: "type", text: "Which repo are you in?", why: "the walk's question" },
+  { do: "key", key: "Enter", why: "send it" },
+  { do: "waitFor", expr: `[...document.querySelectorAll('${CHAT} [data-reply]:not([data-reply=live])')].at(-1)?.textContent.includes(${JSON.stringify(page.toLowerCase())}) && [...document.querySelectorAll('${CHAT} [data-reply]:not([data-reply=live])')].at(-1).textContent.includes(${JSON.stringify(repo === "No repo" ? "no repo" : `works in ${repo}`)})`, timeout: 8000, why: `it answers ${page} and ${repo}` },
+];
+const CHATS = "(h => ({ title: h?.querySelector('.rb-chat-name').textContent ?? '', kept: h?.querySelector('[aria-label=\"Keep on this tab\"]').getAttribute('aria-pressed') === 'true' }))(document.querySelector('[data-browser-chat-header]'))";
+const TAB = (n) => [{ do: "click", css: [`.rb-tab-rail [data-tab-id]:nth-child(${n} of [data-tab-id])`], why: `tab ${n}` }];
+const CLOSE_TAB = [
+  { do: "click", css: [".rb-tab-rail [role=tab][aria-selected=true]"], when: "!!document.querySelector('.rb-tab-rail [role=tab]')", why: "the tab in front" },
+  { do: "key", key: "Delete", when: "!!document.querySelector('.rb-tab-rail [role=tab]')", why: "close it" },
+];
+const NEW_PAGE = (address) => [
+  { do: "click", css: [".rb-tab-rail [aria-label=\"New tab\"]"], why: "a new browser tab" },
+  { do: "waitFor", expr: "!!document.querySelector('.rb-home[data-loaded]')", timeout: 15000, why: "the new-tab page" },
+  { do: "click", css: ["[aria-label=\"Address, or something to find\"]"], why: "the caret in its box" },
+  { do: "type", text: address, why: "an address" },
+  { do: "key", key: "Enter", why: "open it" },
+];
 const PLAN_FILES = [
   ...SELECT_PLAN,
   ...RAIL_TAB("files"),
@@ -224,6 +250,65 @@ const DRIVES = {
   "rail-browser-talk": [
     ...OPEN_BROWSER,
     { do: "waitFor", expr: "(() => { const t = document.querySelector('[data-browser-chat-composer] textarea'); return !!t && t.offsetWidth > 200 && t.offsetHeight >= 18 && t.offsetHeight <= 48; })()", timeout: 5000, why: "the page chat's empty box is a line or two tall, though its column opened from nothing" },
+  ],
+  // A page no session opened, tiled beside a plan: the strip, the chat's chip
+  // and the repo its agent is told are one.
+  "page-chat-tiled": [
+    ...SELECT_PLAN,
+    { do: "click", css: [".rl-sb button[aria-label*=Browser]", ".rl-sb button[title*=Browser]"], why: "the browser, from Home" },
+    { do: "waitFor", expr: "!!document.querySelector('.rb-chrome')", timeout: 15000, why: "the browser pane" },
+    { do: "click", css: [".rl-wb-right-btn[aria-label='Tile the plan alongside']"], why: "the plan beside it" },
+    { do: "waitFor", expr: `!!document.querySelector("${SHOWN} .rl-wb-pane[data-pane-kind=plan]") && !!document.querySelector("${SHOWN} .rl-wb-pane[data-pane-kind=browser]")`, timeout: 8000, why: "one tab, two panes" },
+    ...RAIL_TAB("talk"),
+    ...ASK("On tab 1", "din"),
+    { do: "waitFor", expr: "document.querySelector('.rl-wb-repo')?.textContent === 'din'", timeout: 4000, why: "the strip says the same" },
+  ],
+  "page-chat": [
+    ...AT_HOME,
+    { do: "viewport", width: 1440, height: 900, why: "the door's menus open only wide" },
+    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=\"Choose project\"]", ".rl-composer-chip[aria-label=\"Choose project\"]"], why: "the door's repo" },
+    { do: "click", within: ".rl-composer-menu", textStarts: "dialcrown", up: "button", why: "launch for dialcrown" },
+    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Mode]", ".rl-composer-chip[aria-label=Mode]"], why: "the door's mode" },
+    { do: "click", within: ".rl-composer-menu", text: "Agent Websearch", up: "button", why: "browse with the page chat" },
+    { do: "click", css: [".rl-fd-island .rl-fd-input", ".rl-fd-input"], why: "the caret in the door's box" },
+    { do: "type", text: "portable-pty resize race", why: "something to find" },
+    { do: "key", key: "Enter", why: "the search opens, and its chat asks at once" },
+    { do: "waitFor", expr: "!!document.querySelector('[data-browser-chat] [data-reply=live]')", timeout: 15000, why: "the reply streams" },
+    { do: "snapshot", name: "1-launched", why: "a new chat, in the repo it was launched for, streaming" },
+    { do: "viewport", run: true, why: "to the run's size" },
+    ...RAIL_TAB("talk").map((step) => ({ ...step, when: `!document.querySelector('${CHAT} textarea')?.getClientRects().length` })),
+    // The browser had its own first tab, so the search is the second.
+    ...ASK("On tab 2", "dialcrown"),
+    ...NEW_PAGE("https://www.rust-lang.org"),
+    ...ASK("On tab 3", "dialcrown"),
+    { do: "snapshot", name: "2-followed", why: "the same chat, on the third tab" },
+    ...TAB(1), CHAT_HEADER("On tab 1", "dialcrown"),
+    { do: "click", css: ["[aria-label=\"Keep on this tab\"]"], why: "keep it on the first tab" },
+    { do: "waitFor", expr: `${CHATS}.title.startsWith("Find the best page") && ${CHATS}.kept`, timeout: 4000, why: "it stays, pinned" },
+    { do: "snapshot", name: "3-kept", why: "the pin is down" },
+    ...TAB(3), CHAT_HEADER("On tab 3", "dialcrown"),
+    { do: "waitFor", expr: `${CHATS}.title === "New chat" && !${CHATS}.kept`, timeout: 4000, why: "a new chat follows, in the same repo" },
+    { do: "click", css: ["[data-browser-chat-header] .rl-composer-chip"], why: "the new chat's repo" },
+    { do: "snapshot", name: "4-repo-menu", why: "the repos to move it to, No repo among them" },
+    { do: "click", within: ".rl-composer-menu", text: "din", up: "button", why: "move it" },
+    ...ASK("On tab 3", "din"),
+    ...TAB(1), CHAT_HEADER("On tab 1", "dialcrown"),
+    ...TAB(2), CHAT_HEADER("On tab 2", "din"),
+    { do: "click", css: [".rb-chat-name"], why: "the Chats list" },
+    { do: "waitFor", expr: "document.querySelectorAll('[role=menu][aria-label=Chats] button').length === 3", timeout: 4000, why: "New chat, and both chats" },
+    { do: "snapshot", name: "5-chats", why: "each with its repo, and the tab one is kept on" },
+    { do: "click", within: "[role=menu][aria-label=Chats]", textStarts: "Find the best page", up: "button", why: "back to the kept one" },
+    CHAT_HEADER("On tab 1", "dialcrown"),
+    { do: "click", css: ["[aria-label=\"Keep on this tab\"]"], why: "let it follow again" },
+    ...TAB(3), CHAT_HEADER("On tab 3", "dialcrown"),
+    { do: "click", css: [".rb-chat-name"], why: "the Chats list" },
+    { do: "click", within: "[role=menu][aria-label=Chats]", text: "New chat", up: "button", why: "a new chat" },
+    { do: "waitFor", expr: `${CHATS}.title === "New chat"`, timeout: 4000, why: "it takes the other's place" },
+    CHAT_HEADER("On tab 3", "dialcrown"),
+    { do: "snapshot", name: "6-new", why: "an empty chat still says its page and repo" },
+    ...CLOSE_TAB, ...CLOSE_TAB, ...CLOSE_TAB,
+    { do: "waitFor", expr: "!!document.querySelector('[data-browser-chat-header]') || !document.querySelector('.rb-chrome')", timeout: 4000, why: "closing the last tab leaves no chat without its page" },
+    { do: "snapshot", name: "7-last-closed", why: "after the last tab" },
   ],
   "rail-browser-files": [...OPEN_BROWSER, ...RAIL_TAB("files")],
   "rail-browser-changes": [...OPEN_BROWSER, ...RAIL_TAB("changes")],
@@ -902,7 +987,7 @@ async function mouse(point, button = "left") {
   await cdp.call("Input.dispatchMouseEvent", { type: "mouseReleased", button, clickCount: 1, x: point.x, y: point.y });
 }
 
-const KEYS = { Enter: { code: "Enter", vk: 13, text: "\r" }, Escape: { code: "Escape", vk: 27 }, Backspace: { code: "Backspace", vk: 8 }, ArrowRight: { code: "ArrowRight", vk: 39 }, ArrowLeft: { code: "ArrowLeft", vk: 37 }, ArrowUp: { code: "ArrowUp", vk: 38 }, ArrowDown: { code: "ArrowDown", vk: 40 }, Equal: { code: "Equal", vk: 187 }, Backslash: { code: "Backslash", vk: 220 } };
+const KEYS = { Delete: { code: "Delete", vk: 46 }, Enter: { code: "Enter", vk: 13, text: "\r" }, Escape: { code: "Escape", vk: 27 }, Backspace: { code: "Backspace", vk: 8 }, ArrowRight: { code: "ArrowRight", vk: 39 }, ArrowLeft: { code: "ArrowLeft", vk: 37 }, ArrowUp: { code: "ArrowUp", vk: 38 }, ArrowDown: { code: "ArrowDown", vk: 40 }, Equal: { code: "Equal", vk: 187 }, Backslash: { code: "Backslash", vk: 220 } };
 
 async function key(name, modifiers = 0) {
   const k = KEYS[name] ?? { code: `Key${name.toUpperCase()}`, vk: name.toUpperCase().charCodeAt(0), text: modifiers ? undefined : name };

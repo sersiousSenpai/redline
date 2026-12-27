@@ -650,6 +650,36 @@ let fixtureChatSeq = 0;
 const chatRows = () =>
   [...(state.scenario?.chats ?? []), ...fixtureChats].map((c) => ({ ...c, projectPath: fixtureChatRepos.has(c.companionId) ? (fixtureChatRepos.get(c.companionId) ?? undefined) : c.projectPath, status: "active" }));
 
+/** The page chat's backend, as browse.rs keeps it: a repo and a thread per
+ *  chat. A reply says which page and repo its turn was told it is about. */
+interface PageChat { repo: { path: string | null } | null; rows: { id: string; browseId: string; role: string; body: string; status: string; createdAt: number; targetBrowseId?: string; backend?: string }[]; replying: boolean }
+const pageChats = new Map<string, PageChat>();
+const pageChat = (id: unknown) => {
+  const chat = pageChats.get(String(id)) ?? { repo: null, rows: [], replying: false };
+  pageChats.set(String(id), chat);
+  return chat;
+};
+let pageChatSeq = 0;
+function pageChatSend(a: Record<string, unknown>) {
+  const browseId = String(a.browseId), chat = pageChat(browseId), page = a.page as { number: number; title: string };
+  const row = (role: string, body: string) => ({ id: `page-${++pageChatSeq}`, browseId, role, body, status: "complete", createdAt: clock.now + pageChatSeq, targetBrowseId: String(a.targetLabel).replace("browser-t-", ""), backend: role === "assistant" ? "claude-code" : undefined });
+  chat.repo ??= { path: (a.repo as string | null) ?? null };
+  const asked = row("user", String(a.text));
+  chat.rows.push(asked);
+  chat.replying = true;
+  const repo = chat.repo.path;
+  const body = `You're on tab ${page.number}, **${page.title}**. ${repo ? `This chat works in \`${repo.split("/").pop()}\`, whatever tab you're on.` : "This chat has no repo. Pick one at the top of the chat."}`;
+  const words = body.split(" ");
+  words.forEach((word, i) => setTimeout(() => dispatch("browse-delta", { browseId, text: (i ? " " : "") + word, seq: i + 1 }), 500 + i * 60));
+  setTimeout(() => {
+    const reply = row("assistant", body);
+    chat.rows.push(reply);
+    chat.replying = false;
+    dispatch("browse-done", { browseId, messageId: reply.id, body, backend: "claude-code" });
+  }, 700 + words.length * 60);
+  return { started: true, queued: false, messageId: asked.id };
+}
+
 const handlers: Record<string, Handler> = {
   // Boot: one snapshot decides the first frame (App's "Core bootstrap").
   bootstrap_state: () => ({
@@ -870,6 +900,22 @@ const handlers: Record<string, Handler> = {
   browser_set_muted: () => null,
   browser_pause: () => null,
   browser_eval_result: () => "{}",
+  get_browse_thread: (a) => pageChat(a?.browseId).rows,
+  browse_turn_status: () => ({ streaming: false, startedAt: null, partial: null, seq: 0, queued: [] }),
+  browse_send: (a) => pageChatSend(a ?? {}),
+  browse_cancel: () => null,
+  browse_discard: (a) => void (pageChat(a?.browseId).rows = []),
+  browse_thread_harness: () => null,
+  browse_thread_set_harness: () => null,
+  browse_thread_project: (a) => { const { repo, rows } = pageChat(a?.browseId); return repo ?? (rows.length ? { path: null } : null); },
+  browse_thread_set_project: (a) => {
+    const chat = pageChat(a?.browseId);
+    if (chat.replying) throw "Wait for this reply to finish before changing the repo";
+    return (chat.repo = { path: (a?.projectPath as string | null) ?? null });
+  },
+  browse_chats: () => [...pageChats].filter(([, chat]) => chat.rows.length)
+    .map(([browseId, { repo, rows }]) => ({ browseId, opening: rows[0].body, at: rows[rows.length - 1].createdAt, repo: repo?.path ?? null }))
+    .sort((x, y) => y.at - x.at),
   mission_set_active: () => null,
   // The browser's new tab: lately read pages, a task list, one research
   // mission; a dev server up; three never-capture domains.

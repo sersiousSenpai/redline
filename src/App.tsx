@@ -4989,6 +4989,10 @@ function App() {
   };
   const tabProject = useWorkbench(wb, (state) => activeProject(state, projectSources));
   tabProjectRef.current = tabProject;
+  // A page that keeps none is in its tab's repo, so its agents run in the one
+  // the strip names (a plan tiled beside it, say).
+  const ownPageProject = projectOfPage(browserIslandPage, projectSources);
+  const pageProject = ownPageProject === undefined ? tabProject : ownPageProject;
   const activeSurface = deriveActiveSurface({
     browserOpen,
     drafterOpen,
@@ -5841,7 +5845,7 @@ function App() {
         research: { query, browseId: "", url },
       },
     };
-    setBrowserOpenRequest({ url, nonce: Date.now(), chat: { text: researchSeed(sel.text, instruction, title) } });
+    setBrowserOpenRequest({ url, nonce: Date.now(), chat: { text: researchSeed(sel.text, instruction, title) }, repo: projectSources.session(s.sessionId) ?? null });
     selectSurface("browser");
   };
   // "View result →" on a research comment: wake its tab with the chat open,
@@ -6560,6 +6564,7 @@ function App() {
     url: string;
     nonce: number;
     chat?: { text: string };
+    repo?: string | null;
     focusBrowseId?: string;
     quiet?: boolean;
     owner?: string | null;
@@ -7788,9 +7793,11 @@ function App() {
     const prompt = composePrompt(text, from?.files ?? frontDoorAttachments);
     if (!text || !prompt || frontDoorLaunchingRef.current) return false;
     frontDoorLaunchingRef.current = true;
+    // What the door's chip (or the chat's) names, read before the tab turns.
+    const repo = tabProjectRef.current;
     void Promise.all([gatherContext("websearch"), import("./lib/browserNewTab")]).then(([blocks, { agentSearchTurn, searchAddress }]) => {
       if (!convertDoorPane({ kind: "browser", data: { workspace: "regular" } })) selectSurface("browser");
-      setBrowserOpenRequest({ url: searchAddress(text), nonce: Date.now(), chat: { text: withContext(agentSearchTurn(prompt), blocks, { rule: true }) } });
+      setBrowserOpenRequest({ url: searchAddress(text), nonce: Date.now(), chat: { text: withContext(agentSearchTurn(prompt), blocks, { rule: true }) }, repo });
       if (from) return;
       setFrontDoorOpen(false);
       setFrontDoorText("");
@@ -8329,7 +8336,8 @@ function App() {
   // with their own bodies.
   // Files and Changes show the tab's repo. Browsing to another folder there
   // moves only the panel, for this tab, and it says so; on a tab with no repo
-  // the same pick gives it one, where it keeps one (a chat, a door, a draft).
+  // the same pick gives it one, where it keeps one (a chat, a page's chat, a
+  // door, a draft).
   const panelTab = `${wbActiveKey}|${wbActiveTabId}`;
   const [panelPicks, setPanelPicks] = useState<Record<string, { over: string | null; root: string }>>({});
   const panelPick = panelPicks[panelTab];
@@ -8341,6 +8349,7 @@ function App() {
       if (pane?.kind === "chat" && pane.data.source === "companion")
         void invoke("companion_set_project", { companionId: pane.data.companionId, projectPath: path })
           .then(() => window.dispatchEvent(new Event(CHATS_CHANGED_EVENT)), (e) => setToast(String(e), 6000));
+      else if (pane?.kind === "browser" && browserIslandPage) window.dispatchEvent(new CustomEvent("redline-page-repo", { detail: path }));
       else if (pane?.kind === "door") setFrontDoorProject({ path });
       else if (pane?.kind === "drafter") setDrafterProjectPath(path);
       else setPanelPicks(({ [panelTab]: _, ...rest }) => (path && path !== tabProject ? { ...rest, [panelTab]: { over: tabProject, root: path } } : rest));
@@ -8498,8 +8507,9 @@ function App() {
     if (id === "browser") {
       // An empty sentence opens the browser's new tab (its omnibox focused).
       const url = text.trim() ? browserTarget(text) : NEWTAB_URL;
+      const repo = tabProjectRef.current;
       if (!convertDoorPane({ kind: "browser", data: { workspace: "regular" } })) selectSurface("browser");
-      setBrowserOpenRequest({ url, nonce: Date.now() });
+      setBrowserOpenRequest({ url, nonce: Date.now(), repo });
       return;
     }
     if (doorOpenTargets.some((t) => t.id === id)) { reviewTabRepo(id); selectSurface(id as Surface); }
@@ -10127,7 +10137,8 @@ function App() {
                   // A menu over the page: the pane pictures its pages first,
                   // then steps aside behind the picture, never into a blank.
                   menuOver={openMenuCount > 0}
-                  projectDir={projectOfPage(browserIslandPage, projectSources) ?? null}
+                  projectDir={pageProject}
+                  projectOptions={projectOptions}
                   // "Open" on a Localhost card. A prop, not an event: this pane
                   // mounts only when the browser surface is selected, so an event
                   // emitted at selection time would beat its own listener.

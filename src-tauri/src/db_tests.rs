@@ -6032,6 +6032,80 @@ fn a_v10_database_gains_the_in_place_answer() {
     let _ = std::fs::remove_file(path);
 }
 
+/// `browse_threads.project_path` is a v12 step: a database stamped v11 gains
+/// it, and an old page chat keeps its session, its pick and every message,
+/// with no repo guessed for it.
+#[test]
+fn a_v11_database_gains_the_page_chats_repo_and_loses_nothing() {
+    let path = tempfile_path();
+    drop(Database::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "INSERT INTO browse_threads (browse_id, claude_session_id, backend, model) VALUES ('tab', 'sid', 'claude-code', 'opus');
+                 INSERT INTO browse_messages (id, browse_id, role, body, status, created_at)
+                     VALUES ('ask', 'tab', 'user', 'hi', 'complete', 1), ('reply', 'tab', 'assistant', 'hello', 'complete', 2);
+                 INSERT INTO missions (mission_id, title, goal, claude_session_id, created_at, updated_at)
+                     VALUES ('m', 'Pricing', 'Compare plans', 'm-sid', 1, 1);
+                 ALTER TABLE browse_threads DROP COLUMN project_path;
+                 ALTER TABLE missions DROP COLUMN folder;
+                 PRAGMA user_version=11;",
+        )
+        .unwrap();
+        Database::verify_schema_at(&conn, 11).unwrap();
+        assert!(Database::verify_schema_at(&conn, 12).is_err());
+    }
+    let db = Database::open(&path).expect("a v11 database must open");
+    assert_eq!(user_version(&path), Database::SCHEMA_VERSION);
+    assert_eq!(db.get_browse_session("tab").as_deref(), Some("sid"));
+    assert_eq!(db.get_browse_harness("tab").model.as_deref(), Some("opus"));
+    assert_eq!(db.load_browse_thread("tab").unwrap().len(), 2);
+    assert_eq!(db.browse_project("tab"), None);
+    assert_eq!((db.get_mission_session("m").as_deref(), db.mission_folder("m")), (Some("m-sid"), None));
+    // Saving one touches nothing else.
+    db.set_browse_project("tab", "/w/atlas").unwrap();
+    assert_eq!(db.browse_project("tab").as_deref(), Some("/w/atlas"));
+    assert_eq!(db.get_browse_session("tab").as_deref(), Some("sid"));
+    Database::migrate_v12(&db.lock_conn()).unwrap(); // replay-safe
+    assert_eq!(db.browse_project("tab").as_deref(), Some("/w/atlas"));
+    drop(db);
+    // A forward stamp from elsewhere gains it without a restamp.
+    let foreign = Database::SCHEMA_VERSION + 3;
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("ALTER TABLE browse_threads DROP COLUMN project_path;").unwrap();
+        conn.pragma_update(None, "user_version", foreign).unwrap();
+    }
+    assert_eq!(Database::open(&path).unwrap().browse_project("tab"), None);
+    assert_eq!(user_version(&path), foreign);
+    let _ = std::fs::remove_file(path);
+}
+
+/// The Chats list: every page chat something was said in, the latest first,
+/// named by how it opened and with the repo its chip shows.
+#[test]
+fn the_chats_list_has_every_page_chat_newest_first() {
+    let db = Database::open_in_memory().unwrap();
+    let mut n = 0;
+    let mut say = |chat: &str, role: &str, body: &str, at: i64| {
+        n += 1;
+        db.insert_browse_message(&BrowseMessage {
+            id: format!("m{n}"), browse_id: chat.into(), role: role.into(), body: body.into(), status: "complete".into(),
+            created_at: at, backend: None, target_browse_id: None,
+        })
+        .unwrap();
+    };
+    say("old", "user", "First question", 1);
+    say("new", "user", "Second question", 2);
+    say("old", "assistant", "An answer", 3);
+    db.set_browse_project("new", "/w/atlas").unwrap();
+    db.set_browse_project("old", "").unwrap();
+    db.set_browse_project("empty", "/w/tray").unwrap();
+    let chats = db.list_browse_chats().unwrap();
+    let rows: Vec<_> = chats.iter().map(|c| (c.browse_id.as_str(), c.opening.as_str(), c.at, c.repo.as_deref())).collect();
+    assert_eq!(rows, [("old", "First question", 3, None), ("new", "Second question", 2, Some("/w/atlas"))]);
+}
+
 /// A foreign lineage's forward stamp never ran v9: the column is added
 /// anyway (the schema is the authority), and the stamp is left alone.
 #[test]

@@ -1159,21 +1159,22 @@ struct CompanionContext {
 
 /// Where a chat's next turn runs, and the Claude conversation it carries on.
 #[derive(Debug, PartialEq, Eq)]
-struct ChatPlace {
-    cwd: String,
-    session: Option<String>,
+pub(crate) struct ChatPlace {
+    pub(crate) cwd: String,
+    pub(crate) session: Option<String>,
 }
 
 /// The chat's own repo and nothing else: never the folder of the tab the user
 /// happens to be on. ONE resolution for the turn and the pre-warm, or a
-/// pre-warmed child would never match its turn.
+/// pre-warmed child would never match its turn. A browser page chat's too
+/// (`browse::turn_place`).
 ///
 /// Claude keeps a conversation under the folder it started in and cannot carry
 /// it to another, so a chat whose repo changed starts fresh there (its recap
 /// goes with it). A chat with no repo runs in the home folder; one that was
 /// already under way before chats kept a repo goes on from where it started,
 /// or it would lose everything said so far.
-fn chat_place(repo: Option<String>, session: Option<String>, started_in: impl Fn(&str) -> Option<String>) -> Result<ChatPlace, String> {
+pub(crate) fn chat_place(repo: Option<String>, session: Option<String>, started_in: impl Fn(&str) -> Option<String>) -> Result<ChatPlace, String> {
     let started = session.as_deref().and_then(started_in);
     let Some(repo) = repo.filter(|repo| !repo.trim().is_empty()) else {
         let here = started.clone().filter(|dir| std::path::Path::new(dir).is_dir());
@@ -1183,19 +1184,19 @@ fn chat_place(repo: Option<String>, session: Option<String>, started_in: impl Fn
         return Ok(ChatPlace { cwd, session });
     };
     if !std::path::Path::new(&repo).is_dir() {
-        return Err(format!("This chat's repo isn't there any more: {repo}. Pick another beside its title."));
+        return Err(format!("This chat's repo isn't there any more: {repo}. Pick another at the top of the chat."));
     }
     let moved = started.is_some_and(|dir| dir != repo && std::fs::canonicalize(&dir).ok() != std::fs::canonicalize(&repo).ok());
     Ok(ChatPlace { cwd: repo, session: session.filter(|_| !moved) })
 }
 
 /// The folder a Claude conversation started in, off its transcript.
-fn started_in(session: &str) -> Option<String> {
+pub(crate) fn started_in(session: &str) -> Option<String> {
     crate::resume_cwd_for(session, None, Some("claude-code"))
 }
 
 /// A folder the user picked as a repo, as it is stored.
-fn repo_folder(path: &str) -> Result<String, String> {
+pub(crate) fn repo_folder(path: &str) -> Result<String, String> {
     std::fs::canonicalize(path).ok().filter(|path| path.is_dir())
         .map(|path| path.to_string_lossy().into_owned())
         .ok_or_else(|| format!("That folder isn't there any more: {path}. Pick another repo."))
@@ -1203,10 +1204,10 @@ fn repo_folder(path: &str) -> Result<String, String> {
 
 /// Which repo the chat is in, said on every turn: the user reads it on the
 /// chat's chip, and the agent must not work it out from the tab they are on.
-fn repo_line(repo: Option<&str>) -> String {
+pub(crate) fn repo_line(repo: Option<&str>) -> String {
     match repo {
         Some(repo) => format!("\nTHIS CHAT'S REPO: {repo}. You are running in it. The repo, this project and code named without one mean this one, whatever tab the user is on. Only the user changes it. If they ask which repo you are in, it is this one.\n"),
-        None => "\nTHIS CHAT HAS NO REPO: the user has not picked one. Never assume one from the tab they are on or the folder you are running in. If the question needs a repo, ask them to pick it beside the chat's title.\n".into(),
+        None => "\nTHIS CHAT HAS NO REPO: the user has not picked one. Never assume one from the tab they are on or the folder you are running in. If the question needs a repo, ask them to pick it at the top of the chat.\n".into(),
     }
 }
 

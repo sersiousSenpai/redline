@@ -5,15 +5,16 @@
     "browseId",
     "text",
     "snapshot",
-    "cwd",
+    "repo",
     "queue",
     "targetLabel",
+    "page",
     "followingTabs",
     "workspaceId"
   ],
   "scopePhrases": {
-    "pinned-page": "pinned page",
-    "following-tabs": "following tabs (same conversation)"
+    "pinned-page": "kept on one tab",
+    "following-tabs": "following the user across tabs"
   },
   "noMissionWorkspaces": {
     "exact": ["regular"],
@@ -50,7 +51,9 @@
     "name": "browse",
     "mustMention": [
       "/v1/browser/action",
-      "shared chat",
+      "follows the user",
+      "kept on one tab",
+      "the repo this chat works in",
       "captured",
       "/v1/missions/"
     ],
@@ -58,6 +61,8 @@
       "Tandem agent mode",
       "rl-sources",
       "each of the user's browser tabs has its own discussion agent",
+      "linked mode",
+      "shared chat",
       "/v1/mission/active",
       "/v1/mission/findings"
     ]

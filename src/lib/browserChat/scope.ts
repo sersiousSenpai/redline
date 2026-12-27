@@ -3,17 +3,18 @@
 
 // The browser chat's conversation SCOPE, as data and one reducer.
 //
-// Which thread the page chat shows, which page a turn targets, and how every
-// gesture moves those two are decided here and nowhere else. BrowserPane holds
-// a `ChatWorld`, dispatches a `ChatEvent` from each handler, and renders
-// `resolveConversation(world)`. Nothing else derives a thread id: not the dock
-// descriptor, not the selection seed, not the mission pin.
+// One chat is current and follows the user from tab to tab; a tab the user
+// chose to keep one on shows that instead. Which chat is on screen, which page
+// a turn targets, and how every gesture moves those two are decided here and
+// nowhere else. BrowserPane holds a `ChatWorld`, dispatches a `ChatEvent` from
+// each handler, and renders `resolveConversation(world)`. Nothing else derives
+// a chat's id: not the dock descriptor, not the selection seed, not the
+// mission pin.
 //
 // Every event goes through `normalize`, so the scope rules hold by
 // construction rather than by an effect that runs after a render:
 //   - the anchored and active tabs exist (BC-5),
-//   - a flip only ever names the anchored conversation (BC-3, "mode wins"),
-//   - a shared chat that is asked for already has an id (BC-9).
+//   - the workspace on screen has a current chat (BC-9).
 //
 // Rule ids (BC-n) are catalogued in invariants.ts.
 
@@ -21,8 +22,6 @@
 export type WorkspaceKey = string;
 export type WorkspaceKind = "regular" | "mission" | "mosaic";
 export const MOSAIC_PREFIX = "mosaic:";
-/** The shared chat's name, the title BrowserPane has always given it. */
-const SHARED_TITLE = "Browser chat";
 
 export function workspaceKind(key: WorkspaceKey): WorkspaceKind {
   if (key === "regular") return "regular";
@@ -34,7 +33,8 @@ export function workspaceKind(key: WorkspaceKey): WorkspaceKind {
 export interface ChatTab {
   /** Registry id (`t-…`); the native webview label is `browser-${id}`. */
   id: string;
-  /** Durable thread key of the tab's OWN chat (BC-1). */
+  /** Durable key of the tab. A chat opened in a fresh tab takes it as its own
+   *  id, and every message keeps the one it was about (BC-1). */
   browseId: string;
   title: string;
   url: string;
@@ -49,12 +49,12 @@ export interface ChatWorld {
   /** The tab whose conversation is anchored. Equals `activeId` except after
    *  an agent opened a tab on the conversation's behalf (BC-5). */
   discussionId: string;
-  /** The persisted global preference; off by default (BC-2). */
-  linkedMode: boolean;
-  /** The one browseId shown AGAINST the mode right now. Never persisted (BC-3). */
-  flipFor: string | null;
-  /** The shared conversation of each workspace (BC-4). Persisted. */
-  shared: Readonly<Record<WorkspaceKey, string | undefined>>;
+  /** Each workspace's current chat, the one that follows the user (BC-2,
+   *  BC-4). Persisted. */
+  current: Readonly<Record<WorkspaceKey, string | undefined>>;
+  /** The chats kept on a tab, by the tab's browseId (BC-3). Persisted, a
+   *  closed tab's too: reopening it brings its chat back. */
+  kept: Readonly<Record<string, string>>;
 }
 
 export type ChatEvent =
@@ -73,9 +73,15 @@ export type ChatEvent =
   | { type: "inspect"; tabId: string }
   | { type: "close-tab"; tabId: string }
   | { type: "reorder-tabs"; order: readonly string[] }
-  | { type: "toggle-tab-chat" }
-  | { type: "toggle-linked-mode" }
-  /** Plan Search: always a FRESH tab, with its own chat (BC-6). */
+  /** "New chat": takes the place of the one on screen, which stays in the
+   *  Chats list (BC-42). */
+  | { type: "new-chat" }
+  /** A row of the Chats list. */
+  | { type: "open-chat"; browseId: string }
+  /** "Keep on this tab", and its undo: that chat follows the user again. */
+  | { type: "toggle-kept" }
+  /** Plan Search and Agent Websearch: always a FRESH tab and a new chat, which
+   *  then follows (BC-6). */
   | { type: "plan-search-opened"; tab: ChatTab }
   /** "View result →" (quiet: false) or a Front Door recents reopen (quiet: true). */
   | { type: "reopen-tab"; tabId: string; quiet: boolean }
@@ -83,125 +89,146 @@ export type ChatEvent =
   | { type: "open-conversation"; browseId: string }
   | { type: "workspace-swapped"; workspace: WorkspaceKey; tabs: readonly ChatTab[]; activeId: string }
   /** Starting a mission from regular browsing carries the tabs AND the
-   *  shared chat (BC-4). */
+   *  current chat (BC-4). */
   | { type: "mission-started-from-regular"; missionId: string }
   /** The missions or mosaics that exist, from a fresh read of their list
-   *  (null: a kind this read says nothing about): a deleted one's shared
+   *  (null: a kind this read says nothing about): a deleted one's current
    *  chat is forgotten. */
   | { type: "workspaces-listed"; missions: readonly WorkspaceKey[] | null; mosaics: readonly WorkspaceKey[] | null };
 
 export interface ResolvedConversation {
-  kind: "tab" | "shared";
-  /** The thread the chat shows and sends on. */
+  kind: "current" | "kept";
+  /** The chat on screen, which sends go to. */
   browseId: string;
-  /** Header title: the anchored tab's title, or the shared chat's name. */
-  title: string;
   /** The page a turn grounds on and acts on: always the tab on screen (BC-12). */
   targetLabel: string;
-  /** That tab's own thread key, which the turn's rows keep (BC-24). */
+  /** That tab's own key, which the turn's rows keep (BC-24). */
   targetBrowseId: string;
   targetTitle: string;
+  targetUrl: string;
   /** 1-based strip position of the target, which is what the user calls it (BC-1). */
   targetNumber: number;
   scope: "pinned-page" | "following-tabs";
-  /** Only for an agent-opened tab: the title of the tab the conversation
-   *  started on. Never the shared chat's own name. */
+  /** Only for a kept chat whose agent opened a tab: the title of the tab it is
+   *  kept on. The current chat is simply on the tab in front. */
   anchoredFrom: string | null;
-  /** This chat is the exception to linked mode, the only case in which the
-   *  UI names the kind of chat in words (BC-3). */
-  exception: boolean;
 }
 
 const tabById = (w: ChatWorld, id: string) => w.tabs.find((t) => t.id === id);
 /** An open event for a page that is already open brings it forward instead
  *  of listing it twice: the pane opens an address once, by URL. */
 const withTab = (w: ChatWorld, tab: ChatTab) => (tabById(w, tab.id) ? w.tabs : [...w.tabs, tab]);
+/** A full switch: page AND conversation (BC-5). */
+const at = (w: ChatWorld, tabId: string): ChatWorld => (tabById(w, tabId) ? { ...w, activeId: tabId, discussionId: tabId } : w);
+const follow = (w: ChatWorld, chat: string): ChatWorld => ({ ...w, current: { ...w.current, [w.workspace]: chat } });
+const without = (kept: ChatWorld["kept"], drop: (tab: string, chat: string) => boolean) =>
+  Object.fromEntries(Object.entries(kept).filter(([tab, chat]) => !drop(tab, chat)));
 
 function anchoredTab(w: ChatWorld): ChatTab | undefined {
   return tabById(w, w.discussionId) ?? tabById(w, w.activeId) ?? w.tabs[0];
-}
-
-/** Whether the anchored conversation shows its tab's OWN chat. */
-function showsOwn(w: ChatWorld): boolean {
-  const flipped = w.flipFor !== null && w.flipFor === anchoredTab(w)?.browseId;
-  return w.linkedMode ? flipped : !flipped;
 }
 
 export function resolveConversation(w: ChatWorld): ResolvedConversation | null {
   const discussion = anchoredTab(w);
   const active = tabById(w, w.activeId) ?? discussion;
   if (!discussion || !active) return null;
-  const own = showsOwn(w);
-  const sharedId = w.shared[w.workspace];
-  // Unreachable after `normalize`. A hand-built world asking for the shared
-  // chat with no id resolves to nothing rather than to the tab's own thread
-  // dressed as shared (the 10/09 flash, when an effect minted it late).
-  if (!own && !sharedId) return null;
+  const kept = w.kept[discussion.browseId];
+  const chat = kept ?? w.current[w.workspace];
+  // Unreachable after `normalize`: a hand-built world with no current chat
+  // resolves to nothing rather than to a guess.
+  if (!chat) return null;
   return {
-    kind: own ? "tab" : "shared",
-    browseId: own ? discussion.browseId : sharedId!,
-    title: own ? discussion.title : SHARED_TITLE,
+    kind: kept ? "kept" : "current",
+    browseId: chat,
     targetLabel: `browser-${active.id}`,
     targetBrowseId: active.browseId,
     targetTitle: active.title,
+    targetUrl: active.url,
     targetNumber: w.tabs.indexOf(active) + 1,
-    scope: own ? "pinned-page" : "following-tabs",
-    anchoredFrom: discussion.id !== active.id ? discussion.title : null,
-    exception: own === w.linkedMode,
+    scope: kept ? "pinned-page" : "following-tabs",
+    anchoredFrom: kept && discussion.id !== active.id ? discussion.title : null,
   };
 }
 
-/** The one line under the header that says what the chat is looking at. A
- *  shared chat names the page it follows; an anchored conversation names
- *  where it came from; a chat that is the exception to the mode says so. */
+/** The line under the header that says which page the chat is about. Always
+ *  there: the chat goes where the user goes, so it says where that is. */
 export function contextLine(c: ResolvedConversation): string[] {
-  const parts: string[] = [];
-  if (c.kind === "tab" && c.exception) parts.push("This tab’s own chat");
-  if (c.kind === "shared" && c.exception) parts.push("Shared chat");
-  if (c.kind === "shared" || c.anchoredFrom) parts.push(`On tab ${c.targetNumber} — ${c.targetTitle}`);
-  if (c.anchoredFrom) parts.push(`From ${c.anchoredFrom}`);
+  const parts = [`On tab ${c.targetNumber} — ${c.targetTitle}`];
+  if (c.anchoredFrom) parts.push(`Kept on ${c.anchoredFrom}`);
   return parts;
 }
 
-/** What the dock advertises for the page conversation: the RESOLVED thread,
- *  whether or not the column is open, and never the tab's own id while the
- *  mode says shared (BC-10). */
+/** What the dock advertises for the page conversation: the RESOLVED chat and
+ *  the page it is about, whether or not the column is open (BC-10). */
 export function dockDescriptor(w: ChatWorld): { browseId: string; title: string } | null {
   const c = resolveConversation(w);
-  return c ? { browseId: c.browseId, title: c.title } : null;
+  return c ? { browseId: c.browseId, title: c.targetTitle } : null;
+}
+
+/** The chats another workspace is on. They stay its own: opening one here
+ *  would have two places move the same conversation. */
+export function chatsElsewhere(w: ChatWorld, workspace: WorkspaceKey = w.workspace): string[] {
+  return Object.entries(w.current).flatMap(([key, chat]) => (key !== workspace && chat ? [chat] : []));
+}
+
+/** The page chats a deleted mission takes with it, beside its tabs' own (which
+ *  the backend knows): the one it was on and any kept on its tabs. `inUse` go
+ *  on elsewhere and stay. */
+export function missionChats(w: ChatWorld, missionId: WorkspaceKey, tabs: readonly { browseId?: string | null }[]): { chats: string[]; inUse: string[] } {
+  const own = new Set(tabs.map((t) => t.browseId));
+  const kept = Object.entries(w.kept);
+  return {
+    chats: [w.current[missionId], ...kept.flatMap(([tab, chat]) => (own.has(tab) ? [chat] : []))].filter((chat): chat is string => !!chat),
+    inUse: [...chatsElsewhere(w, missionId), ...kept.flatMap(([tab, chat]) => (own.has(tab) ? [] : [chat]))],
+  };
 }
 
 /** The laws every world satisfies after any event. */
 export function normalize(w: ChatWorld, mint: () => string): ChatWorld {
-  if (!w.tabs.length) return { ...w, flipFor: null };
+  if (!w.tabs.length) return w;
   let next = w;
   if (!tabById(next, next.activeId)) next = { ...next, activeId: next.tabs[0].id };
   if (!tabById(next, next.discussionId)) next = { ...next, discussionId: next.activeId };
-  // Mode wins on any switch of the anchored conversation (BC-3).
-  if (next.flipFor !== null && next.flipFor !== anchoredTab(next)?.browseId) next = { ...next, flipFor: null };
-  // A shared chat that is asked for exists before anything renders it (BC-9).
-  if (!showsOwn(next) && !next.shared[next.workspace]) next = { ...next, shared: { ...next.shared, [next.workspace]: mint() } };
+  if (!next.current[next.workspace]) {
+    // A workspace no chat has followed yet (the first launch of this rule
+    // included) is on the chat of the tab in view.
+    const own = tabById(next, next.activeId)!.browseId;
+    const taken = Object.values(next.kept).includes(own) || chatsElsewhere(next).includes(own);
+    next = follow(next, taken ? mint() : own);
+  }
   return next;
 }
 
-function step(w: ChatWorld, e: ChatEvent): ChatWorld {
+/** Bring a chat on screen, on `tabId`. One kept on an open tab is shown there;
+ *  any other takes the place of the chat on screen, kept or current. */
+function openChat(w: ChatWorld, chat: string, tabId = w.activeId): ChatWorld {
+  const keeper = w.tabs.find((t) => w.kept[t.browseId] === chat);
+  if (keeper) return at(w, keeper.id);
+  if (chatsElsewhere(w).includes(chat)) return w;
+  const next = at(w, tabId);
+  const here = tabById(next, next.activeId)?.browseId ?? "";
+  // The current chat is on every tab that keeps none.
+  if (chat === w.current[w.workspace]) return { ...next, kept: without(w.kept, (tab) => tab === here) };
+  // A closed tab lets go of it: it goes on here now.
+  const kept = without(w.kept, (_, id) => id === chat);
+  return w.kept[here] ? { ...next, kept: { ...kept, [here]: chat } } : follow({ ...next, kept }, chat);
+}
+
+function step(w: ChatWorld, e: ChatEvent, mint: () => string): ChatWorld {
   switch (e.type) {
     case "user-select-tab":
     case "agent-focus-tab":
-      // A full switch: page AND conversation follow (BC-5).
-      return tabById(w, e.tabId) ? { ...w, activeId: e.tabId, discussionId: e.tabId } : w;
+      return at(w, e.tabId);
+    case "inspect":
+      // The picked element's tab is the one on screen; the chat anchors to it.
+      return at(w, e.tabId);
     case "user-open-tab":
       return { ...w, tabs: withTab(w, e.tab), activeId: e.tab.id, discussionId: e.tab.id };
     case "agent-open-tab":
-      // The page comes forward; the conversation stays anchored (BC-5).
+      // The page comes forward; the conversation stays (BC-5).
       return { ...w, tabs: withTab(w, e.tab), activeId: e.tab.id };
     case "open-source":
-      return e.existing
-        ? step(w, { type: "user-select-tab", tabId: e.tab.id })
-        : step(w, { type: "agent-open-tab", tab: e.tab });
-    case "inspect":
-      // The picked element's tab is the one on screen; the chat anchors to it.
-      return tabById(w, e.tabId) ? { ...w, activeId: e.tabId, discussionId: e.tabId } : w;
+      return e.existing ? at(w, e.tab.id) : { ...w, tabs: withTab(w, e.tab), activeId: e.tab.id };
     case "close-tab": {
       const i = w.tabs.findIndex((t) => t.id === e.tabId);
       if (i < 0) return w;
@@ -220,73 +247,61 @@ function step(w: ChatWorld, e: ChatEvent): ChatWorld {
       const tabs = e.order.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
       return tabs.length === w.tabs.length && new Set(tabs).size === tabs.length ? { ...w, tabs } : w;
     }
-    case "toggle-tab-chat": {
-      // Relative to what is ON SCREEN (the anchored conversation), then
-      // re-coupled to the visible tab, so "Tab chat" from an anchored shared
-      // chat opens the visible tab's own chat.
-      const showingOwn = showsOwn(w);
-      const active = tabById(w, w.activeId)?.browseId ?? null;
-      return { ...w, discussionId: w.activeId, flipFor: showingOwn === w.linkedMode ? null : active };
+    case "new-chat": {
+      const tab = anchoredTab(w)?.browseId ?? "";
+      return w.kept[tab] ? { ...w, kept: { ...w.kept, [tab]: mint() } } : follow(w, mint());
     }
-    case "toggle-linked-mode":
-      return { ...w, linkedMode: !w.linkedMode, flipFor: null, discussionId: w.activeId };
-    case "plan-search-opened": {
-      // Always a fresh tab and its OWN chat, whichever way the mode leans (BC-6).
-      const next = { ...w, tabs: [...w.tabs, e.tab], activeId: e.tab.id, discussionId: e.tab.id };
-      return { ...next, flipFor: w.linkedMode ? e.tab.browseId : null };
+    case "open-chat":
+      return openChat(w, e.browseId);
+    case "toggle-kept": {
+      const on = resolveConversation(w);
+      if (!on) return w;
+      const next = { ...w, discussionId: w.activeId };
+      // Let go of, it is the one that follows; kept, a new one does.
+      return on.kind === "kept"
+        ? follow({ ...next, kept: without(w.kept, (tab, chat) => chat === on.browseId || tab === on.targetBrowseId) }, on.browseId)
+        : follow({ ...next, kept: { ...w.kept, [on.targetBrowseId]: on.browseId } }, mint());
     }
+    case "plan-search-opened":
+      return follow({ ...w, tabs: withTab(w, e.tab), activeId: e.tab.id, discussionId: e.tab.id }, e.tab.browseId);
     case "reopen-tab": {
+      // "View result →" returns to the chat that began in that tab; a quiet
+      // reopen brings only the page.
       const tab = tabById(w, e.tabId);
-      if (!tab) return w;
-      const next = { ...w, activeId: e.tabId, discussionId: e.tabId };
-      // "View result →" returns to that tab's own thread; a quiet reopen
-      // leaves it to the mode.
-      return { ...next, flipFor: !e.quiet && w.linkedMode ? tab.browseId : null };
+      return tab && !e.quiet ? openChat(w, tab.browseId, tab.id) : at(w, e.tabId);
     }
-    case "open-conversation": {
-      const tab = w.tabs.find((t) => t.browseId === e.browseId);
-      if (tab) return { ...w, activeId: tab.id, discussionId: tab.id, flipFor: w.linkedMode ? tab.browseId : null };
-      if (e.browseId === w.shared[w.workspace]) {
-        const active = tabById(w, w.activeId)?.browseId ?? null;
-        return { ...w, discussionId: w.activeId, flipFor: w.linkedMode ? null : active };
-      }
-      // Not here: the caller says the conversation's tab is no longer open.
-      return w;
-    }
+    case "open-conversation":
+      // The chat opens whether or not the tab it began in is still open.
+      return openChat(w, e.browseId, w.tabs.find((t) => t.browseId === e.browseId)?.id);
     case "workspace-swapped":
-      return { ...w, workspace: e.workspace, tabs: e.tabs, activeId: e.activeId, discussionId: e.activeId, flipFor: null };
+      return { ...w, workspace: e.workspace, tabs: e.tabs, activeId: e.activeId, discussionId: e.activeId };
     case "mission-started-from-regular":
       // No swap: the same tabs (and webviews) become the mission's, and the
-      // regular shared chat goes with them; regular starts fresh (BC-4).
+      // current chat goes with them; regular starts fresh (BC-4).
       if (w.workspace !== "regular") return w;
-      return { ...w, workspace: e.missionId, flipFor: null, shared: { ...w.shared, [e.missionId]: w.shared.regular, regular: undefined } };
+      return { ...w, workspace: e.missionId, current: { ...w.current, [e.missionId]: w.current.regular, regular: mint() } };
     case "workspaces-listed":
-      return { ...w, shared: liveShared(w, e.missions, e.mosaics) };
+      return { ...w, current: liveChats(w, e.missions, e.mosaics) };
   }
 }
 
-/** Each workspace's shared chat while its workspace exists. Regular browsing
+/** Each workspace's current chat while its workspace exists. Regular browsing
  *  and the workspace on screen always keep theirs, and a kind the read did
  *  not list keeps all of its own. Nothing to forget is the same object, so
  *  the slice (and storage) stay as they were. */
-function liveShared(w: ChatWorld, missions: readonly WorkspaceKey[] | null, mosaics: readonly WorkspaceKey[] | null): ChatWorld["shared"] {
+function liveChats(w: ChatWorld, missions: readonly WorkspaceKey[] | null, mosaics: readonly WorkspaceKey[] | null): ChatWorld["current"] {
   const alive = (workspace: WorkspaceKey) => {
     const kind = workspaceKind(workspace);
     if (kind === "regular" || workspace === w.workspace) return true;
     const known = kind === "mosaic" ? mosaics : missions;
     return !known || known.includes(workspace);
   };
-  const workspaces = Object.keys(w.shared);
-  return workspaces.every(alive) ? w.shared : Object.fromEntries(workspaces.filter(alive).map((workspace) => [workspace, w.shared[workspace]]));
+  const workspaces = Object.keys(w.current);
+  return workspaces.every(alive) ? w.current : Object.fromEntries(workspaces.filter(alive).map((workspace) => [workspace, w.current[workspace]]));
 }
 
 export function reduceChatWorld(w: ChatWorld, e: ChatEvent, mint: () => string): ChatWorld {
-  return normalize(step(w, e), mint);
-}
-
-/** A world restored from storage (or built at mount) obeys the same laws. */
-export function hydrate(w: ChatWorld, mint: () => string): ChatWorld {
-  return normalize({ ...w, flipFor: null }, mint);
+  return normalize(step(w, e, mint), mint);
 }
 
 /** Whether an event may move the composer caret. Only a gesture aimed at the

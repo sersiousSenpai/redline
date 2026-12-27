@@ -871,6 +871,17 @@ pub struct BrowseHarness {
     pub effort: Option<String>,
 }
 
+/// A page chat as the Chats list shows it: how it opened, when something was
+/// last said in it, and its repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowseChat {
+    pub browse_id: String,
+    pub opening: String,
+    pub at: i64,
+    pub repo: Option<String>,
+}
+
 /// A browser tab's **working list** — the punch list built while clicking
 /// around a running dev server, then handed to Claude Code or the Drafter in
 /// one piece. Keyed on the same durable per-tab `browse_id` as `BrowseMessage`,

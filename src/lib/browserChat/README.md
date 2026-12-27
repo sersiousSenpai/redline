@@ -11,11 +11,11 @@ they are written down and executed.
 
 | File | Owns |
 |---|---|
-| `scope.ts` | `ChatWorld` (tabs, the tab on screen vs the anchored tab, linked mode, the momentary flip, one shared thread per workspace), every gesture as a `ChatEvent`, `reduceChatWorld` (normalizes after every event), `resolveConversation`, `contextLine`, `dockDescriptor`. **Nothing else derives a thread id.** |
+| `scope.ts` | `ChatWorld` (tabs, the tab on screen vs the anchored tab, each workspace's current chat, the chats kept on a tab), every gesture as a `ChatEvent`, `reduceChatWorld` (normalizes after every event), `resolveConversation`, `contextLine`, `dockDescriptor`. **Nothing else derives a chat's id.** |
 | `turn.ts` | `turnEnvelope` (exactly `browse_send`'s arguments), `capturedWorkspace`, `needsSnapshot`, `seedPolicy` (highlight, element, Task-list item, plan Search), `composerModel` (the one round button: mic, send, queue, stop), `replyActions`. |
 | `transcript.ts` | How a turn is drawn: `workRows` (a reply's steps as verb + object rows, reads folded, a page action's outcome in place of its call), `liveSteps` and `liveStepLabel` (the one live line), `composeTurn` and `userTurnParts` (the chips a message carries, both ways). When the thread follows is `lib/threadScroll.ts`, shared by every chat. |
 | `contract.json` | Values both languages must agree on: send parameters, scope phrases, routes, action kinds, the queue and project caps, activity phrases, what the skill must and must not teach. |
-| `invariants.ts` | The numbered rules (BC-1 to BC-41, and BC-R1 to BC-R6 for rejected designs), each with the memory note, plan or code it was decided in. |
+| `invariants.ts` | The numbered rules (BC-1 to BC-44, and BC-R1 to BC-R7 for rejected designs), each with the memory note, plan or code it was decided in. |
 
 The Rust half is `mod contract` at the bottom of `src-tauri/src/browse.rs`. It
 reads `contract.json` and `skills/browse/SKILL.md` with `include_str!` from
@@ -39,12 +39,12 @@ reads `contract.json` and `skills/browse/SKILL.md` with `include_str!` from
 ## For agents working in this area
 
 - The chat shows `resolveConversation(world).browseId`. Do not compute a
-  thread id from `activeId`, `discussionId` or `linkedByWorkspace`.
+  thread id from `activeId`, `discussionId` or a tab's `browseId`.
 - BrowserPane holds the world through `hooks/useChatWorld`: its own tabs,
   the tab on screen and the workspace, plus a slice only the reducer
   writes. A handler that moves the conversation dispatches an event; it
-  never sets the anchor, the flip or a shared thread itself. Each
-  workspace's shared thread persists until its workspace is gone: as a fresh
+  never sets the anchor, the current chat or a kept one itself. Each
+  workspace's current chat persists until its workspace is gone: as a fresh
   read of the mission or the mosaic list arrives, the pane dispatches
   `workspaces-listed` for that kind and the reducer forgets the rest of it.
 - A turn's target page, scope and workspace are captured when the user sends.
@@ -52,8 +52,12 @@ reads `contract.json` and `skills/browse/SKILL.md` with `include_str!` from
   carries a target. Both of the turn's rows keep the targeted tab
   (`browse_messages.target_browse_id`, `targetBrowseId`): a mission pin of a
   reply records that page, however long ago it was written, and
-  `/v1/browser/thread?tab=` returns the shared-chat turns about a tab beside
-  its own thread.
+  `/v1/browser/thread?tab=` returns the turns about a tab, whichever chat
+  they were in.
+- A chat's repo is saved on `browse_threads.project_path` and read by
+  `workbench/project.ts`, like every other tab's. The pane reports it as the
+  page's `saved` repo; nothing here works one out. Where a turn runs and
+  which session it resumes is `turn_place` in `browse.rs`.
 - The agent changes a page only through `POST /v1/browser/action` on the
   captured label. The older `/navigate`, `/click` and `/query` routes, and
   the `/active` read that `/tabs` replaced, still answer, but the prompt and
@@ -75,7 +79,7 @@ reads `contract.json` and `skills/browse/SKILL.md` with `include_str!` from
   message back into its chips with `userTurnParts`, never by matching its
   body in a component.
 - Never take the caret, except for a gesture whose point is typing next.
-- Retired: the separate linked discussion, tandem mode and its sources strip,
+- Retired: linked mode, the separate linked discussion, tandem mode and its sources strip,
   the pane's own chat split, the edge rail. Do not bring them back.
 
 ## Open
@@ -83,10 +87,9 @@ reads `contract.json` and `skills/browse/SKILL.md` with `include_str!` from
 - **Which thread a mission pin came from.** A pin records the page its reply
   was about, under that page's tab, which is what the jump to a finding and
   the page capture read. The thread is not recorded: a finding has no column
-  for it, so a pin from a shared chat jumps back to its page, not to that
-  chat. Replies from before the target was kept are filed under the tab on
+  for it, so a pin jumps back to its page, not to the chat it came from. Replies from before the target was kept are filed under the tab on
   screen.
 
-- **Which tab a shared chat's message was about, on screen.** Each message
-  keeps it now, but the user's card shows only the context the message
-  carried, not the tab its turn targeted.
+- **Which tab an earlier message was about, on screen.** Each message keeps
+  it, but the user's card shows only the context the message carried, not the
+  tab its turn targeted. The header names the page the next one is about.

@@ -25,6 +25,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{ChildStderr, ChildStdout};
 
 use crate::claude_proc::{classify_line, resolve_claude_bin, StreamLine};
+use crate::companion::started_in;
 use crate::db::Database;
 use crate::state::{now_millis, Mission, MissionFinding, MissionMessage};
 use crate::turn::{self, PartialBuf, QueuedTurn, SendOutcome, SendSlot, TurnStatus, Turns};
@@ -35,6 +36,9 @@ use crate::turn::{self, PartialBuf, QueuedTurn, SendOutcome, SendSlot, TurnStatu
 /// ahead of it just established, and see the pins as they are THEN.
 pub struct QueuedMissionSend {
     text: String,
+    /// Its own row, which a recap leaves out.
+    message_id: String,
+    /// The repo of the page in front when it was sent.
     cwd: Option<String>,
     synthesize: Option<bool>,
 }
@@ -104,7 +108,6 @@ impl MissionState {
             .turns
             .begin(&mission_id)
             .map_err(|_| "the mission orchestrator is busy — try again in a moment".to_string())?;
-        let prior_session = self.db.get_mission_session(&mission_id);
 
         let check_in = MissionMessage {
             id: uuid::Uuid::new_v4().to_string(),
@@ -117,6 +120,8 @@ impl MissionState {
         self.db
             .insert_mission_message(&check_in)
             .map_err(|e| format!("failed to save mission check-in: {e}"))?;
+        let MissionPlace { cwd, session: prior_session, recap } =
+            mission_place(&self.db, &mission_id, &check_in.id, None, started_in)?;
 
         let framed = format!(
             "The user's COMPANION — their global cross-surface discussion — is \
@@ -136,7 +141,7 @@ impl MissionState {
                     .db
                     .list_findings(&mission_id)
                     .map_err(|e| e.to_string())?;
-                build_first_turn_prompt(&m.title, &m.goal, &findings, &framed)
+                build_first_turn_prompt(&m.title, &m.goal, &findings, &recap, &framed)
             }
             Some(_) => framed.clone(),
         };
@@ -148,7 +153,6 @@ impl MissionState {
         crate::ledger::register_agent_prompt(&prompt);
 
         let args = crate::claude_proc::bridge_args("mission", prompt, prior_session.as_deref());
-        let cwd = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
         let claude_bin = self.claude_bin().await?;
         let mut cmd = crate::claude_proc::claude_command_for_seat("mission", &claude_bin);
         let mut child = cmd
@@ -325,6 +329,54 @@ fn render_findings(findings: &[MissionFinding]) -> String {
     s
 }
 
+/// Where a mission's next turn runs, and the session it carries on there.
+#[derive(Debug, PartialEq, Eq)]
+struct MissionPlace {
+    cwd: String,
+    session: Option<String>,
+    /// What was said so far, for an agent that cannot carry its session on and
+    /// starts over. Empty otherwise.
+    recap: String,
+}
+
+/// A mission stays in the folder it started in, whichever page is in `front`
+/// (that page's repo): Claude resumes a session only from there. One saved
+/// before missions kept their folder has it in its transcript. A session that
+/// folder can no longer resume (the folder or the transcript is gone) is never
+/// tried, which would lose the conversation: the agent starts over with the
+/// recap, in the page's repo if the folder is what went. An empty id is one
+/// `describe_turn_error` let go.
+fn mission_place(
+    db: &Database,
+    mission_id: &str,
+    current: &str,
+    front: Option<String>,
+    started_in: impl Fn(&str) -> Option<String>,
+) -> Result<MissionPlace, String> {
+    let there = |dir: &String| std::path::Path::new(dir).is_dir();
+    let stored = db.get_mission_session(mission_id);
+    let started = stored.as_deref().filter(|id| !id.is_empty()).and_then(started_in).filter(there);
+    let session = stored.clone().filter(|_| started.is_some());
+    let kept = db.mission_folder(mission_id);
+    let cwd = started
+        .or_else(|| kept.clone().filter(there))
+        .or_else(|| front.filter(there))
+        .or_else(|| std::env::var("HOME").ok())
+        .unwrap_or_else(|| "/".to_string());
+    if kept.as_deref() != Some(cwd.as_str()) {
+        db.set_mission_folder(mission_id, &cwd).map_err(|e| format!("failed to save the mission's folder: {e}"))?;
+    }
+    let mut recap = String::new();
+    if stored.is_some() && session.is_none() {
+        let thread = db.load_mission_thread(mission_id).map_err(|e| format!("failed to load the mission's conversation: {e}"))?;
+        let said: Vec<MissionMessage> = thread.into_iter().filter(|m| m.id != current).collect();
+        if let Some(block) = crate::fork::continuity_block(&said) {
+            recap = format!("{block}\nYour agent started over here, because its earlier session is gone.\n\n");
+        }
+    }
+    Ok(MissionPlace { cwd, session, recap })
+}
+
 /// The first turn's prompt: the orchestrator's role, the mission goal, the pins
 /// so far, how to read across the user's tabs and re-fetch the latest pins via
 /// the local curl endpoints, and the user's message. Follow-up turns send the
@@ -334,6 +386,7 @@ fn build_first_turn_prompt(
     title: &str,
     goal: &str,
     findings: &[MissionFinding],
+    recap: &str,
     user_text: &str,
 ) -> String {
     // CACHE-STABLE ORDERING — ALL invariant text (role intro, tool docs, the
@@ -435,6 +488,7 @@ fn build_first_turn_prompt(
         p.push_str(&pins);
         p.push('\n');
     }
+    p.push_str(recap);
 
     p.push_str("The user says:\n");
     for line in user_text.lines() {
@@ -533,6 +587,7 @@ pub async fn mission_create(
         mission.inner().clone(),
         m.mission_id.clone(),
         QueuedMissionSend {
+            message_id: String::new(),
             text,
             cwd,
             synthesize: Some(false),
@@ -633,26 +688,24 @@ pub fn mission_get_tabs(
 }
 
 /// Hard-delete a mission: kill any in-flight orchestrator turn (and drop its
-/// queued sends), purge the saved tabs' discussion threads (keyed by
-/// `browse_id`), then the mission row + its pins + orchestrator chat.
+/// queued sends), purge its page chats, then the mission row + its pins +
+/// orchestrator chat. `chats` are the page chats it was on beside its tabs'
+/// own, and `in_use` the ones that go on outside it, which stay.
 #[tauri::command]
 pub fn mission_delete(
     mission: tauri::State<'_, MissionState>,
     app: AppHandle,
     mission_id: String,
+    chats: Option<Vec<String>>,
+    in_use: Option<Vec<String>>,
 ) -> Result<(), String> {
     if let Some(mut child) = mission.turns.discard(&mission_id).and_then(|p| p.child) {
         let _ = child.start_kill();
     }
-    // Purge the per-tab browse discussions this mission owned, so a deleted
-    // mission leaves no orphaned threads behind.
-    if let Some(json) = mission.db.get_mission_tabs(&mission_id) {
-        if let Ok(tabs) = serde_json::from_str::<Vec<MissionTab>>(&json) {
-            for t in tabs {
-                let _ = mission.db.delete_browse_thread(&t.browse_id);
-                crate::fsbrowse::delete_attachments(&app, &crate::browse::attachment_owner(&t.browse_id));
-            }
-        }
+    let tabs = mission.db.get_mission_tabs(&mission_id).and_then(|json| serde_json::from_str::<Vec<MissionTab>>(&json).ok()).unwrap_or_default();
+    for id in mission_chats(tabs, chats.unwrap_or_default(), &in_use.unwrap_or_default()) {
+        let _ = mission.db.delete_browse_thread(&id);
+        crate::fsbrowse::delete_attachments(&app, &crate::browse::attachment_owner(&id));
     }
     mission
         .db
@@ -660,6 +713,14 @@ pub fn mission_delete(
         .map_err(|e| format!("failed to delete mission: {e}"))?;
     crate::fsbrowse::delete_attachments(&app, &attachment_owner(&mission_id));
     Ok(())
+}
+
+/// The page chats a mission takes with it: its tabs' own (a chat opened in a
+/// fresh tab has that tab's id) and the others it was on, so a deleted
+/// mission leaves none behind; never one that goes on elsewhere, since a chat
+/// can leave the tab it began on.
+fn mission_chats(tabs: Vec<MissionTab>, chats: Vec<String>, in_use: &[String]) -> Vec<String> {
+    tabs.into_iter().map(|tab| tab.browse_id).chain(chats).filter(|id| !in_use.contains(id)).collect()
 }
 
 /// The name a mission chat's files are kept under (`fsbrowse`).
@@ -783,6 +844,7 @@ pub async fn mission_send(
     crate::mission_context::validate_scope(&mission.db, &mission_id, &mission_id)?;
     let message_id = uuid::Uuid::new_v4().to_string();
     let payload = QueuedMissionSend {
+        message_id: message_id.clone(),
         text: text.clone(),
         cwd,
         synthesize,
@@ -879,11 +941,13 @@ fn start_mission_turn(
 ) -> turn::BoxStartFuture {
     Box::pin(async move {
         let QueuedMissionSend {
+            message_id,
             text,
             cwd,
             synthesize,
         } = payload;
-        let prior_session = mission.db.get_mission_session(&mission_id);
+        let MissionPlace { cwd, session: prior_session, recap } =
+            mission_place(&mission.db, &mission_id, &message_id, cwd, started_in)?;
 
         // First turn wraps the message with the goal + pins + tool docs; follow-ups
         // get a two-line re-grounding header — the pin count changes as the user
@@ -900,7 +964,7 @@ fn start_mission_turn(
                     .db
                     .list_findings(&mission_id)
                     .map_err(|e| format!("failed to load mission evidence: {e}"))?;
-                build_first_turn_prompt(&m.title, &m.goal, &findings, &text)
+                build_first_turn_prompt(&m.title, &m.goal, &findings, &recap, &text)
             }
             Some(_) => {
                 let pin_count = mission
@@ -940,7 +1004,7 @@ fn start_mission_turn(
                 "mission",
                 &prompt,
                 Some(&text),
-                cwd.clone(),
+                Some(cwd.clone()),
                 None,
                 Some(mission_id.clone()),
                 Some(crate::ledger::ThreadRef {
@@ -977,11 +1041,6 @@ fn start_mission_turn(
             args.push(dir);
         }
         args.extend(crate::fsbrowse::attachment_read_args(&app, &attachment_owner(&mission_id)));
-
-        let cwd = cwd
-            .filter(|c| !c.trim().is_empty())
-            .or_else(|| std::env::var("HOME").ok())
-            .unwrap_or_else(|| "/".to_string());
 
         let claude_bin = mission.claude_bin().await?;
         let mut cmd = crate::claude_proc::claude_command_for_seat("mission", &claude_bin);
@@ -1383,7 +1442,14 @@ fn describe_turn_error(db: &Database, mission_id: &str, error: &str) -> String {
         },
         error,
         || {
-            if let Err(e) = db.clear_mission_session(mission_id) {
+            // A lost session brings a recap next time (`mission_place`); one
+            // that outgrew its window starts clean.
+            let cleared = if crate::claude_proc::is_missing_conversation(error) {
+                db.set_mission_session(mission_id, "")
+            } else {
+                db.clear_mission_session(mission_id)
+            };
+            if let Err(e) = cleared {
                 tracing::warn!(error = %e, "failed to clear over-limit mission session");
             }
         },
@@ -1429,11 +1495,92 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_deleted_mission_takes_its_page_chats_but_none_in_use_elsewhere() {
+        let tab = |id: &str| serde_json::from_value::<MissionTab>(serde_json::json!({"browseId": id, "url": "https://a.test", "title": "A"})).unwrap();
+        let taken = mission_chats(vec![tab("t1"), tab("t2")], vec!["current".into()], &["t2".into()]);
+        assert_eq!(taken, ["t1", "current"]);
+    }
+
+    /// A mission that has said something, on a real folder (`atlas`).
+    fn mission_in_a_repo() -> (Database, String, String) {
+        let root = std::env::temp_dir().join(format!("redline-mission-repo-{}", uuid::Uuid::new_v4()));
+        let make = |name: &str| {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+            root.join(name).to_string_lossy().into_owned()
+        };
+        let db = Database::open_in_memory().unwrap();
+        db.insert_mission(&Mission { mission_id: "m".into(), title: "Pricing".into(), goal: "Compare plans".into(), status: "active".into(), created_at: 1, updated_at: 1 }).unwrap();
+        for (at, id, role, body) in [(1, "u1", "user", "Which plan is cheapest?"), (2, "a1", "assistant", "The annual one."), (3, "u2", "user", "Why?")] {
+            db.insert_mission_message(&MissionMessage { id: id.into(), mission_id: "m".into(), role: role.into(), body: body.into(), status: "complete".into(), created_at: at }).unwrap();
+        }
+        (db, make("atlas"), make("tray"))
+    }
+
+    #[test]
+    fn a_mission_stays_where_it_started_whichever_page_is_in_front() {
+        let (db, atlas, tray) = mission_in_a_repo();
+        let place = |front: Option<&String>| mission_place(&db, "m", "u2", front.cloned(), |_| Some(atlas.clone())).unwrap();
+        // It starts in the repo of the page in front, and nothing is recapped.
+        assert_eq!(place(Some(&atlas)), MissionPlace { cwd: atlas.clone(), session: None, recap: String::new() });
+        // A first turn that failed left no session: still the same folder.
+        assert_eq!(place(Some(&tray)).cwd, atlas);
+        db.set_mission_session("m", "sid").unwrap();
+        // Another repo's page in front, then one no session opened.
+        for front in [Some(&tray), None] {
+            assert_eq!(place(front), MissionPlace { cwd: atlas.clone(), session: Some("sid".into()), recap: String::new() });
+        }
+        // A session that outgrew its window starts clean, in the same folder.
+        describe_turn_error(&db, "m", "prompt is too long: 1200000 tokens");
+        assert_eq!(place(Some(&tray)), MissionPlace { cwd: atlas.clone(), session: None, recap: String::new() });
+    }
+
+    /// Before v12 no folder was saved: the transcript says where it ran, the
+    /// old sidebar's folder included.
+    #[test]
+    fn a_mission_from_before_folders_were_kept_resumes_where_it_started() {
+        let (db, atlas, tray) = mission_in_a_repo();
+        db.set_mission_session("m", "sid").unwrap();
+        assert_eq!(db.mission_folder("m"), None);
+        let place = mission_place(&db, "m", "u2", Some(tray), |_| Some(atlas.clone())).unwrap();
+        assert_eq!(place, MissionPlace { cwd: atlas.clone(), session: Some("sid".into()), recap: String::new() });
+        assert_eq!(db.mission_folder("m"), Some(atlas), "and keeps it from here on");
+    }
+
+    #[test]
+    fn a_mission_that_cannot_resume_starts_over_with_a_recap_in_the_same_message() {
+        let (db, atlas, tray) = mission_in_a_repo();
+        db.set_mission_session("m", "sid").unwrap();
+        let recapped = |place: &MissionPlace| {
+            let prompt = build_first_turn_prompt("Pricing", "Compare plans", &[], &place.recap, "Why?");
+            assert!(prompt.contains("Which plan is cheapest?") && prompt.contains("The annual one."), "{prompt}");
+            assert_eq!(prompt.matches("Why?").count(), 1, "the message itself is not in its own recap");
+        };
+        // Its folder is gone: it goes on in the page's repo.
+        db.set_mission_folder("m", &format!("{atlas}/gone")).unwrap();
+        let place = mission_place(&db, "m", "u2", Some(tray.clone()), |_| Some(format!("{atlas}/gone"))).unwrap();
+        assert_eq!((place.cwd.as_str(), place.session.as_deref()), (tray.as_str(), None));
+        recapped(&place);
+        // Its transcript is gone, or Claude lost it: the same folder.
+        for lost in [false, true] {
+            if lost {
+                describe_turn_error(&db, "m", "No conversation found with session ID: sid");
+            }
+            let place = mission_place(&db, "m", "u2", Some(atlas.clone()), |_| None).unwrap();
+            assert_eq!((place.cwd.as_str(), place.session.as_deref()), (tray.as_str(), None));
+            recapped(&place);
+        }
+        // Once it has answered there, it simply goes on.
+        db.set_mission_session("m", "sid-2").unwrap();
+        assert_eq!(mission_place(&db, "m", "u3", None, |_| Some(tray.clone())).unwrap(), MissionPlace { cwd: tray, session: Some("sid-2".into()), recap: String::new() });
+    }
+
+    #[test]
     fn scoped_tools_keep_user_literals_and_never_open_the_active_workspace() {
         let base = build_first_turn_prompt(
             "Browser code",
             "Inspect /v1/browser/open",
             &[],
+            "",
             "Document /v1/browser/tabs",
         );
         let scoped = scope_prompt(&base, "mission-one", "{}");
@@ -1501,6 +1648,7 @@ mod tests {
             "Data-breach page",
             "Draft my firm's data-breach practice page",
             &pins,
+            "",
             "Compare the tabs I have open.",
         );
         // Goal + user message present.
@@ -1533,8 +1681,8 @@ mod tests {
             &a[..n]
         }
         let pins = vec![finding("note", "Src", "https://s.example", "body")];
-        let a = build_first_turn_prompt("Mission A", "goal one", &[], "question one");
-        let b = build_first_turn_prompt("Mission B", "another goal", &pins, "question two");
+        let a = build_first_turn_prompt("Mission A", "goal one", &[], "", "question one");
+        let b = build_first_turn_prompt("Mission B", "another goal", &pins, "", "question two");
         let shared = common_prefix(&a, &b);
         // The shared prefix must reach the END of the invariant block — the
         // skill reference is its last line.
@@ -1548,7 +1696,7 @@ mod tests {
 
     #[test]
     fn first_turn_prompt_without_pins_omits_pin_section() {
-        let p = build_first_turn_prompt("Untitled", "find good examples", &[], "hi");
+        let p = build_first_turn_prompt("Untitled", "find good examples", &[], "", "hi");
         assert!(p.contains("find good examples"));
         assert!(!p.contains("pinned these findings"));
         // Routes are always documented even with no pins.
