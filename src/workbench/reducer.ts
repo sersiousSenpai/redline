@@ -682,6 +682,13 @@ function markAgentFilled(set: TabSet, agent: string): TabSet {
   return { ...set, agentsFilled: [...filled, agent].slice(-AGENTS_FILLED_CAP) };
 }
 
+/** Whether `tabId` is Home's own door with no other tab on the strip. */
+function isRestingHome(set: TabSet, tabId: string): boolean {
+  const { root } = set.tabs[tabId];
+  const door = isSplit(root) ? null : set.panes[root.pane];
+  return door?.kind === "door" && door.data.draftKey === DEFAULT_DOOR_DRAFT_KEY && !set.order.some((id) => id !== tabId && !set.tabs[id].docked);
+}
+
 /** Whether the strip has nothing to show for `set` (the drawer's docked walls
  *  are not in it). */
 function isBare(set: TabSet): boolean {
@@ -1116,6 +1123,10 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       const key = keyOf(state, action.key);
       const set = setOf(state, key);
       if (!set || !set.tabs[action.tabId]) return state;
+      // Home's own door, alone on the strip: closing it would only grow the
+      // same door back, and leave a closed door for ⌘⇧T ahead of the tab
+      // it should bring back.
+      if (key === HOME_KEY && isRestingHome(set, action.tabId)) return state;
       return putSet(state, key, removeTab(set, action.tabId, true, action.back));
     }
 

@@ -320,6 +320,17 @@ describe("closing a tab goes to its neighbour", () => {
     expect(front(s)).toBe("t6");
   });
 
+  it("Home's own door, alone, stays put: ⌘⇧T still brings back the tab closed before it", () => {
+    let s = home(memory);
+    s = close(s, "t1");
+    expect(kinds(s)).toEqual(["door"]);
+    expect(close(s, set(s).order[0])).toBe(s);
+    // Beside another tab it closes like any other.
+    const beside = reduce(s, { type: "openTab", pane: browser, tabId: "t2" });
+    expect(kinds(close(beside, set(beside).order[0]))).toEqual(["browser"]);
+    expect(kinds(reduce(s, { type: "reopenClosed" }))).toContain("memory");
+  });
+
   it("closing a tab you are not on never moves the view", () => {
     let s = home(plan("s1"), browser, memory);
     s = reduce(s, { type: "selectTab", tabId: "t2" });
