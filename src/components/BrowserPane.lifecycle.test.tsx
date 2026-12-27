@@ -844,6 +844,25 @@ it("moves native pages when the tab rail changes width after a StrictMode remoun
   expect(view.position?.x).toBe(182);
 });
 
+it("moves the tabs to the top and back without touching a page", async () => {
+  await mount();
+  const view = mocks.views.get("browser-t-two")!, stage = host.querySelector("[data-tile-index]"), created = () => mocks.invoke.mock.calls.filter(([command]) => /^browser_(create_tab|close)$/.test(command)).length, before = created();
+  expect(host.querySelector(".rb-workspace")!.getAttribute("data-tabs")).toBe("left"); expect(host.querySelector(".rb-tab-rail")).not.toBeNull();
+  const place = async (side: string) => {
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Page menu"]')!.click());
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')].find((button) => button.textContent!.startsWith("Browsing preferences"))!.click());
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Tabs"] button')].find((button) => button.textContent === side)!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>(".rb-dialog-footer .rb-button-primary")!.click());
+    await settle();
+  };
+  await place("Top");
+  expect(host.querySelector(".rb-workspace")!.getAttribute("data-tabs")).toBe("top"); expect(host.querySelector(".rb-tab-rail")).toBeNull();
+  expect(host.querySelector('.rb-tab-strip [role="tab"][aria-selected="true"]')!.getAttribute("data-tab-id")).toBe("t-two");
+  expect(localStorage.getItem("redline.browser.tabsAt")).toBe('"top"');
+  expect(mocks.views.get("browser-t-two")).toBe(view); expect(view.visible).toBe(true); expect(host.querySelector("[data-tile-index]")).toBe(stage); expect(created()).toBe(before);
+  await place("Left"); expect(host.querySelector(".rb-tab-rail")).not.toBeNull(); expect(created()).toBe(before);
+});
+
 describe("native lifecycle recovery", () => {
   it("forgets a backend-suspended handle and recreates a visible page", async () => {
     await mount(); const old = mocks.views.get("browser-t-two"); mocks.views.delete("browser-t-two");

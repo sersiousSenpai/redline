@@ -210,7 +210,11 @@ try {
     check(`${size}: the rail starts as the 40 px icon strip`, (await bounds('.rb-tab-rail')).width === 40);
     await click('[aria-label="Show tab titles"]'); check(`${size}: showing titles widens the rail`, (await bounds('.rb-tab-rail')).width >= 168);
     await cdp.evaluate("window.__qa.setOrganized(true)"); await settle(); check(`${size}: organized groups render`, await cdp.evaluate("!!document.querySelector('[data-tab-group]')")); await screenshot(`${size}-organized-rail`);
-    await cdp.evaluate("window.__qa.setOrganized(false)"); await settle();
+    await cdp.evaluate("window.__qa.setOrganized(false);window.__qa.setTabsAt('top')"); await settle();
+    check(`${size}: on top the tabs are one row over the address bar, its menu and new-tab button in reach`, await cdp.evaluate(`(() => { const strip = document.querySelector('.rb-tab-strip').getBoundingClientRect(), bar = document.querySelector('.rb-workspace-pages').getBoundingClientRect(), tab = document.querySelector('.rb-tab-strip [aria-selected=true]').getBoundingClientRect(); return !document.querySelector('.rb-tab-rail') && strip.height === 36 && bar.top >= strip.bottom && tab.left >= strip.left && tab.right <= strip.right && [...document.querySelectorAll('.rb-tab-strip > button')].every(b => b.getBoundingClientRect().right <= strip.right); })()`));
+    await screenshot(`${size}-tabs-on-top`); await cdp.evaluate("window.__qa.setTabsAt('left')"); await settle();
+    // The rail's width is remembered; the next size starts from the icon strip.
+    await cdp.evaluate("localStorage.removeItem('redline.browser.railWidth')");
     const savedHomeLayout = await cdp.evaluate("window.__qa.getState().layout");
     await cdp.evaluate("window.__qa.setChatOpen(false);window.__qa.setShowHome(true)"); await settle();
     check(`${size}: the new tab presents the omnibox, Pick back up and Reading by subject`, await cdp.evaluate("!!document.querySelector('.rb-home [aria-label=\"Browse or search\"]') && !!document.querySelector('.rb-home [aria-label=\"Pick back up\"]') && !!document.querySelector('.rb-home [aria-label=\"Reading, by subject\"]')")); await screenshot(`${size}-homepage`);
