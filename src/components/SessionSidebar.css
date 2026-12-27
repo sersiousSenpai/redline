@@ -168,6 +168,9 @@
 .rl-sb-dot { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; }
 .rl-sb-need { width: 6px; height: 6px; background: var(--color-warning); }
 .rl-sb-needword { flex: none; color: var(--color-warning); text-transform: uppercase; letter-spacing: .06em; }
+.rl-sb-review { border-radius: 3px; cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); text-underline-offset: 2px; }
+.rl-sb-review:hover { text-decoration-color: currentColor; }
+.rl-sb-review:focus-visible { outline: 2px solid var(--color-focus-rim); outline-offset: 1px; }
 @media (prefers-reduced-motion: no-preference) {
   .rl-sb-need { animation: rl-sb-breathe 1.6s ease-in-out infinite; }
 }

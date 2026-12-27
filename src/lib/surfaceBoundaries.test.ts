@@ -100,7 +100,7 @@ describe("per-surface error boundaries", () => {
 
   it("keeps a floor on the number of boundaries in App.tsx and its panes", () => {
     const count = [APP, ...Object.values(PANES)].reduce((n, src) => n + (src.match(/<ErrorBoundary\b/g) ?? []).length, 0);
-    // The shell's own (content area, status bar, the dialog cluster, the
+    // The shell's own (header, content area, the dialog cluster, the
     // rail) + the surface boundaries above. A floor, not an exact count, so
     // adding containment never fails the test.
     expect(

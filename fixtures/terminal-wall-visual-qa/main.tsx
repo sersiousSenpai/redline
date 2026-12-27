@@ -1,6 +1,5 @@
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { Footer } from "../../src/components/Footer";
 import { TerminalShelf, type ShelfChip } from "../../src/components/TerminalShelf";
 import { TerminalTileHeader, type TerminalIdentity } from "../../src/components/TerminalTileHeader";
 import type { TileActions } from "../../src/components/TerminalTileMenu";
@@ -62,9 +61,6 @@ function Fixture() {
         </div>
       </div>
       <div style={{ flex: 1 }} />
-      <Footer comments={[]} sessionReady canSubmit canApprove waiting={false} waitingAsk={false}
-        onSubmit={noop} onApprove={noop} onApproveLater={noop}
-        termCollapsed termTabCount={11} termNeedYou={2} onJumpToNeedsYou={noop} onExpandTerminal={noop} />
     </div>
   );
 }

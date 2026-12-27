@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import type { LiveSession } from "../collab/liveSession";
 import {
   buildCommands,
   enterTarget,
@@ -388,5 +389,26 @@ describe("⏎ never runs a fuzzy match nobody picked (the last walk's \"New tab\
     expect(isDecentMatch("ntb", fuzzyScore("ntb", "Open plan: Create notes.txt b")!)).toBe(false);
     expect(rankScored(buildCommands(deps()), "").every((r) => r.decent)).toBe(true);
     expect(enterTarget([], 0, true)).toBeNull();
+  });
+});
+
+describe("buildCommands: the live session", () => {
+  const live = (over: Partial<LiveSession> = {}): LiveSession => ({
+    sharing: null, sharedRoom: null, joined: null, joinedRoom: null,
+    onInvite: vi.fn(), onJoin: vi.fn(), onOpenJoined: vi.fn(), onLeave: vi.fn(), onStop: vi.fn(), onRevokePeer: vi.fn(), ...over,
+  });
+  const ids = (d: Partial<CommandDeps>) => buildCommands(deps(d)).filter((c) => c.id.startsWith("live:")).map((c) => c.id);
+
+  it("offers Join, and once in a room only the way to it and out of it", () => {
+    expect(ids({ live: live() })).toEqual(["live:join"]);
+    const joined = live({ joined: { key: "joined:s:0", title: "Auth plan", version: 1 } });
+    expect(ids({ live: joined })).toEqual(["live:show", "live:leave"]);
+    buildCommands(deps({ live: joined })).find((c) => c.id === "live:leave")!.run();
+    expect(joined.onLeave).toHaveBeenCalledOnce();
+  });
+
+  it("sharing adds Manage and Stop; with live sessions off there is nothing", () => {
+    expect(ids({ live: live({ sharing: "s1" }) })).toEqual(["live:join", "live:manage", "live:stop"]);
+    expect(ids({ live: null })).toEqual([]);
   });
 });

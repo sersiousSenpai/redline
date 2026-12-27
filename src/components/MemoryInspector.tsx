@@ -2,6 +2,7 @@
 // Copyright 2026 Yusuf Al-Bazian
 import { dropListener } from "../lib/dropListener";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useModalDialog } from "./useModalDialog";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -61,6 +62,7 @@ export function MemoryInspector({
     "redline.memory.maximized",
     false,
   );
+  useModalDialog(onClose);
 
   return (
     <div
@@ -69,6 +71,9 @@ export function MemoryInspector({
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Memory inspector"
         className="rounded-md shadow-xl border"
         style={{
           width: maximized ? "98vw" : "min(1180px, 94vw)",

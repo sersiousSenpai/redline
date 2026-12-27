@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
-//! `memory_status`: what the memory pill and the Memory surface show.
+//! `memory_status`: what the Memory surface and the Settings gear's dot show.
 //!
 //! It was the lock holder in the 2026-10-29 beach ball. Three calls at once
-//! (the pill's poll, the surface's show, a capture's re-read), each holding
+//! (a status chip's poll, the surface's show, a capture's re-read), each holding
 //! the ONE writer connection through a 4-7 s embedding-backlog count, while a
 //! tab swap waited behind them on the main thread. So:
 //!
@@ -170,6 +170,28 @@ impl MemoryStatusCache {
     }
 }
 
+/// The last FULL chain walk's verdict, kept in `app_settings`: the keeper's 6h
+/// deep check and the Memory page's "Verify now" both write it, and the status
+/// carries it as `deepCheck`. The incremental verify above cannot see an edit
+/// to a row it already passed, so this is what puts that on screen. Each walk
+/// overwrites the last, so a passing one clears a failure.
+const DEEP_CHECK_KEY: &str = "memory.deep_check";
+
+/// Keep a full walk's verdict.
+pub(crate) fn record_deep_check(db: &Database, v: &crate::ledger::ChainVerdict, at: i64) -> rusqlite::Result<()> {
+    let row = serde_json::json!({ "ok": v.ok, "checked": v.checked, "firstBadSeq": v.first_bad_seq, "at": at });
+    db.set_setting(DEEP_CHECK_KEY, &row.to_string())
+}
+
+/// The kept verdict, `null` before the first walk (or from a row nobody can
+/// read: a missing verdict is not a failure).
+fn deep_check(conn: &Connection) -> serde_json::Value {
+    conn.query_row("SELECT value FROM app_settings WHERE key = ?1", params![DEEP_CHECK_KEY], |r| r.get::<_, String>(0))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
 /// The status, its memory reads on `store`. `anchor_on_writer`: `store` is
 /// read-only, so the chain-verify anchor it could not advance is written
 /// through `db`.
@@ -189,6 +211,7 @@ fn compute_on(db: &Database, store: &PolisStore, anchor_on_writer: bool) -> Resu
         let _ = db.set_meta(PolisStore::VERIFY_LAST_SEQ, &max_seq.to_string());
         let _ = db.set_meta(PolisStore::VERIFY_HEAD_HASH, head);
     }
+    let deep = deep_check(&store.conn());
     let (compacted, reclaimed, last_compaction_ts) = store.compaction_stats().map_err(e)?;
     // The gardener's work queue (B3): structural proposals waiting for a run
     // — a fact the surface reports, never a count "to review".
@@ -236,6 +259,8 @@ fn compute_on(db: &Database, store: &PolisStore, anchor_on_writer: bool) -> Resu
         "lastOrganizedTs": last_organized_ts,
         "lastOrganizedSummary": last_summary,
         "chainOk": chain.ok,
+        "chainFirstBadSeq": chain.first_bad_seq,
+        "deepCheck": deep,
         "compactedCount": compacted,
         "reclaimedBytes": reclaimed,
         "lastCompactionTs": last_compaction_ts,

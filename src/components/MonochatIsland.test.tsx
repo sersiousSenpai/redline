@@ -302,7 +302,7 @@ describe("the door", () => {
     expect(pose()).toBe("conversation");
   });
 
-  it("has no pill and no compact card any more (D27): nothing in the status bar's row to rest a pointer on", async () => {
+  it("has no pill and no compact card any more (D27): nothing to rest a pointer on", async () => {
     await render();
     expect(host.querySelector(".rl-monochat-notch, .rl-frontdoor-dock, .rl-portal-membrane, .rl-monochat-float")).toBeNull();
     const src = readFileSync(join(process.cwd(), "src/components/MonochatIsland.tsx"), "utf8");

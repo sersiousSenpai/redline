@@ -64,6 +64,7 @@ import {
   type CollabRole,
   type CollabUser,
 } from "../collab/collabConfig";
+import { presenceUser } from "../collab/liveSession";
 import {
   createCollabProvider,
   type CollabProviderHandle,
@@ -233,12 +234,7 @@ function PlanEditorBase({
     // roster is correct even before the editor instance exists. `role` lets
     // presence UI badge the owner; `inviteHash` lets the owner's roster map
     // an entry back to its Review Request for targeted revoke.
-    handle.awareness.setLocalStateField("user", {
-      name: c.user.name,
-      color: c.user.color,
-      role: c.role,
-      ...(c.inviteHash ? { inviteHash: c.inviteHash } : {}),
-    });
+    handle.awareness.setLocalStateField("user", presenceUser(c));
     setCollabHandle(handle);
     c.onProvider?.(handle);
     return () => {
@@ -315,7 +311,7 @@ function PlanEditorBase({
           ? {
               cursor: {
                 awareness: collabHandle.awareness,
-                user: collabRef.current.user,
+                user: presenceUser(collabRef.current),
               },
             }
           : {}),

@@ -159,9 +159,11 @@ export interface SessionSidebarProps {
    *  its plan, or one nobody wants any more). */
   onRemoveLaunch?: (terminalId: string) => void;
   /** Why a row needs you, by row key (`plan:<id>`, `chat:<id>`,
-   *  `launch:<terminalId>`), from the engine's open asks. A run waiting on
-   *  its code review (Review) or stalled is read off the session without it. */
+   *  `launch:<terminalId>`), from the engine's open asks and the code reviews
+   *  agents wait on. */
   needs?: Readonly<Record<string, NeedReason>>;
+  /** A row's "Review ready", pressed: the code review its agent waits on. */
+  onOpenReview?: (key: string) => void;
   /** Row keys whose Claude is mid-turn (a spinner). */
   working?: ReadonlySet<string>;
   /** Which Place reads selected. `null` means none; absent means the host
@@ -231,6 +233,7 @@ interface LightHandlers {
   archive: (item: SidebarItem) => void;
   remove: (item: SidebarItem) => void;
   removeLaunch: (item: SidebarItem) => void;
+  openReview?: (key: string) => void;
 }
 
 interface LightCan {
@@ -247,7 +250,7 @@ function SessionSidebarBase(props: SessionSidebarProps) {
     onSelectRevision, viewedVersionNumber, unseenIds, arrivalGlow,
     onCombine, onNewPlan, onNewSession, onNewSessionIn, chats, chatPlans, activeChatId,
     onSelectChat, onRenameChat, onArchiveChat, onDeleteChat, launches, activeLaunchId,
-    onSelectLaunch, onRemoveLaunch, needs, working, place, onSelectPlace, onToggleSidebar, localhostPorts,
+    onSelectLaunch, onRemoveLaunch, needs, onOpenReview, working, place, onSelectPlace, onToggleSidebar, localhostPorts,
     terminals, homeTerminals, onSelectTerminal, onNewTab, servers, onOpenPort,
   } = props;
 
@@ -392,7 +395,8 @@ function SessionSidebarBase(props: SessionSidebarProps) {
     archive: (item) => { if (item.kind === "chat") onArchiveChat?.(item.id, item.archivedAt === null); },
     remove: (item) => { if (item.kind === "chat") onDeleteChat?.(item.id); },
     removeLaunch: (item) => { if (item.kind === "launch") onRemoveLaunch?.(item.id); },
-  }), [onSelectChat, onSelectLaunch, onRemoveLaunch, onRenameChat, onArchiveChat, onDeleteChat]);
+    openReview: onOpenReview,
+  }), [onSelectChat, onSelectLaunch, onRemoveLaunch, onRenameChat, onArchiveChat, onDeleteChat, onOpenReview]);
   const can = useMemo<LightCan>(() => ({
     renameChat: !!onRenameChat, archiveChat: !!onArchiveChat, deleteChat: !!onDeleteChat,
   }), [onRenameChat, onArchiveChat, onDeleteChat]);
@@ -439,6 +443,7 @@ function SessionSidebarBase(props: SessionSidebarProps) {
           combining={combining}
           pickedAt={picked.indexOf(s.sessionId)}
           need={item.need}
+          onOpenReview={onOpenReview}
           working={item.working}
           terminals={terminals?.[s.sessionId]}
           chatId={onSelectChat ? item.chatId : undefined}
@@ -895,6 +900,7 @@ function SessionRowBase({
   combining = false,
   pickedAt = -1,
   need = null,
+  onOpenReview,
   working = false,
   terminals,
   chatId,
@@ -930,6 +936,7 @@ function SessionRowBase({
   viewedVersionNumber: number | null;
   /** Why the row sits in Needs you, from the engine's open asks. */
   need?: NeedReason | null;
+  onOpenReview?: (key: string) => void;
   /** Claude is mid-turn in this plan's terminal. */
   working?: boolean;
   /** The plan's terminals, always listed under the row. */
@@ -1185,7 +1192,9 @@ function SessionRowBase({
           {(need || termNeeds) && !combining && (
             <i className="rl-sb-dot rl-sb-need" title={needWord ?? "A terminal of this plan needs you"} aria-label="Needs you" />
           )}
-          {needWord && !combining && <span className="rl-sb-needword">{needWord}</span>}
+          {needWord && !combining && (need === "Review" && onOpenReview
+            ? <ReviewReady className="rl-sb-needword" onOpen={() => onOpenReview(`plan:${session.sessionId}`)} />
+            : <span className="rl-sb-needword">{needWord}</span>)}
           {working && !combining && <Spinner size={10} className="rl-sb-spin" />}
           {!combining && <ResumePill sessionId={session.sessionId} className="rl-sb-resume" />}
           <span
@@ -1477,6 +1486,12 @@ function StatusGlyph({ icon, tone, need }: { icon: StatusIcon; tone: StatusTone;
   return <FileText size={16} aria-hidden style={{ color: TONE[tone] }} />;
 }
 
+/** A row's "Review ready": the way to the code review its agent waits on,
+ *  inside the row's own button (which still opens the session). */
+function ReviewReady({ className, onOpen }: { className: string; onOpen: () => void }) {
+  return <span className={`${className} rl-sb-review`} title="Open the code review its agent is waiting on" {...nestedControl(onOpen)}>Review ready</span>;
+}
+
 /** A chat, or a launch whose plan has not arrived: one 28 px line. A chat
  *  is its icon (or its status mark: the needs-you pulse, the working
  *  spinner), its title, its project's pill when it has one and how long
@@ -1606,7 +1621,9 @@ function LightRowBase({ item, active, handlers, can }: {
             ) : (
               <>
                 <span className="rl-sb-title">{item.title}</span>
-                <span className="rl-sb-tag">{item.need || item.stopped ? status.word : "launching"}</span>
+                {item.need === "Review" && handlers.openReview
+                  ? <ReviewReady className="rl-sb-tag" onOpen={() => handlers.openReview!(item.key)} />
+                  : <span className="rl-sb-tag">{item.need || item.stopped ? status.word : "launching"}</span>}
               </>
             )}
           </button>

@@ -207,7 +207,6 @@ describe("boot-path JS contract", () => {
     "ShareSnapshotDialog",
     "MemorySurface",
     "BrowserPane",
-    "MemoryInspector",
     "BookshelfView",
     "AgentShelf",
     "OnboardingTour",
@@ -219,8 +218,8 @@ describe("boot-path JS contract", () => {
     // W1: the workbench's store, adapter and stored state joined the boot
     // path (about 18 kB), paid for by these — each rendered only on a
     // gesture: the drafter's documents menu and the plan's
-    // table-of-contents rail. (A live session's presence bar went into the
-    // status bar's live menu, D26, which rides the lazy Footer.)
+    // table-of-contents rail. (A live session's people are in
+    // the plan's ⋯ menu, on the Plan pane's chunk.)
     "DocumentsMenu",
     "PlanToc",
   ];
@@ -253,6 +252,9 @@ describe("boot-path JS contract", () => {
       ];
       expect(lazyIn.length, `${name} lost its lazy() import`).toBeGreaterThan(0);
     }
+    // The memory inspector opens from the Memory page, on that page's chunk.
+    for (const { file, src } of [{ file: "App.tsx", src: app }, ...panes]) expect(src, file).not.toMatch(/components\/MemoryInspector"/);
+    expect(readFileSync(join(process.cwd(), "src/components/MemorySurface.tsx"), "utf8")).toContain("<MemoryInspector");
   });
 
   it("App reaches every pane body through its kind's module, and each is where its chunk loads", () => {
@@ -349,17 +351,20 @@ describe("boot-path JS contract", () => {
     expect(store.match(/^import (?!type\b)[^;]*from "\.\/reducer"/m)).toBe(null);
     const persist = readFileSync(join(process.cwd(), "src/workbench/persist.ts"), "utf8");
     expect(persist.match(/^import (?!type\b)[^;]*from "\.\/reducer"/m)).toBe(null);
-    // The Memory chip and the live session are the status bar's (D26), off
-    // the boot path with it: the Footer is a lazy chunk, and the static
-    // header names neither (the pill was 9 kB of its own chunk there).
-    const header = readFileSync(join(process.cwd(), "src/components/Header.tsx"), "utf8");
-    for (const name of ["MemoryStatusPill", "LiveSessionMenu"]) {
-      expect(header.match(new RegExp(`^import (?!type\\b)[^;]*from "\\./${name}"`, "m")), `Header imports ${name}`).toBe(null);
-      expect(header).not.toContain(`import("./${name}")`);
-      expect(app.match(new RegExp(`^import (?!type\\b)[^;]*from "\\./components/${name}"`, "m")), `App imports ${name}`).toBe(null);
+  });
+
+  // What the status bar carried is off the boot path: the gear is static, so
+  // its dot and its rows are chunks, and ⌘K's list is built by the palette.
+  it("Settings' Memory and live-session rows, the gear's dot and ⌘K's list load when they are wanted", () => {
+    const src = (path: string) => readFileSync(join(process.cwd(), path), "utf8");
+    const gear = src("src/components/SettingsGear.tsx");
+    expect(gear).toContain('lazy(() => import("./MemoryDot"))');
+    expect(gear).toContain('settingsRow("SettingsLinks")');
+    expect(gear).toMatch(/^import type \{ SettingsLinksProps \}/m);
+    for (const [from, name] of [["./lib/commands", "lib/commands"], ["./collab/liveSession", "collab/liveSession"], ["./lib/memoryStatus", "lib/memoryStatus"]]) {
+      expect(app.match(new RegExp(`^import (?!type\\b)[^;]*from "${from.replace(/[./]/g, "\\$&")}"`, "m")), `App imports ${name}`).toBe(null);
     }
-    expect(app.match(/^import (?!type\b)[^;]*from "\.\/components\/Footer"/m)).toBe(null);
-    expect(app).toContain('import("./components/Footer")');
+    expect(src("src/components/CommandPalette.tsx")).toContain("buildCommands(deps)");
   });
 
   // The raw-wire inspector is devtools: most turns never open it, and it is
@@ -561,11 +566,14 @@ describe("boot-path JS contract, phase U", () => {
     expect(read("src/workbench/panes/chat.tsx")).toContain('import("../../components/ChatRoom")');
   });
 
-  it("the footer pill and its card are gone: no card chunk, no pill in the boot island", () => {
+  it("the footer pill, its card and the bar they sat in are gone: no card chunk, no pill in the boot island", () => {
     expect(existsSync(join(process.cwd(), "src/components/MonochatCard.tsx"))).toBe(false);
     const island = read("src/components/MonochatIsland.tsx");
     expect(island).not.toMatch(/import\("\.\/MonochatCard"\)|PulseLogo|useNativeOverlayRegion|useHasSharedDraft/);
-    expect(read("src/components/Footer.tsx")).not.toMatch(/Spinner|footerStatus|agentLabelFor|ridesSubmit/);
+    // The bar it sat in went too: nothing reserves its 28 px.
+    expect(existsSync(join(process.cwd(), "src/components/Footer.tsx"))).toBe(false);
+    for (const file of ["src/App.tsx", "src/styles.css", "src/components/MonochatIsland.tsx", "src/components/MonochatIsland.css"])
+      expect(read(file), file).not.toMatch(/rl-app-footer|rl-statusbar|rl-footer-/);
   });
 
   it("the streaming tail's typing state is the shared Spinner, already on ReplyBlock's chunk", () => {

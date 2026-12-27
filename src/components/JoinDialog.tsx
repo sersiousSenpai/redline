@@ -3,6 +3,7 @@
 import { useState } from "react";
 
 import { decodeJoinCode, type CollabConfig } from "../collab/collabConfig";
+import { MODAL_Z, useModalDialog } from "./useModalDialog";
 
 interface JoinDialogProps {
   defaultDisplayName: string;
@@ -18,6 +19,7 @@ export function JoinDialog({
   onJoin,
   onClose,
 }: JoinDialogProps) {
+  useModalDialog(onClose);
   const [code, setCode] = useState("");
   const [name, setName] = useState(defaultDisplayName);
   const [error, setError] = useState<string | null>(null);
@@ -35,11 +37,14 @@ export function JoinDialog({
 
   return (
     <div
-      className="fixed inset-0 flex items-center justify-center z-50"
-      style={{ background: "var(--color-overlay)" }}
+      className="fixed inset-0 flex items-center justify-center"
+      style={{ background: "var(--color-overlay)", zIndex: MODAL_Z }}
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Join a live session"
         className="rounded-md shadow-xl border p-6"
         style={{
           width: "440px",
@@ -61,6 +66,7 @@ export function JoinDialog({
         >
           Invite code
           <textarea
+            autoFocus
             value={code}
             onChange={(e) => {
               setCode(e.target.value);

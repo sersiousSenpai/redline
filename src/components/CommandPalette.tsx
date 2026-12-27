@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
 import { useEffect, useMemo, useRef, useState } from "react";
-import { enterTarget, rankScored, type PaletteCommand } from "../lib/commands";
+import { buildCommands, enterTarget, rankScored, type CommandDeps, type PaletteCommand } from "../lib/commands";
 import { useMenuOverlay } from "./menuOverlay";
 import { MenuSurface } from "./ui/MenuSurface";
 
 // The ⌘K command palette (A5). Rendering and focus only — the registry and
 // the fuzzy ranking are pure (lib/commands.ts), and App owns the open state
-// plus the command closures. Registers with useMenuOverlay while open, the
+// plus the closures the registry is built from. It is built here, so the boot
+// path carries none of it. Registers with useMenuOverlay while open, the
 // same contract as every header dropdown: the native browser webview paints
 // above all DOM, so it must hide for the palette to be visible over it.
 //
@@ -17,11 +18,12 @@ import { MenuSurface } from "./ui/MenuSurface";
 
 interface CommandPaletteProps {
   open: boolean;
-  commands: PaletteCommand[];
+  deps: CommandDeps;
   onClose: () => void;
 }
 
-export function CommandPalette({ open, commands, onClose }: CommandPaletteProps) {
+export function CommandPalette({ open, deps, onClose }: CommandPaletteProps) {
+  const commands = useMemo(() => buildCommands(deps), [deps]);
   useMenuOverlay(open);
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);

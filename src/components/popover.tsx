@@ -61,7 +61,7 @@ export interface PanelProps {
  *    and clipped to it, i.e. invisible. Portalling out of the contained
  *    subtree restores viewport coordinates.
  *
- *  Styling follows the header dropdowns (LiveSessionMenu), in the glass menu
+ *  Styling follows the header dropdowns (RowMenu, MenuSurface), in the glass menu
  *  tier. */
 export function Panel({
   className = "",

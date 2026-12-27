@@ -67,7 +67,7 @@ describe("polling", () => {
     "src/components/BrowserPane.tsx",
     "src/hooks/usePush.ts",
     "src/hooks/useReview.ts",
-    "src/components/MemoryStatusPill.tsx",
+    "src/hooks/useMemoryTrouble.ts",
     "src/components/StreamInspector.tsx",
   ];
   it.each(migrated)("%s polls only through usePoll", (path) => {

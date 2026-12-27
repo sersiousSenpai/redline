@@ -12,6 +12,7 @@
 
 import type { ReactNode } from "react";
 
+import { joinedSessionOf, type LiveSession } from "../../collab/liveSession";
 import { feedbackSummary } from "../../lib/feedbackThreads";
 import { latestDisplayVersion } from "../../lib/revisionVersions";
 import type { Comment, ReviewSession } from "../../types";
@@ -30,6 +31,8 @@ export interface PlanMenuActions {
   /** Null when the workspace has live collaboration off. */
   onInvite: (() => void) | null;
   onMove: (sessionId: string) => void;
+  /** The window's live session; null when the workspace has it off. */
+  live?: LiveSession | null;
 }
 
 export interface PlanPaneProps {
@@ -61,17 +64,35 @@ export default function PlanPane(p: PlanPaneProps) {
   // slate and nothing waits on you.
   const prior = session && !p.viewing && shown.length === 0 && !summary?.waiting ? priorWithComments(session, latestVersion) : null;
   const displayVersion = session && latestVersion !== null ? latestDisplayVersion(session.revisions, latestVersion) : latestVersion;
-  const menu: PlanMenuItem[] =
+  // The live session, on the plan it is about: the owner's while shared, a
+  // guest's while joined (who has no session of their own behind it, so these
+  // are the whole menu).
+  const room = p.planMenu.live;
+  const owner = !!room && room.sharing !== null && room.sharing === sessionId;
+  const guest = !owner && !!room?.joined && joinedSessionOf(room.joined.key) === sessionId;
+  const live = room && (owner || guest) ? { handle: owner ? room.sharedRoom : room.joinedRoom, owner, onRevokePeer: room.onRevokePeer } : null;
+  const liveItems: PlanMenuItem[] = !room
+    ? []
+    : guest
+      ? [{ id: "leave-live", label: "Leave live session", detail: "The plan closes here; its owner keeps it", onPick: room.onLeave }]
+      : room.sharing !== null
+        ? [
+            { id: "manage-live", label: "Manage live session…", detail: owner ? "Invite someone, or take an invite back" : "You are sharing another plan", onPick: room.onInvite },
+            { id: "stop-live", label: "Stop sharing", detail: "Everyone else leaves the session", onPick: room.onStop },
+          ]
+        : [];
+  const menu: PlanMenuItem[] = guest ? liveItems :
     sessionId && session && shownVersion !== null
       ? [
+          ...liveItems,
           { id: "md", label: "Download as Markdown", detail: `v${shownVersion} as a .md file`, onPick: () => p.planMenu.onExport(sessionId, shownVersion) },
           { id: "docx", label: "Download as Word", detail: `v${shownVersion} as a .docx file`, onPick: () => p.planMenu.onExportDocx(sessionId, shownVersion) },
           { id: "obsidian", label: "Save to Obsidian", detail: "A note in your vault", onPick: () => p.planMenu.onSaveObsidian(sessionId, shownVersion) },
           { id: "share", label: "Share a snapshot…", detail: "Someone reviews it and sends comments back", onPick: p.planMenu.onShare },
-          ...(p.planMenu.onInvite ? [{ id: "invite", label: "Invite to a live session…", detail: "Review it together, live", onPick: p.planMenu.onInvite }] : []),
+          ...(p.planMenu.onInvite && !liveItems.length ? [{ id: "invite", label: "Invite to a live session…", detail: "Review it together, live", onPick: p.planMenu.onInvite }] : []),
           { id: "move", label: "Move to repo…", detail: "The project it belongs to", onPick: () => p.planMenu.onMove(sessionId) },
         ]
-      : [];
+      : liveItems;
   const notices: PlanNoticesProps = { ...p.notices, prior, onShowTerminal: p.onShowTerminal };
   return (
     <section className="rl-plan-pane" aria-label="Plan" data-plan-pane>
@@ -84,6 +105,7 @@ export default function PlanPane(p: PlanPaneProps) {
         onToggleContents={p.contents.onToggle}
         contentsOpen={p.contents.open}
         menu={menu}
+        live={live}
       />
       {hasNotices(notices) && <PlanNotices {...notices} />}
       <div className="rl-plan-pane-body">{p.children}</div>

@@ -7,6 +7,7 @@
 // than that. React, focus, and overlay concerns live in CommandPalette.tsx;
 // App.tsx supplies the closures. Everything here is data-in data-out.
 
+import type { LiveSession } from "../collab/liveSession";
 import { bindingKeys } from "./keymap";
 import { innerTabs, type NavTarget } from "./navTarget";
 
@@ -135,8 +136,8 @@ export interface PaletteConversationRef {
 }
 
 export interface CommandDeps {
-  /** From headerSurfaces(workspace) — manifest-hidden surfaces are already
-   *  absent, so the palette can't resurrect them by construction. */
+  /** From headerSurfaces(workspace), and Memory — manifest-hidden surfaces are
+   *  already absent, so the palette can't resurrect them by construction. */
   surfaces: PaletteSurfaceRef[];
   currentSurface: string;
   sessions: PaletteSessionRef[];
@@ -159,6 +160,9 @@ export interface CommandDeps {
   currentConversation?: string | null;
   /** Recent chats, for coming back to one from anywhere. */
   chats?: { id: string; title: string }[];
+  /** The live session, when the workspace has it on: what it offers follows
+   *  whether you are in one. */
+  live?: LiveSession | null;
   /** Whether the responsiveness probe is running (`perfProbeSwitch.ts`). */
   perfProbe?: boolean;
   actions: {
@@ -312,6 +316,24 @@ export function buildCommands(deps: CommandDeps): PaletteCommand[] {
         group: "Conversations",
         run: () => actions.openChat!(c.id),
       });
+    }
+  }
+
+  // The live session. A guest can always find it and get out of it here, with
+  // no plan of their own open.
+  if (deps.live) {
+    const { joined, sharing, onOpenJoined, onLeave, onInvite, onStop, onJoin } = deps.live;
+    const live = (id: string, title: string, run: () => void, detail?: string) =>
+      commands.push({ id: `live:${id}`, title, detail, group: "Live session", run });
+    if (joined) {
+      live("show", "Show the live session", onOpenJoined, joined.title);
+      live("leave", "Leave the live session", onLeave, joined.title);
+    } else {
+      live("join", "Join a live session…", onJoin, "Paste an invite link");
+    }
+    if (sharing !== null) {
+      live("manage", "Manage the live session…", onInvite, "Who can join the plan you are sharing");
+      live("stop", "Stop sharing", onStop, "Everyone else leaves the session");
     }
   }
 

@@ -14,6 +14,7 @@ import {
   LAUNCH_START_GRACE_MS,
   sidebarLaunches,
   type FlowLaunch,
+  terminalRowKeys,
 } from "./sessionTerminals";
 
 const launch = (terminalId: string, over: Partial<FlowLaunch> = {}): FlowLaunch => ({
@@ -169,5 +170,14 @@ describe("the sidebar's spinners and needs", () => {
     const { working, needs } = sidebarActivity(terminals, attention, [launch("T9")]);
     expect([...working].sort()).toEqual(["launch:T9", "plan:S1"]);
     expect(needs).toEqual({ "plan:S2": "Permission" });
+  });
+});
+
+describe("terminalRowKeys", () => {
+  const sessions = new Map([["s1", "t1"], ["s2", "t2"]]);
+  it("is the plan whose agent it is, the launch's row, or the plan it was opened beside", () => {
+    expect(terminalRowKeys("t1", sessions, { t1: "plan:s1" })).toEqual(["plan:s1", "launch:t1"]);
+    expect(terminalRowKeys("t9", sessions, {})).toEqual(["launch:t9"]);
+    expect(terminalRowKeys("t7", sessions, { t7: "plan:s2" })).toEqual(["launch:t7", "plan:s2"]);
   });
 });
