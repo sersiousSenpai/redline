@@ -35,6 +35,7 @@ vi.mock("./BrowserChat", async () => ({ BrowserChat: (await import("react")).mem
     <button onClick={props.taskList?.onOpen}>Open task list</button><button onClick={props.mission?.onSynthesize}>Synthesize</button></div>;
 }) }));
 import { BrowserPane } from "./BrowserPane";
+import { readSharedDraft, writeSharedDraft } from "../hooks/useSharedDraft";
 import { Webview as MockWebview } from "@tauri-apps/api/webview";
 import { __resetResizeSession, beginResizeSession, endResizeSession } from "../lib/resizeSession";
 import { PANE_PRESS_EVENT, RELEASE_EVENT } from "../lib/pressRelease";
@@ -320,6 +321,107 @@ describe("one chat follows the user from tab to tab", () => {
   });
 });
 
+describe("a chat another workspace is on", () => {
+  const inMission = async () => {
+    localStorage.setItem(CURRENT_KEY, JSON.stringify({ regular: "plans", m1: "missions" }));
+    const m1 = { missionId: "m1", title: "Rate limits", goal: "Compare token buckets" };
+    mocks.mission = { activeMissionId: "m1", activeMission: m1, missions: [m1], resumeMission: () => {}, setMissionTabs: async () => {}, getMissionTabs: async () => [], closeMission: () => { mocks.mission = { missions: [m1] }; } };
+    const base = mocks.load.getMockImplementation()!;
+    mocks.load.mockImplementation(async (id: string) => id === "m1" ? { ...await base(id), tabs: [{ id: "t-goal", browseId: "goal", title: "goal", url: "https://goal.test" }] } : base(id));
+    await mount();
+    expect(conversation()).toBe("missions");
+  };
+  const tabIds = () => [...host.querySelectorAll<HTMLElement>("[data-tab-id]")].map((tab) => tab.dataset.tabId);
+
+  it("View result goes to it there, never to the mission's own", async () => {
+    await inMission();
+    const onOpenRequestConsumed = vi.fn();
+    await mount({ onOpenRequestConsumed, openRequest: { url: "https://result.test", nonce: 1, focusBrowseId: "plans" } });
+    await settle();
+    expect(conversation()).toBe("plans");
+    // The mission is saved as it was, and the page opened where the chat is.
+    expect(mocks.save).toHaveBeenCalledWith("m1", expect.objectContaining({ tabs: [expect.objectContaining({ browseId: "goal" })] }));
+    expect(tabIds()).toHaveLength(3);
+    expect(tabIds()).not.toContain("t-goal");
+    expect(onOpenRequestConsumed).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(localStorage.getItem(CURRENT_KEY)!)).toEqual({ regular: "plans", m1: "missions" });
+  });
+
+  it("a conversation link does too", async () => {
+    await inMission();
+    await act(async () => { window.dispatchEvent(new CustomEvent("redline-open-conversation", { detail: { conversationKind: "browse", conversationId: "plans" } })); });
+    await settle();
+    expect(conversation()).toBe("plans");
+    expect(tabIds()).toEqual(["t-one", "t-two"]);
+  });
+
+  it("says so and stays put when that workspace cannot open", async () => {
+    await inMission();
+    mocks.load.mockRejectedValue("disk gone");
+    const onOpenRequestConsumed = vi.fn();
+    await mount({ onOpenRequestConsumed, openRequest: { url: "https://result.test", nonce: 1, focusBrowseId: "plans" } });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("disk gone");
+    expect(tabIds()).toEqual(["t-goal"]);
+    expect(onOpenRequestConsumed).toHaveBeenCalledWith(null);
+  });
+});
+
+describe("what was typed into a chat nothing was said in", () => {
+  const draft = (id: string, part = "Draft") => readSharedDraft(`rl.chat${part}.browse.${id}`);
+  const type = (id: string, text: string, part = "Draft") => writeSharedDraft(`rl.chat${part}.browse.${id}`, text);
+  const chip = (body: string) => ({ kind: "quote", label: body, body });
+
+  it("goes to the chat that takes its place, whichever way it does", async () => {
+    // Let go of a kept chat, and it is the one that follows.
+    onChat("typed-1"); localStorage.setItem("redline.browser.keptChats", JSON.stringify({ two: "kept-1" }));
+    await mount();
+    expect(conversation()).toBe("kept-1");
+    type("typed-1", "half a thought"); type("typed-1", JSON.stringify([chip("> a")]), "Chips");
+    await clickDock("Keep"); await settle();
+    expect(conversation()).toBe("kept-1");
+    expect([draft("kept-1"), draft("typed-1")]).toEqual(["half a thought", ""]);
+    expect(JSON.parse(draft("kept-1", "Chips"))).toEqual([chip("> a")]);
+    // A plan's Search starts a new one.
+    await mount({ openRequest: { url: "https://search.test/?q=b", nonce: 1, chat: { text: "Find b" } } });
+    const searched = conversation()!;
+    expect([draft(searched), draft("kept-1")]).toEqual(["half a thought", ""]);
+    // One from the Chats list, with words of its own: both are kept.
+    type("listed-1", "mine"); type("listed-1", JSON.stringify([chip("> b")]), "Chips");
+    document.body.dataset.chat = "listed-1";
+    await clickDock("Open chat"); await settle();
+    delete document.body.dataset.chat;
+    expect(draft("listed-1")).toBe("mine\n\nhalf a thought");
+    expect(JSON.parse(draft("listed-1", "Chips"))).toEqual([chip("> b"), chip("> a")]);
+  });
+
+  it("takes its files into that chat's folder, which is all its agent may read", async () => {
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: { text: string }) => command === "adopt_attachments" ? args.text.replace(/browse-typed-2/g, "browse-listed-2") : base(command, args));
+    onChat("typed-2"); await mount();
+    type("typed-2", "Look\n\nContext:\n- /data/attachments/browse-typed-2/notes.md");
+    type("typed-2", JSON.stringify([{ kind: "image", label: "a.png", path: "/data/attachments/browse-typed-2/a.png", body: "x" }]), "Chips");
+    document.body.dataset.chat = "listed-2";
+    await clickDock("Open chat"); await settle();
+    delete document.body.dataset.chat;
+    expect(mocks.invoke).toHaveBeenCalledWith("adopt_attachments", expect.objectContaining({ owner: "browse-listed-2" }));
+    expect(draft("listed-2")).toContain("/browse-listed-2/notes.md");
+    expect(JSON.parse(draft("listed-2", "Chips"))[0].path).toBe("/data/attachments/browse-listed-2/a.png");
+  });
+
+  it("stays with one something was said in, and with one still on a tab", async () => {
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: { browseId: string }) => command === "get_browse_thread" && args.browseId === "said-3" ? [{ id: "u1" }] : base(command, args));
+    onChat("said-3"); await mount();
+    type("said-3", "a follow-up");
+    await clickDock("New chat"); await settle();
+    const fresh = conversation()!;
+    expect([draft("said-3"), draft(fresh)]).toEqual(["a follow-up", ""]);
+    // Kept, it is on its tab: nothing took its place.
+    type(fresh, "stays"); await clickDock("Keep"); await clickTab("one"); await settle();
+    expect([draft(fresh), draft(conversation()!)]).toEqual(["stays", ""]);
+  });
+});
+
 describe("each page chat keeps its repo", () => {
   /** `browse_thread_project` for the chats that keep one. */
   const saved = (repos: Record<string, { path: string | null }>) => {
@@ -378,6 +480,26 @@ describe("each page chat keeps its repo", () => {
     delete document.body.dataset.repo;
     expect(repo()).toBe("/w/atlas");
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("Wait for this reply to finish");
+  });
+
+  it("asks in its tab's repo when the one it was launched for is gone, and its question is never another chat's", async () => {
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: unknown) => command === "browse_thread_set_project" ? Promise.reject("That folder isn't there any more: /w/gone. Pick another repo.") : base(command, args));
+    await mount({ openRequest: { url: "https://search.test/?q=a", nonce: 4, chat: { text: "Find a" }, repo: "/w/gone" } });
+    const launched = conversation()!;
+    // The chip is back, and the question with it: a chat whose repo is being
+    // read sends nothing.
+    expect(repo()).toBe("No repo");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("/w/gone");
+    const seed = () => dock.querySelector("[data-conversation]")!.getAttribute("data-seed");
+    expect(seed()).toBe("Find a");
+    document.body.dataset.chat = "other";
+    await clickDock("Open chat");
+    expect(conversation()).toBe("other"); expect(seed()).toBeNull();
+    document.body.dataset.chat = launched;
+    await clickDock("Open chat");
+    expect(conversation()).toBe(launched); expect(seed()).toBe("Find a");
+    delete document.body.dataset.chat;
   });
 
   it("is in the repo it was launched for, in a new chat when the current one is in another", async () => {
@@ -949,6 +1071,7 @@ describe("the design's pane (RLPaneBrowser)", () => {
     await settle();
     const tabId = activeTab().dataset.tabId!;
     expect(conversation()).toBe("following");
+    writeSharedDraft("rl.chatDraft.browse.following", "half a thought");
     const input = host.querySelector<HTMLInputElement>('[aria-label="Address, or something to find"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "portable-pty resize race");
@@ -962,6 +1085,8 @@ describe("the design's pane (RLPaneBrowser)", () => {
     expect(conversation()).toBe(currentChat());
     expect(conversation()).not.toBe("following");
     expect(dock.querySelector("[data-seed]")!.getAttribute("data-seed")).toMatch(/^Find the best page for: portable-pty resize race/);
+    // What was typed in the chat it replaced is in this one's box.
+    expect(readSharedDraft(`rl.chatDraft.browse.${conversation()}`)).toBe("half a thought");
     expect(dock.querySelector("[data-seed]")!.getAttribute("data-seed-source")).toBe("plan-search");
   });
 

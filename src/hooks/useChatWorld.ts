@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
 import { useCallback, useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import {
+  letGo,
   normalize,
   reduceChatWorld,
+  resolveConversation,
   type ChatEvent,
   type ChatTab,
   type ChatWorld,
   type WorkspaceKey,
 } from "../lib/browserChat/scope";
+import { joinMessages } from "../lib/fileDropPaths";
+import { readSharedDraft, writeSharedDraft } from "./useSharedDraft";
 import { CURRENT_CHATS_KEY, KEPT_CHATS_KEY, RETIRED_CHAT_KEYS, readChatIds } from "../lib/browseChatState";
 
 /** What BrowserPane owns and the chat only reads: its tabs, the tab on
@@ -41,6 +46,24 @@ function writeStored(key: string, value: unknown) {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
     /* the slice still works in memory */
+  }
+}
+
+/** A message with the files it names moved to a page chat's folder: its agent is
+ *  refused anyone else's. */
+export const adoptFiles = async (browseId: string, text: string): Promise<string> =>
+  text.includes("/attachments/") ? invoke<string>("adopt_attachments", { owner: `browse-${browseId}`, text }).catch(() => text) : text;
+
+/** What was typed into a chat nothing was said in, handed to the one that took
+ *  its place: that chat is in no list to come back to (BC-45). */
+async function handOver(from: string, to: string) {
+  for (const part of ["Draft", "Chips"]) {
+    const key = `rl.chat${part}.browse.`;
+    if (!readSharedDraft(key + from) || (await invoke<unknown[]>("get_browse_thread", { browseId: from })).length) continue;
+    const typed = await adoptFiles(to, readSharedDraft(key + from));
+    writeSharedDraft(key + from, "");
+    // Two lists of chips are one, as their text.
+    writeSharedDraft(key + to, (own) => !own ? typed : part === "Draft" ? joinMessages(own, typed) : `${own.slice(0, -1)},${typed.slice(1)}`);
   }
 }
 
@@ -88,6 +111,9 @@ export function useChatWorld(view: ChatView, mint: () => string) {
       }
       const next = reduceChatWorld(from, event, mint);
       latest.current = next;
+      const on = resolveConversation(next)?.browseId;
+      // A deleted workspace's chats go with it.
+      if (on && event.type !== "workspaces-listed") for (const chat of letGo(from, next)) void handOver(chat, on);
       const nextSlice = sliceOf(next);
       setSlice((prev) => (sameSlice(prev, nextSlice) ? prev : nextSlice));
       return next;

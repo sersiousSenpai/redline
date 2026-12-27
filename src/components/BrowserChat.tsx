@@ -26,7 +26,8 @@ import type { BrowseMessage } from "../types";
 import { useAgentTurn } from "../hooks/useAgentTurn";
 import type { RunningPageAction } from "../hooks/usePageActions";
 import { useStickToBottom } from "../hooks/useStickToBottom";
-import { readSharedDraft, useSharedDraft, writeSharedDraft } from "../hooks/useSharedDraft";
+import { useSharedDraft } from "../hooks/useSharedDraft";
+import { adoptFiles } from "../hooks/useChatWorld";
 import { useRoomHeight } from "../hooks/useRoomHeight";
 import { useChatFiles } from "../hooks/useChatFiles";
 import { isPicture, pictureSize } from "../lib/pictures";
@@ -236,6 +237,11 @@ export const BrowserChat = memo(function BrowserChat({
   const builtFor = useRef(new WeakMap<object, SentTurn>());
   const sentFor = useRef(new Map<string, SentTurn>());
   const lastStarted = useRef<SentTurn | null>(null);
+  // What a message is about: the page and workspace in view as it was sent.
+  // One that waited for a file goes out about those, not the ones in view by
+  // then (BC-12).
+  const inView = { page: conversation, workspace };
+  const held = useRef<typeof inView | null>(null);
   const {
     messages,
     queue,
@@ -261,7 +267,7 @@ export const BrowserChat = memo(function BrowserChat({
       buildSendArgs: async (text): Promise<Record<string, unknown>> => {
         // The page, scope and workspace this turn was typed against, captured
         // now: a queued turn keeps them through any tab switch (BC-12).
-        const target = conversation;
+        const { page: target, workspace: place } = held.current ?? inView;
         // A send that starts at once is the turn in flight from this moment;
         // one queued behind a reply is filed under its row by `onSent`.
         const sent: SentTurn = { agent, targetLabel: target.targetLabel, targetBrowseId: target.targetBrowseId };
@@ -281,7 +287,7 @@ export const BrowserChat = memo(function BrowserChat({
         const snapshot = needsSnapshot(target, { lastReplyBackend: lastReplyBackend(messages), runsOn, lastGroundedLabel: lastGroundedLabel.current })
           ? await captureSnapshotOrCached(target.targetLabel)
           : undefined;
-        const args = { ...turnEnvelope(target, workspace, text, repo?.path ?? null, snapshot) };
+        const args = { ...turnEnvelope(target, place, text, repo?.path ?? null, snapshot) };
         builtFor.current.set(args, sent);
         return args;
       },
@@ -295,7 +301,7 @@ export const BrowserChat = memo(function BrowserChat({
         status,
         createdAt: Date.now(),
         backend: backend ?? null,
-        targetBrowseId: role === "user" ? conversation.targetBrowseId : (inFlight?.targetBrowseId ?? null),
+        targetBrowseId: role === "user" ? (held.current ?? inView).page.targetBrowseId : (inFlight?.targetBrowseId ?? null),
       }),
       // The backend has the turn, so the page it carried is grounded.
       onSent: (args, outcome) => {
@@ -326,6 +332,14 @@ export const BrowserChat = memo(function BrowserChat({
   const leftAt = useRef(0);
   if (!away) leftAt.current = messages.length + (streaming ? 1 : 0);
   const newCount = Math.max(0, messages.length - leftAt.current);
+
+  /** Every send goes to the message and the reply's start. */
+  const say = (text: string, about = inView) => {
+    stick();
+    held.current = about;
+    send(text);
+    held.current = null;
+  };
 
   function adjustZoom(delta: number) {
     setZoom((z) => {
@@ -375,11 +389,7 @@ export const BrowserChat = memo(function BrowserChat({
       // one-tap intent mid-answer needs nothing special here, and going through
       // it (rather than `browse_send`) keeps the optimistic bubble and the
       // stream wiring intact.
-      stick();
-      // Its files move to this chat's folder first: its agent is refused
-      // anyone else's.
-      if (seed.text.includes("/attachments/")) void invoke<string>("adopt_attachments", { owner: `browse-${browseId}`, text: seed.text }).catch(() => seed.text).then(send);
-      else send(seed.text);
+      void adoptFiles(browseId, seed.text).then((text) => say(text, inView));
       onSeedConsumed?.();
       return;
     }
@@ -403,19 +413,18 @@ export const BrowserChat = memo(function BrowserChat({
 
   // Stable, so a settled message sits out every render that isn't about it:
   // a stream delta re-renders the live reply, never the transcript.
-  const resendRef = useRef((body: string) => { stick(); send(body); });
-  resendRef.current = (body: string) => { stick(); send(body); };
+  const resendRef = useRef(say);
+  resendRef.current = say;
   const resend = useCallback((body: string) => resendRef.current(body), []);
 
   /** One send from the composer: its chips and its text, as one message. */
-  function sendDraft() {
-    if (files.hold()) return;
+  function sendDraft(about = inView) {
+    if (files.hold(about)) return;
     const text = composeTurn(chips, draft);
     if (!text) return;
-    // Sending goes to the message and the reply's start. Queued behind a reply
-    // still running, it leaves that reply where it is being read.
-    stick();
-    send(text);
+    // Queued behind a reply still running, it leaves that reply where it is
+    // being read.
+    say(text, about);
     setDraft("");
     setChips(() => []);
     setAttachError(null);
@@ -438,18 +447,6 @@ export const BrowserChat = memo(function BrowserChat({
     harness.forget();
     setDraft("");
     setChips(() => []);
-  }
-
-  /** Another chat from the list. What was typed into one nothing was said in
-   *  yet goes along: that one is not in the list to come back to. */
-  function openChat(id: string) {
-    if (!messages.length) for (const part of ["Draft", "Chips"]) {
-      const from = `rl.chat${part}.browse.${browseId}`, to = `rl.chat${part}.browse.${id}`;
-      if (readSharedDraft(to)) continue;
-      writeSharedDraft(to, readSharedDraft(from));
-      writeSharedDraft(from, "");
-    }
-    onOpenChat(id);
   }
 
   // Speaking into the box is one press away: the mic is the round button's
@@ -537,7 +534,7 @@ export const BrowserChat = memo(function BrowserChat({
       <BrowserChatHeader conversation={conversation} opening={loaded ? messages.find((m) => m.role === "user")?.body : null}
         repo={repo} projectOptions={projectOptions} onRepo={onRepo} places={places}
         // A chat nothing was said in is already a new one.
-        onNewChat={() => { if (messages.length) onNewChat(); }} onOpenChat={openChat} onToggleKept={onToggleKept} onClose={onClose}>
+        onNewChat={() => { if (messages.length) onNewChat(); }} onOpenChat={onOpenChat} onToggleKept={onToggleKept} onClose={onClose}>
         <button ref={moreRef} type="button" className="rb-icon-button" aria-label="Conversation actions" aria-haspopup="menu" aria-expanded={conversationPanel === "menu"}
           onClick={() => setConversationPanel((panel) => panel === "menu" ? null : "menu")}><MoreHorizontal size={17} /></button>
       </BrowserChatHeader>
@@ -569,7 +566,7 @@ export const BrowserChat = memo(function BrowserChat({
         data-browser-chat-messages
       >
         {!loaded ? null : messages.length === 0 && status === "idle" ? (
-          <EmptyChat onSend={(text) => { stick(); send(text); }} onMission={onResearch} />
+          <EmptyChat onSend={(text) => say(text)} onMission={onResearch} />
         ) : (
           messages.map((m) => (
             <MessageBubble
@@ -635,7 +632,7 @@ export const BrowserChat = memo(function BrowserChat({
           attach={attach}
           error={attachError ?? files.error}
           onPaste={files.onPaste}
-          onSend={sendDraft}
+          onSend={() => sendDraft()}
           onStop={cancel}
         />
       </div>

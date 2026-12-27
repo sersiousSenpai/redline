@@ -83,9 +83,8 @@ export type ChatEvent =
   /** Plan Search and Agent Websearch: always a FRESH tab and a new chat, which
    *  then follows (BC-6). */
   | { type: "plan-search-opened"; tab: ChatTab }
-  /** "View result →" (quiet: false) or a Front Door recents reopen (quiet: true). */
-  | { type: "reopen-tab"; tabId: string; quiet: boolean }
-  /** `redline-open-conversation`: the exact thread a link names (BC-7). */
+  /** `redline-open-conversation` and "View result →": the exact chat a link or
+   *  a plan names (BC-7). */
   | { type: "open-conversation"; browseId: string }
   | { type: "workspace-swapped"; workspace: WorkspaceKey; tabs: readonly ChatTab[]; activeId: string }
   /** Starting a mission from regular browsing carries the tabs AND the
@@ -171,6 +170,16 @@ export function chatsElsewhere(w: ChatWorld, workspace: WorkspaceKey = w.workspa
   return Object.entries(w.current).flatMap(([key, chat]) => (key !== workspace && chat ? [chat] : []));
 }
 
+/** The other workspace that is on `chat`, where it is opened (BC-7). */
+export const chatHome = (w: ChatWorld, chat: string): WorkspaceKey | undefined =>
+  Object.keys(w.current).find((key) => key !== w.workspace && w.current[key] === chat);
+
+/** Every chat a workspace is on or a tab keeps. */
+const inUse = (w: ChatWorld) => [...Object.values(w.current), ...Object.values(w.kept)];
+/** The chats `w` was on that `next` is on nowhere. */
+export const letGo = (w: ChatWorld, next: ChatWorld): string[] =>
+  inUse(w).filter((chat): chat is string => !!chat && !inUse(next).includes(chat));
+
 /** The page chats a deleted mission takes with it, beside its tabs' own (which
  *  the backend knows): the one it was on and any kept on its tabs. `inUse` go
  *  on elsewhere and stay. */
@@ -204,7 +213,7 @@ export function normalize(w: ChatWorld, mint: () => string): ChatWorld {
 function openChat(w: ChatWorld, chat: string, tabId = w.activeId): ChatWorld {
   const keeper = w.tabs.find((t) => w.kept[t.browseId] === chat);
   if (keeper) return at(w, keeper.id);
-  if (chatsElsewhere(w).includes(chat)) return w;
+  if (chatHome(w, chat)) return w;
   const next = at(w, tabId);
   const here = tabById(next, next.activeId)?.browseId ?? "";
   // The current chat is on every tab that keeps none.
@@ -264,12 +273,6 @@ function step(w: ChatWorld, e: ChatEvent, mint: () => string): ChatWorld {
     }
     case "plan-search-opened":
       return follow({ ...w, tabs: withTab(w, e.tab), activeId: e.tab.id, discussionId: e.tab.id }, e.tab.browseId);
-    case "reopen-tab": {
-      // "View result →" returns to the chat that began in that tab; a quiet
-      // reopen brings only the page.
-      const tab = tabById(w, e.tabId);
-      return tab && !e.quiet ? openChat(w, tab.browseId, tab.id) : at(w, e.tabId);
-    }
     case "open-conversation":
       // The chat opens whether or not the tab it began in is still open.
       return openChat(w, e.browseId, w.tabs.find((t) => t.browseId === e.browseId)?.id);

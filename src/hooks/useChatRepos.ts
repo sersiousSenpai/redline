@@ -33,7 +33,7 @@ export function useChatRepos(chat: string | null, onError: (message: string) => 
   const move = useCallback((id: string, path: string | null) => {
     const before = known.current[id];
     put(id, { path });
-    void invoke("browse_thread_set_project", { browseId: id, projectPath: path }).catch((error) => { put(id, before); onError(String(error)); });
+    void invoke("browse_thread_set_project", { browseId: id, projectPath: path }).catch((error) => { put(id, before ?? null); onError(String(error)); });
   }, [put, onError]);
   useEffect(() => { if (chat) void load(chat); }, [chat, load]);
   useEffect(() => {

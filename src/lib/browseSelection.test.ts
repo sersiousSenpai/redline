@@ -100,31 +100,34 @@ describe("clampSelection", () => {
 });
 
 describe("promptForSelection", () => {
+  // The page it is from, named in the quote: the chat may be on another by the
+  // time it is sent.
+  const FROM = "> — from A page (https://example.com/a)";
   it("blockquotes the passage and leaves the caret below it for `ask`", () => {
     expect(promptForSelection(ev("ask", "the model is a diffusion prior"))).toBe(
-      "> the model is a diffusion prior\n\n",
+      `> the model is a diffusion prior\n${FROM}\n\n`,
     );
   });
 
   it("quotes every line of a multi-line passage", () => {
     expect(promptForSelection(ev("ask", "first line\nsecond line"))).toBe(
-      "> first line\n> second line\n\n",
+      `> first line\n> second line\n${FROM}\n\n`,
     );
   });
 
   it("never leaves trailing whitespace on a blank quoted line", () => {
-    expect(promptForSelection(ev("ask", "one\n\ntwo"))).toBe("> one\n>\n> two\n\n");
+    expect(promptForSelection(ev("ask", "one\n\ntwo"))).toBe(`> one\n>\n> two\n${FROM}\n\n`);
   });
 
   it("appends the intent line for each one-tap action", () => {
     expect(promptForSelection(ev("define", "ansatz"))).toBe(
-      "> ansatz\n\nDefine this as it's used on this page.",
+      `> ansatz\n${FROM}\n\nDefine this as it's used on this page.`,
     );
     expect(promptForSelection(ev("explain", "ansatz"))).toBe(
-      "> ansatz\n\nExplain this simply, in the context of this page.",
+      `> ansatz\n${FROM}\n\nExplain this simply, in the context of this page.`,
     );
     expect(promptForSelection(ev("research", "ansatz"))).toContain("WebSearch");
-    expect(promptForSelection(ev("research", "ansatz")).startsWith("> ansatz\n\n")).toBe(
+    expect(promptForSelection(ev("research", "ansatz")).startsWith(`> ansatz\n${FROM}\n\n`)).toBe(
       true,
     );
   });
@@ -190,7 +193,7 @@ describe("the ＋ List tap", () => {
 
 it("asks the inline question with its quoted passage and sends it immediately", () => {
   const [event] = parseSelectionEvents([{ action: "ask", text: "A selected passage", note: "How does this work?", url: "https://example.test" }]);
-  expect(promptForSelection(event)).toBe("> A selected passage\n\nHow does this work?");
+  expect(promptForSelection(event)).toBe("> A selected passage\n> — from (https://example.test)\n\nHow does this work?");
   expect(seedPolicy({ kind: "selection", action: "ask", note: event.note }).autoSend).toBe(true);
   expect(parseSelectionEvents([{ action: "ask", text: "Passage", note: "q".repeat(2100) }])[0].note).toHaveLength(2000);
 });

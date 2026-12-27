@@ -10,19 +10,20 @@ import type { FileKeeper } from "../lib/attachmentCapture";
  *  handed to `add` as paths. A send while one is still being saved waits for
  *  it, so ⌘V then ⏎ never leaves the picture behind; one that can't be saved
  *  leaves the message in the box, with the reason. */
-export function useChatFiles({ area, keeper, add, send, enabled, onHover }: {
+export function useChatFiles<How = string>({ area, keeper, add, send, enabled, onHover }: {
   area: RefObject<HTMLElement | null>;
   keeper: FileKeeper;
   add: (paths: string[]) => void | Promise<void>;
-  /** `how` is what the waiting send passed to `hold`: a plan stays a plan. */
-  send: (how?: string) => void;
+  /** `how` is what the waiting send passed to `hold`: a plan stays a plan, and
+   *  a question stays about its page. */
+  send: (how?: How) => void;
   enabled?: boolean;
   onHover?: (over: boolean) => void;
 }) {
   const saving = useRef(0);
   const [settled, setSettled] = useState(0);
   const [error, setError] = useState<string | null>(null);
-  const held = useRef<{ how?: string } | null>(null);
+  const held = useRef<{ how?: How } | null>(null);
   const now = useRef({ keeper, add, send });
   now.current = { keeper, add, send };
   const keep = (dropped: string[], pasted: File[] = []) => {
@@ -44,7 +45,7 @@ export function useChatFiles({ area, keeper, add, send, enabled, onHover }: {
     keep,
     error,
     /** True while a send has to wait; it then goes on its own. */
-    hold: (how?: string) => !!(held.current = saving.current > 0 ? { how } : null),
+    hold: (how?: How) => !!(held.current = saving.current > 0 ? { how } : null),
     onPaste: (e: ClipboardEvent) => {
       const files = clipboardFiles(e.clipboardData);
       if (!files.length) return;

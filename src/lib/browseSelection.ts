@@ -102,12 +102,14 @@ export function parseSelectionEvents(raw: unknown): SelectionEvent[] {
   return out;
 }
 
-/** The message the highlight becomes: the passage as a blockquote, then the
- *  intent. Quoting follows `quoteItem`'s convention in browseList.ts — including
+/** The message the highlight becomes: the passage as a blockquote with the page
+ *  it is from (the chat may be on another by the time it goes; its line is
+ *  what `userTurnParts` leaves out of the chip's label), then the intent. Quoting follows `quoteItem`'s convention in browseList.ts — including
  *  the trailing blank line, which is what leaves the caret BELOW the quote when
  *  the composer is only seeded (`ask`) rather than sent. */
 export function promptForSelection(ev: SelectionEvent): string {
-  const quoted = clampSelection(ev.text)
+  const source = ev.url && `\n${`— from ${ev.title} (${ev.url})`.replace(/\s+/g, " ")}`;
+  const quoted = (clampSelection(ev.text) + source)
     .split("\n")
     .map((line) => `> ${line}`.trimEnd());
   const intent = ev.action === "ask" ? ev.note : INTENT[ev.action] ?? "";

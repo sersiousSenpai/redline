@@ -8,7 +8,7 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, 
 import { createPortal, flushSync } from "react-dom";
 
 import { shortcutTabId } from "../lib/browseChatState";
-import { chatsElsewhere, dockDescriptor, missionChats, resolveConversation, type ChatEvent } from "../lib/browserChat/scope";
+import { chatHome, chatsElsewhere, dockDescriptor, missionChats, resolveConversation, type ChatEvent } from "../lib/browserChat/scope";
 import { seedPolicy, type SeedSource } from "../lib/browserChat/turn";
 import { useChatWorld } from "../hooks/useChatWorld";
 import { useChatRepos } from "../hooks/useChatRepos";
@@ -724,12 +724,14 @@ function BrowserPaneBase({
      *  whether it places the caret (only a gesture whose point is typing
      *  next, BC-33). */
     source: SeedSource;
+    /** The chat it was for. Another one never sends it. */
+    chat?: string;
   } | null>(null);
   // Page actions must reveal their destination before a mounted background
   // conversation can consume the seed (including one-tap auto-send actions).
   const seedPageChat = useCallback((seed: NonNullable<typeof chatSeed>) => {
-    setChatSeed(seed);
-  }, []);
+    setChatSeed({ ...seed, chat: resolveConversation(chatWorldNow())?.browseId });
+  }, [chatWorldNow]);
   // Bumped after a highlight writes into a list, so an already-open list panel
   // remounts and shows the item instead of silently going stale (it loads from
   // the DB on mount and has no reason to poll).
@@ -1725,7 +1727,7 @@ function BrowserPaneBase({
       else if (event.kind === "inspect" && event.value && typeof event.value === "object") {
         if (!pickerRef.current.accept(event.label)) return;
         dispatchChat({ type: "inspect", tabId: tab.id });
-        setChatSeed({ ...inspectorSeed({ ...(event.value as Record<string, unknown>), tabId: tab.id, browseId: tab.browseId }), source: { kind: "element" } });
+        seedPageChat({ ...inspectorSeed({ ...(event.value as Record<string, unknown>), tabId: tab.id, browseId: tab.browseId }), source: { kind: "element" } });
         setChatFor(tab.browseId, { open: true, pill: "page" });
       } else if (event.kind === "inspect-error" && pickerRef.current.accept(event.label)) setWorkspaceError(PICKING_ERROR);
     });
@@ -2295,6 +2297,14 @@ function BrowserPaneBase({
     const { activeId: on } = dispatchChat(event);
     if (on !== activeIdRef.current) foregroundTab(on, { type: "user-select-tab", tabId: on });
   };
+  // A chat another workspace is on is opened there, never answered by the one
+  // on screen here (BC-7). False when it is on none.
+  const goToChat = (browseId: string, then?: () => void, failed?: () => void) => {
+    const home = chatHome(chatWorldNow(), browseId);
+    if (home) void (home === "regular" ? exitMission() : isMosaicWorkspace(home) ? openMosaic(home) : switchToMission(home))
+      .then(then, (error) => { setWorkspaceError(String(error)); failed?.(); });
+    return !!home;
+  };
   // A new chat stays in the repo on screen until its chip says otherwise.
   const newChat = (repo = chatRepo?.path) => {
     const next = resolveConversation(dispatchChat({ type: "new-chat" }));
@@ -2319,8 +2329,9 @@ function BrowserPaneBase({
     if (!detail?.conversationId || !/^[a-zA-Z0-9_-]+$/.test(detail.conversationId)) return;
     if (detail.conversationKind === "browse") {
       // Back to that exact chat, its tab open or not (BC-7).
-      openChat({ type: "open-conversation", browseId: detail.conversationId });
-      setChatHere({ open: true, pill: "page" });
+      const browseId = detail.conversationId;
+      const show = () => { openChat({ type: "open-conversation", browseId }); setChatHere({ open: true, pill: "page" }); };
+      if (!goToChat(browseId, show)) show();
     }
   };
   useEffect(() => {
@@ -2572,25 +2583,27 @@ function BrowserPaneBase({
   useEffect(() => {
     // Held until the mount-time restore has swapped its tabs in.
     if (!workspaceRestored || !openRequest || openRequest.nonce === lastOpenNonceRef.current) return;
+    // "View result" returns to the chat its search's turn went to; the Front
+    // Door's quiet reopen brings only the page (BC-6).
+    const back = !openRequest.quiet && openRequest.focusBrowseId;
+    // The swap brings this effect back, in the workspace the chat is on.
+    if (back && goToChat(back, undefined, () => onOpenRequestConsumedRef.current?.(null))) return;
     lastOpenNonceRef.current = openRequest.nonce;
     const existing = openRequest.focusBrowseId
       ? tabsRef.current.find((t) => t.browseId === openRequest.focusBrowseId)
       : undefined;
-    // "View result" returns to the chat its search's turn went to; the Front
-    // Door's quiet reopen brings only the page (BC-6).
-    const reopen = (tabId: string): ChatEvent => ({ type: "reopen-tab", tabId, quiet: !!openRequest.quiet });
     let browseId: string | null;
     if (existing) {
-      foregroundTab(existing.id, reopen(existing.id));
+      foregroundTab(existing.id, { type: "user-select-tab", tabId: existing.id });
       browseId = existing.browseId;
     } else {
       // A plan Search opens a fresh tab with a new chat that takes its turn.
       browseId = openTabRef.current(openRequest.url, { via: openRequest.chat ? "plan-search" : "user", owner: openRequest.owner });
-      if (browseId && openRequest.focusBrowseId && !openRequest.quiet) dispatchChat({ type: "open-conversation", browseId: openRequest.focusBrowseId });
       if (browseId && openRequest.chat && openRequest.repo !== undefined) chatRepos.move(browseId, openRequest.repo);
       else if (openRequest.repo) void browseIn(openRequest.repo);
     }
-    if (browseId && (openRequest.chat || (openRequest.focusBrowseId && !openRequest.quiet))) {
+    if (browseId && back) dispatchChat({ type: "open-conversation", browseId: back });
+    if (browseId && (openRequest.chat || back)) {
       if (openRequest.chat) {
         seedPageChat({ text: openRequest.chat.text, nonce: openRequest.nonce, source: { kind: "plan-search" } });
       }
@@ -2600,7 +2613,7 @@ function BrowserPaneBase({
     }
     onOpenRequestConsumedRef.current?.(browseId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openRequest, workspaceRestored]);
+  }, [openRequest, workspaceRestored, workspaceKey]);
 
   // The browse agent switches the user into an existing tab by emitting
   // `browse-focus-tab`. It foregrounds the tab AND moves the conversation
@@ -2942,7 +2955,7 @@ function BrowserPaneBase({
                   mission={chatMission}
                   onClose={chatHandlers.close}
                   onOpenLink={chatHandlers.openLink}
-                  seed={chatSeed}
+                  seed={chatSeed?.chat === conversation.browseId ? chatSeed : null}
                   onSeedConsumed={chatHandlers.seedConsumed}
                   onAddToCart={chatHandlers.addToCart}
                   onAddToMission={mission.activeMission ? chatHandlers.addToMission : undefined}

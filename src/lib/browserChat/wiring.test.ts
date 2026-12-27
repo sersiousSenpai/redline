@@ -244,7 +244,7 @@ describe("the page chat's UI laws", () => {
   it("BC-12 BC-43 the header says which page and which repo in the words the turn carries", () => {
     expect(header).toContain("contextLine(conversation)");
     expect(header).toMatch(/<ProjectPicker value=\{repo\.path\} none="No repo"/);
-    expect(chat).toMatch(/turnEnvelope\(target, workspace, text, repo\?\.path \?\? null, snapshot\)/);
+    expect(chat).toMatch(/turnEnvelope\(target, place, text, repo\?\.path \?\? null, snapshot\)/);
   });
   it("BC-43 what the page chat keeps is what Files, Changes and the tab strip are told", () => {
     expect(pane).toMatch(/onPageContext\?\.\(\{.*saved: savedRepo/);
@@ -256,7 +256,13 @@ describe("the page chat's UI laws", () => {
     expect(read("src/hooks/useChatRepos.ts")).toContain('PAGE_REPO_EVENT = "redline-page-repo"');
     pinnedBy("src-tauri/src/browse.rs", "fn a_first_message_settles_the_repo_the_chip_showed");
   });
+  it("BC-45 pinned by BrowserPane.lifecycle.test and the one place a chat is replaced", () => {
+    expect(read("src/hooks/useChatWorld.ts")).toContain("for (const chat of letGo(from, next)) void handOver(chat, on);");
+    pinnedBy("src/components/BrowserPane.lifecycle.test.tsx", "goes to the chat that takes its place, whichever way it does");
+    pinnedBy("src/components/BrowserPane.lifecycle.test.tsx", "takes its files into that chat's folder, which is all its agent may read");
+  });
   it("BC-44 pinned by browse.rs and mission.rs resume tests", () => {
+    pinnedBy("src-tauri/src/browse.rs", "fn a_codex_chat_from_before_repos_goes_on_in_the_folder_its_thread_records");
     pinnedBy("src-tauri/src/browse.rs", "fn a_chat_from_before_repos_resumes_where_it_started");
     pinnedBy("src-tauri/src/browse.rs", "fn a_session_that_cannot_resume_starts_over_with_a_recap");
     pinnedBy("src-tauri/src/mission.rs", "fn a_mission_stays_where_it_started_whichever_page_is_in_front");

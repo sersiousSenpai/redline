@@ -2,10 +2,12 @@
 // Copyright 2026 Yusuf Al-Bazian
 import { describe, expect, it } from "vitest";
 import {
+  chatHome,
   chatsElsewhere,
   contextLine,
   dockDescriptor,
   eventTakesFocus,
+  letGo,
   normalize,
   reduceChatWorld,
   resolveConversation,
@@ -150,14 +152,26 @@ describe("a page the agent opens", () => {
 });
 
 describe("explicit destinations", () => {
+  it("BC-7 BC-45 knows the workspace a chat is on, and which chats an event let go of", () => {
+    const w = world({ current: { regular: "chat", m1: "missions" }, kept: { one: "own" } });
+    expect([chatHome(w, "missions"), chatHome(w, "chat"), chatHome(w, "own")]).toEqual(["m1", undefined, undefined]);
+    const after = (...events: ChatEvent[]) => letGo(w, run(w, ...events));
+    expect(after(open("listed"))).toEqual(["chat"]);
+    expect(after(select("one"), open("listed"))).toEqual(["own"]);
+    expect(after(select("one"), keep)).toEqual(["chat"]);
+    // Going to one that is kept, or keeping the one on screen, lets go of none.
+    expect(after(open("own"))).toEqual([]);
+    expect(after(select("two"), keep)).toEqual([]);
+  });
   it("BC-6 plan Search and Agent Websearch start a new chat, which then follows; View result returns to it", () => {
     let w = run(world(), { type: "plan-search-opened", tab: tab("search") });
     expect(at(w)).toMatchObject({ kind: "current", browseId: "search", targetLabel: "browser-t-search" });
     w = run(w, select("one"));
     expect(thread(w)).toBe("search");
-    w = run(w, open("chat"), { type: "reopen-tab", tabId: "t-search", quiet: true });
+    // A quiet reopen brings only the page.
+    w = run(w, open("chat"), select("search"));
     expect(at(w)).toMatchObject({ browseId: "chat", targetLabel: "browser-t-search" });
-    w = run(w, select("one"), { type: "reopen-tab", tabId: "t-search", quiet: false });
+    w = run(w, select("one"), { type: "open-conversation", browseId: "search" });
     expect(at(w)).toMatchObject({ browseId: "search", targetLabel: "browser-t-search" });
   });
   it("BC-7 a conversation link returns to that exact chat, its tab open or not", () => {
