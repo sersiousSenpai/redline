@@ -109,9 +109,10 @@ impl Request {
     /// The CLI asking the same thing because its plan stopped being held: the
     /// wait ran out, or the connection dropped (experiment (q)). The plan is
     /// still in review here and shows Reattach, so there is no second way to
-    /// answer it, from a card that would skip the review.
-    fn is_lapsed_plan_exit(&self, store: &crate::state::SessionStore) -> bool {
-        self.kind == Kind::Permission && self.tool_name == "ExitPlanMode"
+    /// answer it, from a card that would skip the review. Not while Redline is
+    /// paused: a plan sent then went by without review, and this is about it.
+    fn is_lapsed_plan_exit(&self, store: &crate::state::SessionStore, paused: bool) -> bool {
+        !paused && self.kind == Kind::Permission && self.tool_name == "ExitPlanMode"
             && store.get(&self.session_id).is_some_and(|s| {
                 s.status == crate::state::SessionStatus::InReview && s.attach_state != crate::state::AttachState::Idle
             })
@@ -401,7 +402,7 @@ pub(crate) async fn handle_ask(
         return Json(plan_approved_reply(request.suggestions.as_deref(), &request.input));
     }
     let app = app_state.app_handle.clone();
-    if request.is_lapsed_plan_exit(&app_state.store) {
+    if request.is_lapsed_plan_exit(&app_state.store, app_state.settings.get() == crate::state::InterceptionMode::Paused) {
         crate::term_attention::plan_lapsed(&app, &terminal_id, &request.session_id);
         return empty();
     }
@@ -468,13 +469,16 @@ mod tests {
         };
         for (state, quiet) in [(AttachState::Detached, true), (AttachState::Held, true), (AttachState::Idle, false)] {
             store.set_attach_state("s1", state);
-            assert_eq!(ask("ExitPlanMode", "s1").is_lapsed_plan_exit(&store), quiet, "{state:?}");
+            assert_eq!(ask("ExitPlanMode", "s1").is_lapsed_plan_exit(&store, false), quiet, "{state:?}");
         }
         store.set_attach_state("s1", AttachState::Detached);
-        assert!(!ask("Bash", "s1").is_lapsed_plan_exit(&store), "its other asks still need you");
-        assert!(!ask("ExitPlanMode", "not-a-plan-here").is_lapsed_plan_exit(&store));
+        assert!(!ask("Bash", "s1").is_lapsed_plan_exit(&store, false), "its other asks still need you");
+        assert!(!ask("ExitPlanMode", "not-a-plan-here").is_lapsed_plan_exit(&store, false));
+        // Paused, its next plan went by unreviewed: this ask is about that one,
+        // and the lapsed plan's Reattach can't answer it.
+        assert!(!ask("ExitPlanMode", "s1").is_lapsed_plan_exit(&store, true));
         store.set_status("s1", SessionStatus::Approved);
-        assert!(!ask("ExitPlanMode", "s1").is_lapsed_plan_exit(&store));
+        assert!(!ask("ExitPlanMode", "s1").is_lapsed_plan_exit(&store, false));
     }
 
     #[test]
