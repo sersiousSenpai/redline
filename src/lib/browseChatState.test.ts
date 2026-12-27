@@ -5,7 +5,7 @@ import {
   CHAT_CLOSED,
   migrateChatPill,
   chatEntryFor,
-  readSharedChats,
+  readChatIds,
   pruneChatState,
   withChatPatch,
   type ChatStateMap,
@@ -101,10 +101,7 @@ it("shares panel visibility while retaining each tab's pill", () => {
   state = withChatPatch(state, "two", { open: false }, 2);
   expect(chatEntryFor(state, "one")).toMatchObject({ open: false, pill: "cart" });
 });
-it("reads each workspace's shared chat, in the old shape or the new, and nothing else", () => {
-  // Builds before 10/10 kept a title and an origin tab beside the thread, and
-  // null for a workspace whose chat had gone into a mission.
-  expect(readSharedChats({ regular: { browseId: "s1", title: "Browser chat", originTabId: "t-one" }, m1: null, "mosaic:grid": "s2" }))
-    .toEqual({ regular: "s1", "mosaic:grid": "s2" });
-  for (const junk of [null, "s1", ["s1"], { regular: { title: "no id" } }, { regular: 7 }]) expect(readSharedChats(junk)).toEqual({});
+it("reads a saved map of chats, and nothing else", () => {
+  expect(readChatIds({ regular: "s1", "mosaic:grid": "s2", m1: null })).toEqual({ regular: "s1", "mosaic:grid": "s2" });
+  for (const junk of [null, "s1", ["s1"], { regular: { browseId: "no" } }, { regular: 7 }]) expect(readChatIds(junk)).toEqual({});
 });

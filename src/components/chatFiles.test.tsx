@@ -36,7 +36,7 @@ import { DraftThread } from "./DrafterSidecar";
 const noop = () => {};
 const mission = { missionId: "m1", title: "Splats", goal: "Compare", createdAt: 1, updatedAt: 1, status: "active" } as unknown as Mission;
 const CHATS = [
-  { name: "the page chat", owner: "browse-b1", render: () => createElement(BrowserChat, { conversation: { kind: "tab", browseId: "b1", title: "Page", targetLabel: "browser-b1", targetBrowseId: "b1", targetTitle: "Page", targetNumber: 1, scope: "pinned-page", anchoredFrom: null, exception: false }, workspace: "regular", onClose: noop }) },
+  { name: "the page chat", owner: "browse-b1", render: () => createElement(BrowserChat, { conversation: { kind: "current", browseId: "b1", targetLabel: "browser-b1", targetBrowseId: "b1", targetTitle: "Page", targetUrl: "https://page.test", targetNumber: 1, scope: "following-tabs", anchoredFrom: null }, workspace: "regular", onClose: noop, repo: { path: null }, projectOptions: [], onRepo: noop, onRepoSettled: noop, places: { kept: {}, elsewhere: [] }, onNewChat: noop, onOpenChat: noop, onToggleKept: noop }) },
   { name: "the mission chat", owner: "mission-m1", render: () => createElement(MissionChat, { mission, findings: [], onClose: noop, onRemoveFinding: noop, onEditGoal: noop }) },
   { name: "a draft's discussion", owner: "draft-d1", render: () => createElement(DraftThread, { draftId: "d1", commentId: "c1" }) },
   { name: "a code review's discussion", owner: "review-r1", render: () => createElement(ReviewThread, { reviewId: "r1", annotationId: "a1" }) },

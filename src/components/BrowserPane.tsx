@@ -8,9 +8,10 @@ import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useRef, 
 import { createPortal, flushSync } from "react-dom";
 
 import { shortcutTabId } from "../lib/browseChatState";
-import { dockDescriptor, resolveConversation, type ChatEvent } from "../lib/browserChat/scope";
+import { chatsElsewhere, dockDescriptor, missionChats, resolveConversation, type ChatEvent } from "../lib/browserChat/scope";
 import { seedPolicy, type SeedSource } from "../lib/browserChat/turn";
 import { useChatWorld } from "../hooks/useChatWorld";
+import { useChatRepos } from "../hooks/useChatRepos";
 import { useStableHandlers, useStableValue } from "../hooks/useStable";
 import { ensureCart } from "../lib/browseCart";
 import { createNativeBrowserGeometry, fullWindowRect, measureNativeBrowserRect } from "../lib/nativeBrowserGeometry";
@@ -248,6 +249,8 @@ interface Bookmark {
 /** How long a menu waits for the pages' pictures before they step aside. */
 const MENU_SHOT_WAIT_MS = 250;
 
+const NO_PROJECTS: import("./ProjectPicker").ProjectOption[] = [];
+
 interface BrowserPaneProps {
   onPageContext?: (page: import("../lib/surfaceContext").BrowserIslandPage | null) => void;
   /** Close the browser's tab (or its pane of a split). */
@@ -264,9 +267,10 @@ interface BrowserPaneProps {
   menuOver?: boolean;
   /** Surface selection, independent of temporary overlay occlusion. */
   surfaceActive?: boolean;
-  /** Active file-explorer folder, if one is open — passed to the page-discussion
-   *  agent as its working directory. */
+  /** The page's repo as App works it out and the tab strip names it: what a
+   *  page chat that keeps none yet, or a new mission, is in. */
   projectDir?: string | null;
+  projectOptions?: import("./ProjectPicker").ProjectOption[];
   /** Ship the Task list into a fresh Redline plan session (terminal +
    *  `claude --permission-mode plan`). A page-chat reply hands off through
    *  its own Continue as… instead (BC-24). */
@@ -289,9 +293,12 @@ interface BrowserPaneProps {
     /** Send a turn in the opened tab's chat — Search from the plan hands its
      *  research ask over this way, and it goes out without moving the caret
      *  (`seedPolicy`'s plan Search). A chat request always opens a fresh
-     *  tab, and its chat is that tab's own, never the shared one, whichever
-     *  way linked mode leans (BC-6). */
+     *  tab and a new chat, which then follows the user (BC-6). */
     chat?: { text: string };
+    /** The repo it was launched for (null: "No repo"). A chat request's new
+     *  chat keeps it; a page alone is browsed in it, in a new chat when the
+     *  current one is in another. */
+    repo?: string | null;
     /** Prefer an existing tab by its thread (a research comment's "View
      *  result"); falls back to opening `url` when that tab is gone. */
     focusBrowseId?: string;
@@ -371,6 +378,7 @@ function BrowserPaneBase({
   menuOver = false,
   surfaceActive = true,
   projectDir = null,
+  projectOptions = NO_PROJECTS,
   onSendToRedline,
   onSendToDrafter,
   onSynthesizeToDrafter,
@@ -613,10 +621,13 @@ function BrowserPaneBase({
   // page comes forward, the conversation stays anchored, BC-5). Every gesture
   // that moves the conversation dispatches an event, and nothing here derives
   // a thread id. See lib/browserChat/README.md.
-  const { world: chatWorld, dispatch: dispatchChat } = useChatWorld({ workspace: workspaceKey, tabs, activeId }, newBrowseId);
+  const { world: chatWorld, dispatch: dispatchChat, now: chatWorldNow } = useChatWorld({ workspace: workspaceKey, tabs, activeId }, newBrowseId);
   // By value: the world is rebuilt every render, and the memoized page chat
   // takes this as a prop.
   const conversation = useStableValue(resolveConversation(chatWorld));
+  const chatRepos = useChatRepos(conversation?.browseId ?? null, setWorkspaceError);
+  const savedRepo = chatRepos.saved;
+  const chatRepo = useStableValue(savedRepo === undefined ? undefined : { path: savedRepo ? savedRepo.path : projectDir ?? null });
   const [addr, setAddr] = useState(
     () =>
       initialTabsRef.current!.find((t) => t.id === initialActiveRef.current)
@@ -1191,7 +1202,7 @@ function BrowserPaneBase({
   const activeUrl = tabs.find((t) => t.id === activeId)?.url ?? "";
   const activeTitle = tabs.find(tab => tab.id === activeId)?.title ?? "";
   const activeOwner = tabs.find(tab => tab.id === activeId)?.owner;
-  useEffect(() => { onPageContext?.({ label: `browser-${activeId}`, url: activeUrl, title: activeTitle, owner: activeOwner }); }, [activeId, activeUrl, activeTitle, activeOwner, onPageContext]);
+  useEffect(() => { onPageContext?.({ label: `browser-${activeId}`, url: activeUrl, title: activeTitle, owner: activeOwner, saved: savedRepo }); }, [activeId, activeUrl, activeTitle, activeOwner, savedRepo, onPageContext]);
   useEffect(() => () => onPageContext?.(null), [onPageContext]);
   const activeUrlRef = useRef(activeUrl);
   activeUrlRef.current = activeUrl;
@@ -1954,7 +1965,7 @@ function BrowserPaneBase({
    *  the page; an agent's brings the page forward while the conversation
    *  stays anchored to the tab it started on; a link clicked in a reply does
    *  the same, unless that page is already open in a tab, which it selects;
-   *  a plan Search opens a fresh tab with its own chat (BC-5, BC-6). */
+   *  a plan Search opens a fresh tab with a new chat (BC-5, BC-6). */
   const openTab = (
     url: string = HOME,
     { via = "user", owner, reopen }: { via?: "user" | "agent" | "source" | "plan-search"; owner?: string | null; reopen?: ClosedPage } = {},
@@ -1970,8 +1981,8 @@ function BrowserPaneBase({
     // rewrites `t.url` to the webview's canonical URL, so a tab opened at
     // `http://localhost:3000` is holding `http://localhost:3000/dashboard` by
     // the time you click the card again. Blank tabs are exempt: "+" on HOME is
-    // an intentional second empty tab. So is a plan Search: it wants a tab
-    // (and a chat) of its own even when the same page is open.
+    // an intentional second empty tab. So is a plan Search: it wants a fresh
+    // tab and a new chat even when the same page is open.
     if (url !== HOME && url !== NEWTAB && via !== "plan-search") {
       const existing = tabsRef.current.find((t) => sameTabUrl(t.url, url));
       if (existing) {
@@ -2194,8 +2205,8 @@ function BrowserPaneBase({
     swapCommitRef.current = newSet;
     setTabs(newSet);
     setActiveId(active.id);
-    // Threads reattach by browseId; any flip is dropped and the mode decides
-    // (BC-8), and the workspace's shared chat exists before it renders.
+    // The workspace's own current chat, or the one kept on the tab in view
+    // (BC-8), and it exists before it renders.
     dispatchChat({ type: "workspace-swapped", workspace: destinationId, tabs: newSet, activeId: active.id });
     setAddr(active.url);
     setLiveVersion((v) => v + 1);
@@ -2219,7 +2230,7 @@ function BrowserPaneBase({
     const m = await mission.startMission(title, goal, fromRegular ? currentDescs : [], projectDir); // sets active = m
     if (!m) return;
     if (fromRegular) {
-      // The shared chat goes with the tabs; regular browsing starts fresh (BC-4).
+      // The current chat goes with the tabs; regular browsing starts fresh (BC-4).
       dispatchChat({ type: "mission-started-from-regular", missionId: m.missionId });
       setWorkspaceKey(m.missionId);
       setLayouts((prev) => ({ ...prev, [m.missionId]: tileLayout }));
@@ -2260,15 +2271,25 @@ function BrowserPaneBase({
     await swapWorkspace({ kind: "regular" });
   };
 
-  // The header's "Tab chat" / "Shared chat": show the other kind of chat on
-  // the tab you're looking at, until you switch away (BC-3).
-  const toggleTabChat = () => {
-    dispatchChat({ type: "toggle-tab-chat" });
-    setChatHere({ open: true, pill: "page" });
+  // A chat that opens on another tab (the one it is kept on, the one it began
+  // in) brings that tab forward with it.
+  const openChat = (event: ChatEvent) => {
+    const { activeId: on } = dispatchChat(event);
+    if (on !== activeIdRef.current) foregroundTab(on, { type: "user-select-tab", tabId: on });
   };
-  const toggleLinkedMode = () => {
-    dispatchChat({ type: "toggle-linked-mode" });
-    setChatHere({ open: true, pill: "page" });
+  // A new chat stays in the repo on screen until its chip says otherwise.
+  const newChat = (repo = chatRepo?.path) => {
+    const next = resolveConversation(dispatchChat({ type: "new-chat" }));
+    if (next && repo) chatRepos.move(next.browseId, repo);
+  };
+  // Browsing launched for a repo: the chat that follows is in it. One already
+  // in another keeps its own, and a new one starts.
+  const browseIn = async (repo: string) => {
+    const on = resolveConversation(chatWorldNow());
+    if (on?.kind !== "current") return;
+    const saved = await chatRepos.load(on.browseId);
+    if (!saved) chatRepos.move(on.browseId, repo);
+    else if (saved.path !== repo) newChat(repo);
   };
   // A link the user clicks in a page-chat reply is a source: it opens beside
   // the conversation, which stays where it is (BC-5).
@@ -2279,12 +2300,8 @@ function BrowserPaneBase({
     const detail = (event as CustomEvent<{ conversationKind?: string; conversationId?: string }>).detail;
     if (!detail?.conversationId || !/^[a-zA-Z0-9_-]+$/.test(detail.conversationId)) return;
     if (detail.conversationKind === "browse") {
-      // Back to that exact thread, whichever way linked mode leans (BC-7). A
-      // thread that resolves to anything else is one whose tab has closed.
-      const open: ChatEvent = { type: "open-conversation", browseId: detail.conversationId };
-      const tab = tabsRef.current.find(item => item.browseId === detail.conversationId);
-      const landed = tab ? foregroundTab(tab.id, open) : dispatchChat(open);
-      if (resolveConversation(landed)?.browseId !== detail.conversationId) setWorkspaceError("This page conversation's tab is no longer open.");
+      // Back to that exact chat, its tab open or not (BC-7).
+      openChat({ type: "open-conversation", browseId: detail.conversationId });
       setChatHere({ open: true, pill: "page" });
     }
   };
@@ -2348,8 +2365,9 @@ function BrowserPaneBase({
 
   const deleteMissionFlow = async (id: string) => {
     // Leave the mission first (without saving — its tabs are being discarded).
+    const pageChats = missionChats(chatWorld, id, await mission.getMissionTabs(id));
     if (id === activeMissionIdRef.current) await swapWorkspace({ kind: "regular" }, true);
-    await mission.deleteMission(id);
+    await mission.deleteMission(id, pageChats);
   };
 
   // On mount, if a mission was active last session, reopen its tab workspace
@@ -2540,18 +2558,19 @@ function BrowserPaneBase({
     const existing = openRequest.focusBrowseId
       ? tabsRef.current.find((t) => t.browseId === openRequest.focusBrowseId)
       : undefined;
-    // "View result" returns to the tab's OWN thread in either mode, which is
-    // where its search's turn went; the Front Door's quiet reopen leaves the
-    // choice to linked mode (BC-6).
+    // "View result" returns to the chat its search's turn went to; the Front
+    // Door's quiet reopen brings only the page (BC-6).
     const reopen = (tabId: string): ChatEvent => ({ type: "reopen-tab", tabId, quiet: !!openRequest.quiet });
     let browseId: string | null;
     if (existing) {
       foregroundTab(existing.id, reopen(existing.id));
       browseId = existing.browseId;
     } else {
-      // A plan Search opens a fresh tab whose own chat takes its turn.
+      // A plan Search opens a fresh tab with a new chat that takes its turn.
       browseId = openTabRef.current(openRequest.url, { via: openRequest.chat ? "plan-search" : "user", owner: openRequest.owner });
-      if (browseId && openRequest.focusBrowseId && !openRequest.quiet) dispatchChat(reopen(canonicalTabId(browseId)));
+      if (browseId && openRequest.focusBrowseId && !openRequest.quiet) dispatchChat({ type: "open-conversation", browseId: openRequest.focusBrowseId });
+      if (browseId && openRequest.chat && openRequest.repo !== undefined) chatRepos.move(browseId, openRequest.repo);
+      else if (openRequest.repo) void browseIn(openRequest.repo);
     }
     if (browseId && (openRequest.chat || (openRequest.focusBrowseId && !openRequest.quiet))) {
       if (openRequest.chat) {
@@ -2673,13 +2692,14 @@ function BrowserPaneBase({
   };
   const openResearch = () => setMissionMenuOpen(true);
   // The new-tab page's Agent search (⌥⏎): the tab it was typed in opens the
-  // search, and that tab's own page chat takes the query as a turn that goes
-  // out at once — the plan Search's seed, in place instead of a fresh tab.
+  // search, and a new chat takes the query as a turn that goes out at once —
+  // the plan Search's seed, in place instead of a fresh tab.
   const agentSearch = (query: string, pageId: string) => {
     const tab = tabsRef.current.find((t) => t.id === pageId);
     if (!tab || !query.trim()) return;
     navigate(searchAddress(query), pageId);
-    dispatchChat({ type: "reopen-tab", tabId: pageId, quiet: false });
+    dispatchChat({ type: "user-select-tab", tabId: pageId });
+    newChat();
     seedPageChat({ text: agentSearchTurn(query), nonce: Date.now(), source: { kind: "plan-search" } });
     setChatFor(tab.browseId, { open: true, pill: "page" });
   };
@@ -2716,8 +2736,15 @@ function BrowserPaneBase({
   // changed: handlers through refs, the rail's cards by value. A handler
   // whose absence means something is passed or left out at the prop.
   const chatHandlers = useStableHandlers({
-    toggleTabChat,
-    toggleLinkedMode,
+    newChat: () => newChat(),
+    openChat: (browseId: string) => openChat({ type: "open-chat", browseId }),
+    toggleKept: () => {
+      const next = dispatchChat({ type: "toggle-kept" }), follows = next.current[next.workspace];
+      // Kept: the new one that follows starts in the same repo, as New chat does.
+      if (follows && chatRepo?.path && resolveConversation(next)?.kind === "kept") chatRepos.move(follows, chatRepo.path);
+    },
+    setRepo: (path: string | null) => { if (conversation) chatRepos.move(conversation.browseId, path); },
+    repoSettled: (browseId: string, path: string | null) => chatRepos.put(browseId, { path }),
     research: openResearch,
     openLink: openSource,
     addToCart: addReplyToCart,
@@ -2736,9 +2763,8 @@ function BrowserPaneBase({
     },
     addToMission: (body: string, targetBrowseId?: string | null) => {
       // The page the reply was about is the tab its turn targeted, which the
-      // message keeps — in a shared chat that is not the tab on screen once
-      // you have moved on, and never the tab the conversation is anchored to
-      // (BC-24). A row from before that was kept falls back to the page on
+      // message keeps — not the tab on screen once you have moved on, and
+      // never the one the conversation is anchored to (BC-24). A row from before that was kept falls back to the page on
       // screen. The pin is keyed by that page's tab, which is what a jump
       // and the page capture both read.
       const page = targetBrowseId
@@ -2753,6 +2779,10 @@ function BrowserPaneBase({
         sourceTitle: page?.title ?? null,
       });
     },
+  });
+  const chatPlaces = useStableValue({
+    kept: Object.fromEntries(tabs.flatMap((tab, i) => chatWorld.kept[tab.browseId] ? [[chatWorld.kept[tab.browseId], i + 1]] : [])),
+    elsewhere: chatsElsewhere(chatWorld),
   });
   const chatTaskList = useStableValue({ nonce: listReloadKey, onOpen: chatHandlers.openTaskList });
   const chatMission = useStableValue(mission.activeMission ? {
@@ -2791,7 +2821,7 @@ function BrowserPaneBase({
         onPrint={() => pageOutputRef.current("browser_print")} onSavePage={() => pageOutputRef.current("browser_save_page")}
         onCloseBrowser={onClose}
         newTab={(tabs.find((tab) => tab.id === activeId)?.url ?? NEWTAB) === NEWTAB}
-        onResearch={openResearch} linked={chatWorld.linkedMode} onToggleLinked={chatHandlers.toggleLinkedMode}/>}
+        onResearch={openResearch}/>}
 
       {videoFs.stage === "browser" && <BrowserFullscreenEdge title={tabs.find((tab) => tab.id === activeId)?.title ?? "Video"}
         onScreen={() => void videoFs.requestScreen()} onExit={() => videoFs.dispatch({ type: "exit" })}/>}
@@ -2879,15 +2909,19 @@ function BrowserPaneBase({
                   key={conversation.browseId}
                   conversation={conversation}
                   workspace={workspaceKey}
-                  linkedMode={chatWorld.linkedMode}
-                  onToggleTabChat={chatHandlers.toggleTabChat}
-                  onToggleLinkedMode={chatHandlers.toggleLinkedMode}
+                  repo={chatRepo}
+                  projectOptions={projectOptions}
+                  onRepo={chatHandlers.setRepo}
+                  onRepoSettled={chatHandlers.repoSettled}
+                  places={chatPlaces}
+                  onNewChat={chatHandlers.newChat}
+                  onOpenChat={chatHandlers.openChat}
+                  onToggleKept={chatHandlers.toggleKept}
                   onResearch={chatHandlers.research}
                   pageActions={pageActions.running}
                   onPickElement={/^https?:\/\//i.test(activeTab.url) ? chatHandlers.pickElement : undefined}
                   taskList={chatTaskList}
                   mission={chatMission}
-                  projectDir={projectDir}
                   onClose={chatHandlers.close}
                   onOpenLink={chatHandlers.openLink}
                   seed={chatSeed}

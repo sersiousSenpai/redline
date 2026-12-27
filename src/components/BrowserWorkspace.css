@@ -79,7 +79,6 @@
 .rb-setting input[type="checkbox"] { flex:none; width:17px; height:17px; accent-color:var(--color-info); }
 .rb-setting select,.rb-field { min-width:0; border:1px solid var(--color-rule); border-radius:5px; background:var(--color-paper); color:var(--color-ink); padding:7px 9px; font:inherit; font-size:12px; }
 .rb-field { width:100%; }
-.rb-thread-tools { display:flex; align-items:center; gap:6px; flex:none; padding:8px 10px; border-bottom:1px solid var(--color-rule); background:var(--color-paper); min-width:0; }
 .rb-thread-context { display:flex; gap:6px; align-items:center; color:var(--color-ink-muted); font-size:11px; min-width:0; }
 .rb-thread-context span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .rb-harness-chip { display:inline-flex; align-items:center; gap:4px; flex:0 1 auto; min-width:0; height:24px; padding:0 8px; border:1px solid var(--color-rule); border-radius:999px; background:transparent; color:var(--color-ink-muted); font:inherit; font-size:11px; cursor:pointer; }

@@ -1,15 +1,25 @@
-/* The page chat (BrowserChat): a one-row header, the thread, a rail of live
-   state and one composer capsule. Tokens only, so it reads in every theme.
+/* The page chat (BrowserChat): a header, the thread, a rail of live state and
+   one composer capsule. Tokens only, so it reads in every theme.
    Quiet text is --color-ink-muted, and only on the paper, where the theme
    holds it at 4.5:1; on the raised rail and trays text is the ink itself.
    Importance is weight, never a paler grey. */
 
-/* The header's one row: what the chat follows, then linked mode, ⋯ and ×. */
-.rb-chat-title { flex: 1 1 0; min-width: 0; gap: 0; overflow: hidden; color: var(--color-ink); font-size: 12.5px; }
-.rb-chat-title span { flex: 0 1 auto; min-width: 0; }
-.rb-chat-title span:first-child { font-weight: 600; }
-.rb-chat-title span + span { color: var(--color-ink-muted); }
-.rb-chat-title span + span::before { content: "\00a0·\00a0"; }
+/* The header: which chat (its title opens the Chats list), then ⋯ and ×;
+   under it, which page and which repo. */
+.rb-chat-header { flex: none; min-width: 0; padding: 6px 10px 7px; border-bottom: 1px solid var(--color-rule); background: var(--color-paper); }
+.rb-chat-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rb-chat-row:first-child { gap: 2px; }
+.rb-chat-name { display: flex; flex: 0 1 auto; align-items: center; gap: 4px; min-width: 0; height: 26px; margin: 0 auto 0 -6px; padding: 0 6px; border: 0; border-radius: 6px; background: none; color: var(--color-ink); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.rb-chat-name > svg { flex: none; color: var(--color-ink-muted); }
+.rb-chat-name:hover, .rb-chat-name[aria-expanded="true"] { background: var(--color-anchor-bg); }
+.rb-chat-name span, .rb-chat-line { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rb-chat-where { flex: 1 1 0; gap: 0; font-size: 11.5px; }
+.rb-chat-where span { min-width: 0; }
+.rb-chat-where span + span::before { content: "\00a0·\00a0"; }
+.rb-chat-row .rl-composer-chip { flex: 0 1 auto; max-width: 45%; min-height: 24px; gap: 5px; padding: 0 8px; }
+.rb-chat-line { display: block; }
+small.rb-chat-line { color: var(--color-ink-muted); font-size: 11px; }
+.rb-chat-note { margin: 0; padding: 8px 10px; color: var(--color-ink-muted); font-size: 12px; }
 
 /* The user's message: a full-width card, carrying its context as chips. */
 [data-browser-chat] .rl-user-turn { align-self: stretch; max-width: none; padding: 8px 10px; }
@@ -95,7 +105,7 @@
 .rb-suggestion:hover { background: var(--color-hover-wash); }
 .rb-tip { margin: 0; color: var(--color-ink-muted); font-size: 11.5px; line-height: 1.5; }
 
-.rb-rail-pill:focus-visible, .rb-capsule-plus:focus-visible, .rb-chip-x:focus-visible, .rb-suggestion:focus-visible, .rb-work-toggle:focus-visible { outline: 2px solid var(--color-info); outline-offset: 2px; }
+.rb-chat-name:focus-visible, .rb-rail-pill:focus-visible, .rb-capsule-plus:focus-visible, .rb-chip-x:focus-visible, .rb-suggestion:focus-visible, .rb-work-toggle:focus-visible { outline: 2px solid var(--color-info); outline-offset: 2px; }
 
 @media (prefers-reduced-motion: reduce) {
   .rb-tray { animation: none; }

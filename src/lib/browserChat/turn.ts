@@ -34,8 +34,8 @@ export interface GroundingInputs {
 
 /** Whether this turn embeds a page snapshot (BC-11): until a session on THIS
  *  provider has answered (the backend keeps a session only once it answers),
- *  and whenever the target page changed since the last grounding (a shared
- *  chat following tabs, an agent-opened tab). */
+ *  and whenever the target page changed since the last grounding (the chat
+ *  followed the user to another tab, an agent opened one). */
 export function needsSnapshot(conv: ResolvedConversation, g: GroundingInputs): boolean {
   return g.lastReplyBackend !== g.runsOn || g.lastGroundedLabel !== conv.targetLabel;
 }
@@ -48,7 +48,11 @@ export interface TurnEnvelope {
   targetLabel: string;
   followingTabs: boolean;
   workspaceId: string;
-  cwd: string | null;
+  /** The tab as the header names it: number, title, address. */
+  page: { number: number; title: string; url: string };
+  /** The repo the chat's chip shows. It settles a new chat's; a chat that has
+   *  one keeps it, whatever is sent (BC-43). */
+  repo: string | null;
   /** From `captureSnapshotOrCached(targetLabel)` when `needsSnapshot`: a live
    *  read of the TARGET only, the cache for a suspended one. */
   snapshot?: string;
@@ -60,7 +64,7 @@ export function turnEnvelope(
   conv: ResolvedConversation,
   workspace: WorkspaceKey,
   text: string,
-  cwd: string | null,
+  repo: string | null,
   snapshot?: string,
 ): TurnEnvelope {
   return {
@@ -69,7 +73,8 @@ export function turnEnvelope(
     targetLabel: conv.targetLabel,
     followingTabs: conv.scope === "following-tabs",
     workspaceId: capturedWorkspace(workspace),
-    cwd,
+    page: { number: conv.targetNumber, title: conv.targetTitle, url: conv.targetUrl },
+    repo,
     ...(snapshot ? { snapshot } : {}),
   };
 }
@@ -111,8 +116,8 @@ export function seedPolicy(s: SeedSource): SeedPolicy {
     case "task-item":
       return { toChat: true, autoSend: false, focusComposer: true, mergesDraft: true };
     case "plan-search":
-      // The user is in a plan; the research turn goes out in a fresh tab's
-      // own chat without moving their caret.
+      // The user is in a plan; the research turn goes out in a new chat
+      // without moving their caret.
       return { toChat: true, autoSend: true, focusComposer: false, mergesDraft: false };
   }
 }

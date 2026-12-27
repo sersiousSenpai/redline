@@ -24,11 +24,12 @@ vi.mock("@tauri-apps/api/webview", () => ({ Webview: class {
 } }));
 vi.mock("../hooks/useMission", () => ({ useMission: () => ({ activeMissionId: null, activeMission: null, missions: [], missionsLoaded: true, findings: [], error: null, closeMission: () => {}, ...mocks.mission }) }));
 // Memoized, as the real one is, so a render here is a change of props.
-vi.mock("./BrowserChat", async () => ({ BrowserChat: (await import("react")).memo((props: { conversation: { kind: string; browseId: string; targetLabel: string }; onToggleTabChat?: () => void; onToggleLinkedMode?: () => void; onOpenLink?: (url: string) => void; onAddToMission?: (body: string, targetBrowseId?: string | null) => unknown; seed?: { text: string; source: { kind: string } }; pageActions?: ReadonlyMap<string, { kind: string; tab: number | null }>; onPickElement?: () => void; taskList?: { onOpen: () => void }; mission?: { title: string; onSynthesize: () => void } | null }) => {
+vi.mock("./BrowserChat", async () => ({ BrowserChat: (await import("react")).memo((props: { conversation: { kind: string; browseId: string; targetLabel: string }; onNewChat?: () => void; onOpenChat?: (browseId: string) => void; onToggleKept?: () => void; repo?: { path: string | null }; onRepo?: (path: string | null) => void; onRepoSettled?: (browseId: string, path: string | null) => void; onOpenLink?: (url: string) => void; onAddToMission?: (body: string, targetBrowseId?: string | null) => unknown; seed?: { text: string; source: { kind: string } }; pageActions?: ReadonlyMap<string, { kind: string; tab: number | null }>; onPickElement?: () => void; taskList?: { onOpen: () => void }; mission?: { title: string; onSynthesize: () => void } | null }) => {
   mocks.chatRenders.push(`${props.conversation.kind}:${props.conversation.browseId}`);
   const action = props.pageActions?.get(props.conversation.targetLabel);
   return <div data-conversation={props.conversation.browseId} data-label={props.conversation.targetLabel} data-seed={props.seed?.text} data-seed-source={props.seed?.source.kind}
-    data-page-action={action ? `${action.kind}:${action.tab}` : undefined} data-mission={props.mission?.title} data-can-pick={props.onPickElement ? "yes" : "no"}><button onClick={props.onToggleTabChat}>Tab toggle</button><button onClick={props.onToggleLinkedMode}>Mode toggle</button>
+    data-page-action={action ? `${action.kind}:${action.tab}` : undefined} data-mission={props.mission?.title} data-can-pick={props.onPickElement ? "yes" : "no"} data-repo={props.repo ? props.repo.path ?? "No repo" : "reading"}><button onClick={props.onNewChat}>New chat</button><button onClick={props.onToggleKept}>Keep</button>
+    <button onClick={() => props.onOpenChat?.(document.body.dataset.chat!)}>Open chat</button><button onClick={() => props.onRepo?.(document.body.dataset.repo || null)}>Pick repo</button><button onClick={() => props.onRepoSettled?.(props.conversation.browseId, props.repo!.path)}>First message</button>
     <button onClick={() => props.onOpenLink?.(document.body.dataset.link!)}>Reply link</button><button onClick={() => void props.onAddToMission?.("A finding")}>Pin reply</button>
     <button onClick={() => void props.onAddToMission?.("An older finding", document.body.dataset.pinTarget)}>Pin older reply</button>
     <button onClick={props.taskList?.onOpen}>Open task list</button><button onClick={props.mission?.onSynthesize}>Synthesize</button></div>;
@@ -86,10 +87,12 @@ async function mount(props: Partial<ComponentProps<typeof BrowserPane>> = {}) {
   await act(async () => root.render(<BrowserPane onClose={() => {}} dockSlot={dock} dockPill="page" {...props}/>));
   await settle();
 }
-// `usePersistedState` stores JSON, so this is the literal `true`.
-const linkedModeOn = () => localStorage.setItem("redline.browser.linkedMode", "true");
+const CURRENT_KEY = "redline.browser.currentChats";
+/** What regular browsing's current chat was when the app last closed. */
+const onChat = (id: string) => localStorage.setItem(CURRENT_KEY, JSON.stringify({ regular: id }));
+const repo = () => dock.querySelector("[data-repo]")!.getAttribute("data-repo");
 const conversation = () => dock.querySelector("[data-conversation]")!.getAttribute("data-conversation");
-const sharedThread = () => JSON.parse(localStorage.getItem("redline.browser.followByWorkspace")!).regular as string;
+const currentChat = () => JSON.parse(localStorage.getItem(CURRENT_KEY)!).regular as string;
 const clickTab = (id: string) => act(async () => host.querySelector<HTMLElement>(`[data-tab-id="t-${id}"]`)!.click());
 const clickDock = (label: string) => act(async () => [...dock.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === label)!.click());
 
@@ -143,15 +146,6 @@ it("gives native Edit commands back to the address input and reselects on Cmd+L"
   expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
 });
 
-it("manual tab selection preserves the shared thread and retargets the page", async () => {
-  linkedModeOn(); await mount(); const shared = dock.querySelector('[data-conversation]')!.getAttribute('data-conversation');
-  for (const id of ["one", "two"]) {
-    await act(async () => host.querySelector<HTMLElement>(`[data-tab-id="t-${id}"]`)!.click());
-    expect(dock.querySelector('[data-conversation]')!.getAttribute('data-conversation')).toBe(shared);
-    expect(dock.querySelector('[data-label]')!.getAttribute('data-label')).toBe(`browser-t-${id}`);
-  }
-});
-
 it.each([0, 1])("commits an adjacent drag from slot %i to the previewed slot", async (from) => {
   await mount();
   const nodes = [...host.querySelectorAll<HTMLElement>("[data-tab-id]")], strip = nodes[0].parentElement!;
@@ -202,99 +196,84 @@ it("adopts background mission tabs without stealing focus and ignores foreign wo
   expect((host.querySelector('[aria-label="Address or search"]') as HTMLInputElement).value).toBe("https://three.test");
 });
 
-it("opts a tab out of shared chat and returns to the same shared thread", async () => {
-  linkedModeOn(); await mount(); const shared = conversation();
-  await clickDock("Tab toggle");
-  expect(conversation()).toBe("two");
-  await clickDock("Tab toggle");
-  expect(conversation()).toBe(shared);
-});
-
-describe("linked mode decides tab chat vs shared chat", () => {
-  it("gives every tab its own chat by default, and a flip to shared lasts until you switch away", async () => {
-    await mount();
-    expect(conversation()).toBe("two");
-    for (const id of ["one", "two"]) { await clickTab(id); expect(conversation()).toBe(id); }
-    await clickTab("one"); await clickDock("Tab toggle");
-    expect(conversation()).toBe(sharedThread());
-    expect(dock.querySelector("[data-label]")!.getAttribute("data-label")).toBe("browser-t-one");
-    await clickTab("two"); expect(conversation()).toBe("two");
-    await clickTab("one"); expect(conversation()).toBe("one");
-  });
-
-  it("switches every tab to the shared chat with the mode toggle, and back", async () => {
-    await mount();
-    await clickDock("Mode toggle");
-    const shared = sharedThread();
-    expect(conversation()).toBe(shared);
-    expect(localStorage.getItem("redline.browser.linkedMode")).toBe("true");
-    await clickTab("one"); expect(conversation()).toBe(shared);
-    await clickDock("Tab toggle"); expect(conversation()).toBe("one");
-    await clickTab("two"); expect(conversation()).toBe(shared);
-    await clickTab("one"); expect(conversation()).toBe(shared);
-    await clickDock("Mode toggle"); expect(conversation()).toBe("one");
-  });
-
-  it("keeps a flipped shared chat on screen while its agent opens a tab", async () => {
-    await mount();
-    await clickDock("Tab toggle");
-    const shared = sharedThread();
+describe("one chat follows the user from tab to tab", () => {
+  it("keeps one chat on screen from tab to tab, and moves the page under it", async () => {
+    onChat("following"); await mount();
+    for (const id of ["one", "two"]) {
+      await clickTab(id);
+      expect(conversation()).toBe("following");
+      expect(dock.querySelector("[data-label]")!.getAttribute("data-label")).toBe(`browser-t-${id}`);
+    }
     await event("browse-open-tab", { url: "https://three.test" });
     expect(host.querySelector<HTMLInputElement>('[aria-label="Address or search"]')!.value).toBe("https://three.test");
-    expect(conversation()).toBe(shared);
-    await clickTab("one"); expect(conversation()).toBe("one");
+    expect(conversation()).toBe("following");
   });
 
-  it("returns to the exact thread a conversation link names, in either mode", async () => {
+  it("starts, after the update, on the chat of the tab in view and not on the old linked one", async () => {
+    localStorage.setItem("redline.browser.linkedMode", "true");
+    localStorage.setItem("redline.browser.followByWorkspace", JSON.stringify({ regular: "linked" }));
+    await mount();
+    expect(conversation()).toBe("two");
+    await clickTab("one"); expect(conversation()).toBe("two");
+    for (const key of ["linkedMode", "followByWorkspace"]) expect(localStorage.getItem(`redline.browser.${key}`)).toBeNull();
+  });
+
+  it("keeps a chat on its tab, and a new one follows", async () => {
+    await mount();
+    await clickDock("Keep");
+    expect(conversation()).toBe("two");
+    await clickTab("one");
+    const following = conversation()!;
+    expect(following).toBe(currentChat());
+    expect(following).not.toBe("two");
+    await clickTab("two"); expect(conversation()).toBe("two");
+    // It survives a relaunch, and let go of, it is the one that follows.
+    await act(async () => root.render(null)); await mount();
+    expect(conversation()).toBe("two");
+    await clickDock("Keep");
+    await clickTab("one"); expect(conversation()).toBe("two");
+  });
+
+  it("shows a new chat from its first render, and the Chats list brings the old one back", async () => {
+    await mount();
+    mocks.chatRenders = [];
+    await clickDock("New chat");
+    const fresh = currentChat();
+    expect(conversation()).toBe(fresh);
+    expect(new Set(mocks.chatRenders)).toEqual(new Set([`current:${fresh}`]));
+    document.body.dataset.chat = "two";
+    await clickDock("Open chat"); expect(conversation()).toBe("two");
+    // One kept on another tab brings its tab forward.
+    await clickTab("one"); await clickDock("Keep"); await clickTab("two");
+    expect(conversation()).not.toBe("two");
+    await clickDock("Open chat"); expect(conversation()).toBe("two");
+    expect(host.querySelector('[role="tab"][aria-selected="true"]')!.getAttribute("data-tab-id")).toBe("t-one");
+    delete document.body.dataset.chat;
+  });
+
+  it("returns to the exact chat a conversation link names, its tab open or not", async () => {
     const open = (conversationId: string) => act(async () => { window.dispatchEvent(new CustomEvent("redline-open-conversation", { detail: { conversationKind: "browse", conversationId } })); });
-    linkedModeOn(); await mount();
-    const shared = conversation()!;
+    onChat("following"); await mount();
     await open("one"); expect(conversation()).toBe("one");
-    await open(shared); expect(conversation()).toBe(shared);
-    await clickDock("Mode toggle");
-    await open("two"); expect(conversation()).toBe("two");
-    await open(shared); expect(conversation()).toBe(shared);
+    expect(host.querySelector('[role="tab"][aria-selected="true"]')!.getAttribute("data-tab-id")).toBe("t-one");
+    await open("following"); expect(conversation()).toBe("following");
+    await open("closed"); expect(conversation()).toBe("closed");
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it("says so when a conversation link names a thread whose tab has closed", async () => {
-    await mount();
-    await act(async () => { window.dispatchEvent(new CustomEvent("redline-open-conversation", { detail: { conversationKind: "browse", conversationId: "closed" } })); });
-    expect(host.querySelector('[role="alert"]')?.textContent).toContain("This page conversation's tab is no longer open.");
-    expect(conversation()).toBe("two");
-  });
-
-  it("shows a shared chat on its own thread from its first render, never the tab's thread called shared", async () => {
-    await mount();
-    mocks.chatRenders = [];
-    await clickDock("Tab toggle");
-    const shared = sharedThread();
-    expect(conversation()).toBe(shared);
-    expect(new Set(mocks.chatRenders)).toEqual(new Set([`shared:${shared}`]));
-  });
-
-  it("advertises the shared thread to the dock while another panel is showing", async () => {
-    linkedModeOn();
+  it("advertises the chat and the page it is about to the dock while another panel is showing", async () => {
+    onChat("following");
     const onDockState = vi.fn();
     await mount({ dockPill: "cart", onDockState });
-    expect(onDockState).toHaveBeenLastCalledWith(expect.objectContaining({ browseId: sharedThread(), title: "Browser chat" }));
+    expect(onDockState).toHaveBeenLastCalledWith(expect.objectContaining({ browseId: "following", title: "two" }));
   });
 
-  it("finds the shared chat an older build saved, with its title and origin beside it", async () => {
-    linkedModeOn();
-    localStorage.setItem("redline.browser.followByWorkspace", JSON.stringify({ regular: { browseId: "kept", title: "Browser chat", originTabId: "t-one" }, m1: null }));
-    await mount();
-    expect(conversation()).toBe("kept");
-    expect(JSON.parse(localStorage.getItem("redline.browser.followByWorkspace")!)).toEqual({ regular: "kept" });
-  });
-
-  it("forgets the shared chat of a mission that no longer exists, and keeps a mosaic's until their list says", async () => {
-    linkedModeOn();
+  it("forgets the current chat of a mission that no longer exists, and keeps a mosaic's until their list says", async () => {
     mocks.mission = { missions: [{ missionId: "m-live", title: "Live" }] };
-    localStorage.setItem("redline.browser.followByWorkspace", JSON.stringify({ regular: "kept", "m-live": "a", "m-gone": "b", "mosaic:grid": "c" }));
+    localStorage.setItem(CURRENT_KEY, JSON.stringify({ regular: "following", "m-live": "a", "m-gone": "b", "mosaic:grid": "c" }));
     await mount();
-    expect(conversation()).toBe("kept");
-    expect(JSON.parse(localStorage.getItem("redline.browser.followByWorkspace")!)).toEqual({ regular: "kept", "m-live": "a", "mosaic:grid": "c" });
+    expect(conversation()).toBe("following");
+    expect(JSON.parse(localStorage.getItem(CURRENT_KEY)!)).toEqual({ regular: "following", "m-live": "a", "mosaic:grid": "c" });
   });
 
   it("opens a link from a reply beside the conversation, and selects a page that is already open", async () => {
@@ -306,7 +285,8 @@ describe("linked mode decides tab chat vs shared chat", () => {
     expect(dock.querySelector("[data-label]")!.getAttribute("data-label")).not.toBe("browser-t-two");
     document.body.dataset.link = "https://one.test";
     await clickDock("Reply link");
-    expect(conversation()).toBe("one");
+    expect(conversation()).toBe("two");
+    expect(dock.querySelector("[data-label]")!.getAttribute("data-label")).toBe("browser-t-one");
     expect(host.querySelectorAll('[role="tab"]')).toHaveLength(3);
     delete document.body.dataset.link;
   });
@@ -322,8 +302,7 @@ describe("linked mode decides tab chat vs shared chat", () => {
     expect(addFinding).toHaveBeenCalledWith({ body: "A finding", browseId: opened, sourceUrl: "https://three.test/", sourceTitle: "three.test" });
   });
 
-  it("pins an older shared-chat reply to the page its turn targeted, not the tab on screen now", async () => {
-    linkedModeOn();
+  it("pins an older reply to the page its turn targeted, not the tab on screen now", async () => {
     const addFinding = vi.fn(async () => true);
     mocks.mission = { activeMission: { missionId: "m1", title: "Rate limits" }, addFinding };
     await mount();
@@ -338,6 +317,75 @@ describe("linked mode decides tab chat vs shared chat", () => {
     await clickDock("Pin older reply");
     expect(addFinding).toHaveBeenLastCalledWith({ body: "An older finding", browseId: "gone", sourceUrl: null, sourceTitle: null });
     delete document.body.dataset.pinTarget;
+  });
+});
+
+describe("each page chat keeps its repo", () => {
+  /** `browse_thread_project` for the chats that keep one. */
+  const saved = (repos: Record<string, { path: string | null }>) => {
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: { browseId: string }) => command === "browse_thread_project" ? repos[args.browseId] ?? null : base(command, args));
+  };
+  const sets = () => mocks.invoke.mock.calls.filter(([command]) => command === "browse_thread_set_project").map(([, args]) => args);
+
+  it("stays in its own repo on every tab, whatever session opened them, and says so to the app", async () => {
+    onChat("following"); saved({ following: { path: "/w/atlas" } });
+    const onPageContext = vi.fn();
+    await mount({ projectDir: "/w/tray", onPageContext });
+    for (const id of ["one", "two"]) { await clickTab(id); expect(repo()).toBe("/w/atlas"); }
+    expect(onPageContext).toHaveBeenLastCalledWith(expect.objectContaining({ url: "https://two.test", saved: { path: "/w/atlas" } }));
+    // Its own "No repo" is an answer too, not a gap for the tab to fill.
+    document.body.dataset.repo = "";
+    await clickDock("Pick repo");
+    expect(repo()).toBe("No repo");
+    expect(onPageContext).toHaveBeenLastCalledWith(expect.objectContaining({ saved: { path: null } }));
+    expect(sets()).toEqual([{ browseId: "following", projectPath: null }]);
+  });
+
+  it("is in the tab's repo until its first message settles it", async () => {
+    await mount({ projectDir: "/w/tray" });
+    expect(repo()).toBe("/w/tray");
+    await mount({ projectDir: "/w/atlas" });
+    expect(repo()).toBe("/w/atlas");
+    await clickDock("First message");
+    await mount({ projectDir: "/w/tray" });
+    expect(repo()).toBe("/w/atlas");
+    // A new chat stays in it.
+    await clickDock("New chat");
+    expect(repo()).toBe("/w/atlas");
+    expect(sets()).toEqual([{ browseId: currentChat(), projectPath: "/w/atlas" }]);
+    // So does the one that follows once this one is kept.
+    await clickDock("Keep"); await clickTab("one");
+    expect(conversation()).toBe(currentChat());
+    expect(repo()).toBe("/w/atlas");
+  });
+
+  it("puts the old repo back and says why when a move is refused", async () => {
+    saved({ two: { path: "/w/atlas" } });
+    const base = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command: string, args: unknown) => command === "browse_thread_set_project" ? Promise.reject("Wait for this reply to finish before changing the repo") : base(command, args));
+    await mount();
+    document.body.dataset.repo = "/w/tray";
+    await clickDock("Pick repo"); await settle();
+    delete document.body.dataset.repo;
+    expect(repo()).toBe("/w/atlas");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Wait for this reply to finish");
+  });
+
+  it("is in the repo it was launched for, in a new chat when the current one is in another", async () => {
+    onChat("following"); saved({ following: { path: "/w/tray" } });
+    await mount({ openRequest: { url: "https://docs.test", nonce: 1, repo: "/w/atlas" } });
+    const launched = conversation()!;
+    expect(launched).not.toBe("following");
+    expect(repo()).toBe("/w/atlas");
+    // Asked for again, it goes on.
+    await mount({ openRequest: { url: "https://docs.test/more", nonce: 2, repo: "/w/atlas" } });
+    expect(conversation()).toBe(launched);
+    await clickTab("one"); expect(repo()).toBe("/w/atlas");
+    // A search carries its repo to its own new chat, "No repo" included.
+    await mount({ openRequest: { url: "https://search.test/?q=a", nonce: 3, chat: { text: "Find a" }, repo: null } });
+    expect(conversation()).not.toBe(launched);
+    expect(repo()).toBe("No repo");
   });
 });
 
@@ -391,8 +439,7 @@ describe("plan Search", () => {
   const url = "https://search.test/?q=token+bucket";
   const search = (nonce: number) => ({ url, nonce, chat: { text: "Research token buckets", autoSend: true } });
   const tabCount = () => host.querySelectorAll('[role="tab"]').length;
-  it.each([true, false])("opens a fresh tab with its own thread every time (linked mode %s)", async (linked) => {
-    if (linked) linkedModeOn();
+  it("opens a fresh tab with a new chat every time, which then follows", async () => {
     const onOpenRequestConsumed = vi.fn();
     await mount({ onOpenRequestConsumed });
     const before = conversation();
@@ -400,8 +447,8 @@ describe("plan Search", () => {
     const first = onOpenRequestConsumed.mock.lastCall![0] as string;
     expect(first).not.toBe(before);
     expect(tabCount()).toBe(3);
-    // The research turn is seeded into the new tab's own thread — the one the
-    // research comment links to.
+    // The research turn is seeded into the new chat — the one the research
+    // comment links to.
     expect(conversation()).toBe(first);
     expect(dock.querySelector(`[data-conversation="${first}"]`)!.getAttribute("data-seed")).toBe("Research token buckets");
     expect(dock.querySelector(`[data-conversation="${first}"]`)!.getAttribute("data-seed-source")).toBe("plan-search");
@@ -410,18 +457,22 @@ describe("plan Search", () => {
     expect(second).not.toBe(first);
     expect(tabCount()).toBe(4);
     expect(conversation()).toBe(second);
-    // "View result" brings the first search's own thread back, not the shared one.
+    // "View result" brings the first search's chat back.
     await mount({ onOpenRequestConsumed, openRequest: { url, nonce: 3, focusBrowseId: first } });
     expect(conversation()).toBe(first);
     expect(tabCount()).toBe(4);
-    // The Front Door's quiet reopen leaves the choice to linked mode.
+    // The Front Door's quiet reopen brings only the page.
     await mount({ onOpenRequestConsumed, openRequest: { url, nonce: 4, focusBrowseId: second, quiet: true } });
-    expect(conversation()).toBe(linked ? sharedThread() : second);
+    expect(conversation()).toBe(first);
+    expect(dock.querySelector("[data-label]")!.getAttribute("data-label")).toBe(`browser-t-${second}`);
+    // One whose tab has closed still opens, on a fresh tab of its page.
+    await mount({ onOpenRequestConsumed, openRequest: { url: "https://closed.test", nonce: 5, focusBrowseId: "closed" } });
+    expect(conversation()).toBe("closed");
   });
   it("waits for the restored pages when the search is what first opens the browser", async () => {
     // The pane mounts with the request, and the saved workspace swaps in
     // after it — the search's tab must land in that set, not before it.
-    linkedModeOn();
+    onChat("following");
     const onOpenRequestConsumed = vi.fn();
     await mount({ onOpenRequestConsumed, openRequest: search(1) });
     const browseId = onOpenRequestConsumed.mock.lastCall![0] as string;
@@ -649,12 +700,12 @@ it("an inspector click immediately opens chat with the element attached", async 
 
 it("reveals page chat before an element or text action seeds its composer", async () => {
   localStorage.setItem("redline.browser.selectedDiscussion", JSON.stringify({ regular: true }));
-  linkedModeOn(); await mount();
+  onChat("following"); await mount();
   await event("browser-page-event", { label: "browser-t-two", kind: "selection", value: { id: 1, action: "ask", text: "Selected evidence", url: "https://two.test", title: "two" } });
   expect(dock.querySelector("[data-selected-discussion]")).toBeNull();
   const chat = dock.querySelector<HTMLElement>("[data-conversation]")!;
   expect(chat.parentElement!.style.display).not.toBe("none");
-  expect(chat.getAttribute("data-conversation")).toBe(sharedThread());
+  expect(chat.getAttribute("data-conversation")).toBe("following");
 });
 
 describe("mosaics", () => {
@@ -677,25 +728,23 @@ describe("mosaics", () => {
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent?.startsWith("Stock News"))!.click());
   }
   const stageSections = () => [...host.querySelectorAll("section")].map((section) => section.getAttribute("aria-label"));
-  const followed = () => JSON.parse(localStorage.getItem("redline.browser.followByWorkspace")!) as Record<string, string>;
+  const followed = () => JSON.parse(localStorage.getItem(CURRENT_KEY)!) as Record<string, string>;
   async function openManager() {
     await act(async () => (host.querySelector('[aria-label="Page menu"]') as HTMLButtonElement).click());
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((item) => item.textContent === "Mosaics…")!.click());
     await settle();
   }
 
-  it("forgets a deleted mosaic's shared chat once the manager reads their list", async () => {
-    linkedModeOn();
-    localStorage.setItem("redline.browser.followByWorkspace", JSON.stringify({ regular: "kept", "mosaic:news": "news-chat", "mosaic:gone": "gone-chat" }));
+  it("forgets a deleted mosaic's current chat once the manager reads their list", async () => {
+    localStorage.setItem(CURRENT_KEY, JSON.stringify({ regular: "kept", "mosaic:news": "news-chat", "mosaic:gone": "gone-chat" }));
     await mount();
     expect(followed()["mosaic:gone"]).toBe("gone-chat");
     await openManager();
     expect(followed()).toEqual({ regular: "kept", "mosaic:news": "news-chat" });
   });
 
-  it("keeps every mosaic's shared chat when their list fails to load", async () => {
-    linkedModeOn();
-    localStorage.setItem("redline.browser.followByWorkspace", JSON.stringify({ regular: "kept", "mosaic:news": "news-chat" }));
+  it("keeps every mosaic's current chat when their list fails to load", async () => {
+    localStorage.setItem(CURRENT_KEY, JSON.stringify({ regular: "kept", "mosaic:news": "news-chat" }));
     const base = mocks.invoke.getMockImplementation()!;
     mocks.invoke.mockImplementation(async (command: string, args: { label: string }) => command === "browser_workspace_list" ? Promise.reject(new Error("offline")) : base(command, args));
     await mount();
@@ -705,7 +754,6 @@ describe("mosaics", () => {
   });
 
   it("keeps a mosaic saved after its list loaded when the pane next renders", async () => {
-    linkedModeOn();
     // What the pane saves is what it loads back.
     const saved = new Map<string, unknown>();
     mocks.save.mockImplementation(async (id: string, body: unknown) => { saved.set(id, body); });
@@ -867,12 +915,13 @@ describe("native lifecycle recovery", () => {
 
 describe("the design's pane (RLPaneBrowser)", () => {
   const activeTab = () => host.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')!;
-  it("Agent search on the new tab opens the search there and sends the query as that tab's own page-chat turn", async () => {
-    linkedModeOn();
+  it("Agent search on the new tab opens the search there and sends the query as a new chat's first turn", async () => {
+    onChat("following");
     await mount();
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="New tab"]')!.click());
     await settle();
-    const tabId = activeTab().dataset.tabId!, browseId = tabId.replace(/^t-/, "");
+    const tabId = activeTab().dataset.tabId!;
+    expect(conversation()).toBe("following");
     const input = host.querySelector<HTMLInputElement>('[aria-label="Address, or something to find"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "portable-pty resize race");
@@ -882,8 +931,9 @@ describe("the design's pane (RLPaneBrowser)", () => {
     await settle();
     expect(activeTab().dataset.tabId).toBe(tabId);
     expect(host.querySelector<HTMLInputElement>('[aria-label="Address or search"]')!.value).toBe("https://www.google.com/search?q=portable-pty%20resize%20race");
-    // Its own thread, not the linked one.
-    expect(conversation()).toBe(browseId);
+    // A new chat, which then follows.
+    expect(conversation()).toBe(currentChat());
+    expect(conversation()).not.toBe("following");
     expect(dock.querySelector("[data-seed]")!.getAttribute("data-seed")).toMatch(/^Find the best page for: portable-pty resize race/);
     expect(dock.querySelector("[data-seed]")!.getAttribute("data-seed-source")).toBe("plan-search");
   });

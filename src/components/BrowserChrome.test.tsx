@@ -153,19 +153,13 @@ describe("the address bar per the design", () => {
     expect(chat.getAttribute("aria-pressed")).toBe("true");
   });
 
-  it("puts Research missions and One discussion across tabs in the page menu", async () => {
+  it("puts Research missions in the page menu", async () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
-    const onResearch = vi.fn(), onToggleLinked = vi.fn();
-    await render({ menuOpen: true, onResearch, linked: true, onToggleLinked });
+    const onResearch = vi.fn();
+    await render({ menuOpen: true, onResearch });
     const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Page menu"] button')];
     const research = items.find((b) => b.textContent === "Research missions…")!;
-    const linked = items.find((b) => b.textContent?.startsWith("One discussion across tabs"))!;
-    expect(linked.getAttribute("role")).toBe("menuitemradio");
-    expect(linked.getAttribute("aria-checked")).toBe("true");
     await act(async () => research.click()); expect(onResearch).toHaveBeenCalledOnce();
-    await render({ menuOpen: true, onResearch, linked: true, onToggleLinked });
-    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')].find((b) => b.textContent?.startsWith("One discussion"))!.click());
-    expect(onToggleLinked).toHaveBeenCalledOnce();
   });
 });
 

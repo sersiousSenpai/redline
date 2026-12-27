@@ -7,12 +7,11 @@ import {
   ListTodo,
   MoreHorizontal,
   Pin,
-  X,
 } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { captureSnapshotOrCached } from "../lib/domSnapshot";
-import { contextLine, type ResolvedConversation, type WorkspaceKey } from "../lib/browserChat/scope";
+import type { ResolvedConversation, WorkspaceKey } from "../lib/browserChat/scope";
 import { composerModel, needsSnapshot, replyActions, seedPolicy, turnEnvelope, type ReplyAction, type SeedSource } from "../lib/browserChat/turn";
 import {
   attachmentBody,
@@ -27,7 +26,7 @@ import type { BrowseMessage } from "../types";
 import { useAgentTurn } from "../hooks/useAgentTurn";
 import type { RunningPageAction } from "../hooks/usePageActions";
 import { useStickToBottom } from "../hooks/useStickToBottom";
-import { useSharedDraft } from "../hooks/useSharedDraft";
+import { readSharedDraft, useSharedDraft, writeSharedDraft } from "../hooks/useSharedDraft";
 import { useRoomHeight } from "../hooks/useRoomHeight";
 import { useChatFiles } from "../hooks/useChatFiles";
 import { isPicture, pictureSize } from "../lib/pictures";
@@ -37,6 +36,8 @@ import { ReplyBlock, UserTurn } from "./ReplyBlock";
 import { ThreadMeterStrip } from "./TurnFooter";
 import { contextResets, type Activity, type TurnMeter } from "../lib/turnMeter";
 import { BrowserMenuItem, BrowserPopover } from "./BrowserSurfaces";
+import { BrowserChatHeader, type ChatPlaces } from "./BrowserChatHeader";
+import type { ProjectOption } from "./ProjectPicker";
 import { BrowseHarnessChip, useBrowseHarness } from "./BrowseHarnessChip";
 import { BrowserChatComposer } from "./BrowserChatComposer";
 import { EmptyChat, StatusRail, TurnContext, useTaskListPeek, WorkRows, type RailMission, type RailTray } from "./BrowserChatParts";
@@ -55,8 +56,12 @@ interface BrowserChatProps {
   /** BrowserPane's workspace. A turn is captured under it as a mission, or as
    *  no mission for regular browsing and a Mosaic (BC-13). */
   workspace: WorkspaceKey;
-  /** Working dir for the agent (scopes Read/Grep/Glob); `$HOME` when null. */
-  projectDir?: string | null;
+  /** The repo this chat works in, as its chip shows it and its first message
+   *  settles it (BC-43); undefined while that is being read. */
+  repo?: { path: string | null };
+  projectOptions: ProjectOption[];
+  onRepo: (path: string | null) => void;
+  onRepoSettled: (browseId: string, path: string | null) => void;
   /** Close the discussion panel (the thread itself is kept). */
   onClose: () => void;
   /** Open an http(s) link the user clicked in a reply as a Redline browser tab,
@@ -81,12 +86,12 @@ interface BrowserChatProps {
    *  BrowserPane and `consumeSeed` on the Front Door. */
   seed?: { text: string; nonce: number; source: SeedSource } | null;
   onSeedConsumed?: () => void;
-  /** Swap to the other kind of chat on this tab, until it is switched away. */
-  onToggleTabChat?: () => void;
-  /** On: new tabs and tab switches stay in the shared chat. Off: each tab
-   *  opens its own. */
-  linkedMode?: boolean;
-  onToggleLinkedMode?: () => void;
+  /** The ways out of the chat that follows you, from its header (BC-3,
+   *  BC-42), and where the listed ones are. */
+  onNewChat: () => void;
+  onOpenChat: (browseId: string) => void;
+  onToggleKept: () => void;
+  places: ChatPlaces;
   onResearch?: () => void;
   /** Page actions in flight, by the page's label: the live line names the one
    *  on this turn's page ("Clicking · tab 2", BC-41). */
@@ -158,23 +163,27 @@ function queuedText(body: string): string {
 const typingIn = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 
 /** A discussion with a browse agent that can see and drive the active browser
- *  tab, keyed by a per-tab `browseId` rather than a comment. Laid out the way
- *  an agent-IDE chat panel is: a one-row header, the thread (the user's
- *  messages as cards, replies as prose with their work rows under them), a
- *  rail of live state, and one composer capsule. */
+ *  tab, keyed by its own `browseId` rather than a comment. Laid out the way
+ *  an agent-IDE chat panel is: a header (which chat, which page, which repo),
+ *  the thread (the user's messages as cards, replies as prose with their work
+ *  rows under them), a rail of live state, and one composer capsule. */
 export const BrowserChat = memo(function BrowserChat({
   conversation,
   workspace,
-  projectDir,
+  repo,
+  projectOptions,
+  onRepo,
+  onRepoSettled,
   onClose,
   onOpenLink,
   onAddToMission,
   onAddToCart,
   seed,
   onSeedConsumed,
-  onToggleTabChat,
-  linkedMode = false,
-  onToggleLinkedMode,
+  onNewChat,
+  onOpenChat,
+  onToggleKept,
+  places,
   onResearch,
   pageActions,
   onPickElement,
@@ -216,6 +225,8 @@ export const BrowserChat = memo(function BrowserChat({
   const lastGroundedLabel = useRef<string | null>(null);
   // This chat's provider/model/effort, which the next turn reads at start.
   const harness = useBrowseHarness(browseId);
+  // Moved to another repo, the agent starts over there and has seen no page.
+  useEffect(() => { lastGroundedLabel.current = null; }, [repo?.path]);
   const agent = backendLabel(harness.pick.backend);
   // Who each send ran on and the page it was sent against, read as it went
   // out: a pick changed while a reply streams applies to the next message,
@@ -270,7 +281,7 @@ export const BrowserChat = memo(function BrowserChat({
         const snapshot = needsSnapshot(target, { lastReplyBackend: lastReplyBackend(messages), runsOn, lastGroundedLabel: lastGroundedLabel.current })
           ? await captureSnapshotOrCached(target.targetLabel)
           : undefined;
-        const args = { ...turnEnvelope(target, workspace, text, projectDir ?? null, snapshot) };
+        const args = { ...turnEnvelope(target, workspace, text, repo?.path ?? null, snapshot) };
         builtFor.current.set(args, sent);
         return args;
       },
@@ -289,6 +300,7 @@ export const BrowserChat = memo(function BrowserChat({
       // The backend has the turn, so the page it carried is grounded.
       onSent: (args, outcome) => {
         if ("snapshot" in args) lastGroundedLabel.current = String(args.targetLabel);
+        if (repo) onRepoSettled(browseId, args.repo as string | null);
         const sent = builtFor.current.get(args);
         if (sent && outcome?.messageId) sentFor.current.set(outcome.messageId, sent);
       },
@@ -353,8 +365,9 @@ export const BrowserChat = memo(function BrowserChat({
     // An auto-send seed waits for the thread to finish restoring: sending into
     // a not-yet-loaded thread races the restore. Holding it costs nothing —
     // this effect re-runs the moment `loaded` flips, and the seed is untouched
-    // until then (so a remount can't lose it either).
-    if (policy.autoSend && !loaded) return;
+    // until then (so a remount can't lose it either). It waits for the chat's
+    // repo as well, which its first message settles.
+    if (policy.autoSend && !(loaded && repo)) return;
     lastSeedRef.current = seed.nonce;
     if (policy.autoSend) {
       // The draft is deliberately untouched: whatever they were half-typing is
@@ -383,7 +396,7 @@ export const BrowserChat = memo(function BrowserChat({
       el.setSelectionRange(el.value.length, el.value.length);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seed, loaded]);
+  }, [seed, loaded, !repo]);
 
   // Stable, so a settled message sits out every render that isn't about it:
   // a stream delta re-renders the live reply, never the transcript.
@@ -422,6 +435,18 @@ export const BrowserChat = memo(function BrowserChat({
     harness.forget();
     setDraft("");
     setChips(() => []);
+  }
+
+  /** Another chat from the list. What was typed into one nothing was said in
+   *  yet goes along: that one is not in the list to come back to. */
+  function openChat(id: string) {
+    if (!messages.length) for (const part of ["Draft", "Chips"]) {
+      const from = `rl.chat${part}.browse.${browseId}`, to = `rl.chat${part}.browse.${id}`;
+      if (readSharedDraft(to)) continue;
+      writeSharedDraft(to, readSharedDraft(from));
+      writeSharedDraft(from, "");
+    }
+    onOpenChat(id);
   }
 
   // Speaking into the box is one press away: the mic is the round button's
@@ -478,9 +503,6 @@ export const BrowserChat = memo(function BrowserChat({
 
   const tasks = useTaskListPeek(workspace, taskList?.nonce ?? 0);
   const model = composerModel({ phase: status, queued: queue.length, draft, chips: chips.length, listening: dictation.listening });
-  // What the header says the chat follows: the page, and the kind of chat
-  // only when it is the exception (BC-3, BC-5).
-  const context = contextLine(conversation);
 
   return (
     <ConversationSourceContext.Provider value={{ conversationKind: "browse", conversationId: browseId, messages }}>
@@ -508,24 +530,15 @@ export const BrowserChat = memo(function BrowserChat({
         }
       }}
     >
-      {/* One row: what the chat follows, linked mode, ⋯ and ×. No other
-          header buttons (BC-36); the model lives in the composer. */}
-      <div className="rb-thread-tools" data-browser-chat-header>
-        <div className="rb-thread-context rb-chat-title" title={(context.length ? context : [conversation.title]).join(" · ")}>
-          {(context.length ? context : [conversation.title]).map((part) => <span key={part}>{part}</span>)}
-        </div>
-        {onToggleLinkedMode && <button type="button" className="rb-icon-button" aria-label="Linked mode" aria-pressed={linkedMode} onClick={onToggleLinkedMode}
-          title={linkedMode
-            ? "Linked mode on — new tabs and tab switches stay in the shared chat. Click to give each tab its own chat."
-            : "Linked mode off — each tab opens its own chat. Click to share one chat across tabs."}>{linkedMode ? "🔗" : "⛓️‍💥"}</button>}
+      {/* No other header buttons (BC-36); the model lives in the composer. */}
+      <BrowserChatHeader conversation={conversation} opening={loaded ? messages.find((m) => m.role === "user")?.body : null}
+        repo={repo} projectOptions={projectOptions} onRepo={onRepo} places={places}
+        // A chat nothing was said in is already a new one.
+        onNewChat={() => { if (messages.length) onNewChat(); }} onOpenChat={openChat} onToggleKept={onToggleKept} onClose={onClose}>
         <button ref={moreRef} type="button" className="rb-icon-button" aria-label="Conversation actions" aria-haspopup="menu" aria-expanded={conversationPanel === "menu"}
           onClick={() => setConversationPanel((panel) => panel === "menu" ? null : "menu")}><MoreHorizontal size={17} /></button>
-        <button type="button" className="rb-icon-button" aria-label="Close discussion" onClick={onClose}><X size={16} /></button>
-      </div>
+      </BrowserChatHeader>
       {conversationPanel === "menu" && <BrowserPopover anchor={moreRef} title="Conversation actions" onClose={() => setConversationPanel(null)}>
-        {onToggleTabChat && <BrowserMenuItem onClick={() => { setConversationPanel(null); onToggleTabChat(); }}>
-          {conversation.kind === "shared" ? "Open this tab’s own chat" : "Open the shared chat"}
-        </BrowserMenuItem>}
         <BrowserMenuItem onClick={() => { setConversationPanel(null); onResearch?.(); }}>Start a research mission</BrowserMenuItem>
         <div className="rb-menu-item" role="group" aria-label="Text size"><span className="rb-menu-label">Text size</span>
           <button type="button" className="rb-button" aria-label="Smaller text" disabled={zoom <= 0.8} onClick={() => adjustZoom(-0.1)}>A−</button>

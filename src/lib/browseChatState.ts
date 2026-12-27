@@ -81,8 +81,8 @@ export function withChatPatch(
 
 /** Serializable dock identities. BrowserPane owns and portals the panels. */
 export interface BrowserDockState {
-  /** The page conversation the pane resolves (`dockDescriptor`): a tab's own
-   *  thread, or the workspace's shared one, whether or not the column shows it. */
+  /** The page conversation the pane resolves (`dockDescriptor`), whether or
+   *  not the column shows it, and the title of the page it is about. */
   browseId: string | null;
   title: string | null;
   /** The active tab's remembered pill, so the dock can lead with it. */
@@ -98,23 +98,18 @@ export function migrateChatPill(pill: unknown): ChatPill {
   return pill === "list" || pill === "cart" ? "cart" : pill === "mission" ? "mission" : "page";
 }
 
-/** Linked mode, the global preference (BC-2): JSON `true` or `false`. */
-export const LINKED_MODE_KEY = "redline.browser.linkedMode";
-/** Each workspace's shared chat (BC-4), as `{ [workspace]: browseId }`. */
-export const SHARED_CHATS_KEY = "redline.browser.followByWorkspace";
+/** Each workspace's current chat (BC-4), as `{ [workspace]: chat }`. */
+export const CURRENT_CHATS_KEY = "redline.browser.currentChats";
+/** The chats kept on a tab (BC-3), as `{ [browseId]: chat }`. */
+export const KEPT_CHATS_KEY = "redline.browser.keptChats";
+/** What linked mode kept, before one chat followed by default (BC-R7). Never
+ *  read again: its shared chats are in the Chats list like any other. */
+export const RETIRED_CHAT_KEYS = ["redline.browser.linkedMode", "redline.browser.followByWorkspace"];
 
-/** Each workspace's shared chat, read back from storage. Builds before 10/10
- *  wrote `{ browseId, title, originTabId }` per workspace, and null for one
- *  whose chat went into a mission; only the thread id was ever read, so that
- *  is all that survives the read. Anything else is dropped, never trusted. */
-export function readSharedChats(raw: unknown): Record<string, string> {
+/** A stored map of chat ids. Anything else is dropped, never trusted. */
+export function readChatIds(raw: unknown): Record<string, string> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const chats: Record<string, string> = {};
-  for (const [workspace, value] of Object.entries(raw)) {
-    const id = typeof value === "string" ? value : (value as { browseId?: unknown } | null)?.browseId;
-    if (typeof id === "string" && id) chats[workspace] = id;
-  }
-  return chats;
+  return Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, string] => typeof entry[1] === "string" && !!entry[1]));
 }
 
 /** Shortcut origin must belong to this workspace. */

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
 import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { ArrowLeft, ArrowRight, Columns2, Copy, Download, Globe, Grid3x3, Link2, Lock, MessageSquare, MoreHorizontal, Palette, Printer, RotateCw, Scan, Search, Settings2, Star, Target, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Columns2, Copy, Download, Globe, Grid3x3, Lock, MessageSquare, MoreHorizontal, Palette, Printer, RotateCw, Scan, Search, Settings2, Star, Target, X } from "lucide-react";
 import { BrowserMenuItem, BrowserPopover } from "./BrowserSurfaces";
 import type { TilePage } from "./BrowserTileStage";
 
@@ -26,8 +26,6 @@ interface Props {
   newTab?: boolean;
   /** Research missions (🎯): the pane's own entry, beside the page chat's. */
   onResearch?: () => void;
-  /** One discussion across tabs (🔗), when the page chat can be linked. */
-  linked?: boolean; onToggleLinked?: () => void;
   /** The ports the Localhost scan lists as running dev servers: the address
    *  wears "dev server" only for one of them, never for any loopback port
    *  (127.0.0.1:1 refused the connection and still read as a dev server). */
@@ -129,7 +127,6 @@ export function BrowserChrome(props: Props) {
       <BrowserMenuItem icon={<Columns2 size={16}/>} onClick={act(props.onArrange)}>Arrange pages…</BrowserMenuItem>
       <BrowserMenuItem icon={<Grid3x3 size={16}/>} onClick={act(props.onMosaics)}>Mosaics…</BrowserMenuItem>
       {props.onResearch && <BrowserMenuItem icon={<Target size={16}/>} onClick={act(props.onResearch)}>Research missions…</BrowserMenuItem>}
-      {props.onToggleLinked && <BrowserMenuItem icon={<Link2 size={16}/>} selected={!!props.linked} onClick={act(props.onToggleLinked)}>One discussion across tabs</BrowserMenuItem>}
       <div className="rb-menu-rule"/>
       <BrowserMenuItem icon={<Star size={16}/>} onClick={act(props.onBookmarks)}>Bookmarks…</BrowserMenuItem>
       <BrowserMenuItem icon={<Palette size={16}/>} onClick={act(props.onAppearance)}>Page appearance…</BrowserMenuItem>

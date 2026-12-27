@@ -16,8 +16,8 @@ import contract from "./contract.json";
 // Each title starts with the rule it pins.
 
 const conv = (over: Partial<ResolvedConversation> = {}): ResolvedConversation => ({
-  kind: "tab", browseId: "one", title: "one.test", targetLabel: "browser-t-one", targetBrowseId: "one", targetTitle: "Docs", targetNumber: 1,
-  scope: "pinned-page", anchoredFrom: null, exception: false, ...over,
+  kind: "kept", browseId: "one", targetLabel: "browser-t-one", targetBrowseId: "one", targetTitle: "Docs", targetUrl: "https://one.test/docs", targetNumber: 1,
+  scope: "pinned-page", anchoredFrom: null, ...over,
 });
 
 describe("what rides a turn", () => {
@@ -26,10 +26,10 @@ describe("what rides a turn", () => {
     expect(capturedWorkspace("mosaic:grid")).toBe("regular");
     expect(capturedWorkspace("mission-123")).toBe("mission-123");
   });
-  it("BC-12 the envelope carries the captured target, scope and workspace", () => {
-    expect(turnEnvelope(conv({ kind: "shared", browseId: "s", scope: "following-tabs", targetLabel: "browser-t-two" }), "mosaic:grid", "hi", null))
-      .toEqual({ browseId: "s", text: "hi", targetLabel: "browser-t-two", followingTabs: true, workspaceId: "regular", cwd: null });
-    expect(turnEnvelope(conv(), "m1", "hi", "/repo", "SNAP")).toMatchObject({ followingTabs: false, workspaceId: "m1", snapshot: "SNAP" });
+  it("BC-12 BC-43 the envelope carries the captured page, scope, workspace and repo", () => {
+    expect(turnEnvelope(conv({ kind: "current", browseId: "s", scope: "following-tabs", targetLabel: "browser-t-two", targetNumber: 2 }), "mosaic:grid", "hi", null))
+      .toEqual({ browseId: "s", text: "hi", targetLabel: "browser-t-two", followingTabs: true, workspaceId: "regular", page: { number: 2, title: "Docs", url: "https://one.test/docs" }, repo: null });
+    expect(turnEnvelope(conv(), "m1", "hi", "/repo", "SNAP")).toMatchObject({ followingTabs: false, workspaceId: "m1", repo: "/repo", snapshot: "SNAP" });
   });
   it("BC-11 a snapshot rides until this provider has answered, and on every retarget", () => {
     const c = conv();

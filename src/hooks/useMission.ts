@@ -102,9 +102,9 @@ export function useMission() {
   );
 
   const deleteMission = useCallback(
-    async (missionId: string) => {
+    async (missionId: string, pageChats: { chats: string[]; inUse: string[] }) => {
       try {
-        await invoke("mission_delete", { missionId });
+        await invoke("mission_delete", { missionId, ...pageChats });
       } catch (e) { setError(`Could not delete the mission: ${String(e)}`); return; }
       if (activeMissionId === missionId) setActiveMissionId(null);
       await refreshMissions();
