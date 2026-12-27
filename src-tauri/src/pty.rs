@@ -168,7 +168,19 @@ impl Helpers {
         while primary.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));
         }
-        let fresh = Client::connect_or_spawn(cfg, crate::auth::daemon_token(), sink)?;
+        // The old helper lets go of the name just after it unlinks the socket.
+        // One started in between finds the name taken and leaves, so there is
+        // nothing to connect to yet: ask again until it has let go.
+        let token = crate::auth::daemon_token();
+        let fresh = loop {
+            match Client::connect_or_spawn(cfg, token, sink.clone()) {
+                Err(e) if Instant::now() < deadline => {
+                    tracing::debug!(error = %e, "the retiring terminal helper still holds the name");
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                answer => break answer?,
+            }
+        };
         if !fresh.current() {
             return Err(format!("a fresh terminal helper ({}) still can't take new terminals", fresh.welcome.build));
         }

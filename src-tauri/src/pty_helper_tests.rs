@@ -455,6 +455,29 @@ fn an_update_that_moves_the_helpers_bundle_aside_adopts_it_and_retires_it_never_
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// On a busy Mac the first connection can land before a new helper has
+/// accepted anything, and the kernel then names the parent that opened the
+/// socket, already gone. That helper was retired as an old build, and so was
+/// the one started in its place.
+#[test]
+fn a_new_helper_taken_for_its_exited_parent_still_takes_terminals() {
+    let Some(rig) = Rig::new("parent") else { return };
+    rig.client();
+    let cfg = rig.state.helpers.cfg.clone().unwrap();
+    let mut parent = std::process::Command::new("/usr/bin/true").spawn().unwrap();
+    let pid = parent.id() as i32;
+    parent.wait().unwrap();
+    assert!(redline_ptyd::peer::pid_path(pid).is_none(), "gone, so the kernel has no path for it");
+    let connect = |ours: &std::path::Path| {
+        let stream = redline_ptyd::sock::connect(&cfg.dir, &cfg.sock).unwrap();
+        let secret = redline_ptyd::sock::secret(&cfg.dir).unwrap();
+        let who = redline_ptyd::peer::HelperPeer { pid, exe: None };
+        Client::handshake(stream, crate::auth::daemon_token(), &secret, who, ours, Arc::new(|_| {})).unwrap()
+    };
+    assert!(connect(&cfg.exe).current());
+    assert!(!connect(std::path::Path::new("/Applications/Other.app/Contents/MacOS/redline-ptyd")).current(), "another build's helper is still told apart");
+}
+
 #[test]
 fn two_terminals_opening_at_once_share_one_helper_and_lose_nothing() {
     let Some(rig) = Rig::new("race") else { return };

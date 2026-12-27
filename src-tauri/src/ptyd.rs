@@ -268,8 +268,7 @@ impl Client {
         let stream = sock::connect(&cfg.dir, &cfg.sock).map_err(|e| format!("connect {}: {e}", cfg.sock))?;
         let who = peer::check_helper(stream.as_raw_fd()).map_err(|e| format!("peer check: {e}"))?;
         let secret = sock::secret(&cfg.dir).map_err(|e| format!("peer check: the helper secret: {e}"))?;
-        let same_binary = who.runs_from(&cfg.exe);
-        Self::handshake(stream, token, &secret, who, same_binary, sink)
+        Self::handshake(stream, token, &secret, who, &cfg.exe, sink)
     }
 
     /// Usable for new terminals by this app: our frame set and caps, and our
@@ -303,12 +302,12 @@ impl Client {
         Ok(client)
     }
 
-    fn handshake(
+    pub(crate) fn handshake(
         mut stream: UnixStream,
         token: &str,
         secret: &[u8; proto::SECRET_LEN],
-        who: peer::HelperPeer,
-        same_binary: bool,
+        mut who: peer::HelperPeer,
+        ours: &Path,
         sink: Sink,
     ) -> Result<Arc<Self>, String> {
         sock::cloexec(stream.as_raw_fd()).map_err(|e| e.to_string())?;
@@ -342,6 +341,16 @@ impl Client {
             dec.feed(&buf[..n]);
         };
         stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+        // The kernel names whoever used the listening socket last. Until a new
+        // helper has accepted once, that is the parent that opened it and
+        // exited: no path, so it read as another build's and was retired, and
+        // no terminal could open. It has answered now, so it names itself. One
+        // whose bundle was deleted still has no path.
+        if who.exe.is_none() {
+            who.pid = welcome.pid as i32;
+            who.exe = peer::pid_path(who.pid);
+        }
+        let same_binary = who.runs_from(ours);
 
         let shared = Arc::new(Shared::default());
         shared.connected.store(true, Ordering::Release);
