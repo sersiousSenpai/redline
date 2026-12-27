@@ -30,6 +30,7 @@ import { useAgentTurn } from "../hooks/useAgentTurn";
 import type { RunningPageAction } from "../hooks/usePageActions";
 import { useStickToBottom } from "../hooks/useStickToBottom";
 import { useSharedDraft } from "../hooks/useSharedDraft";
+import { useRoomHeight } from "../hooks/useRoomHeight";
 import { useDictationComposer } from "../lib/dictationComposer";
 import { ReplyBlock, UserTurn } from "./ReplyBlock";
 import { ThreadMeterStrip } from "./TurnFooter";
@@ -212,6 +213,7 @@ export const BrowserChat = memo(function BrowserChat({
   const [attachError, setAttachError] = useState<string | null>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
+  useRoomHeight(frameRef);
 
   // The turn lifecycle — persisted thread, live stream, mid-turn remount
   // restore (partial text + spinner), self-heal — lives in the shared hook,
@@ -650,7 +652,6 @@ export const BrowserChat = memo(function BrowserChat({
       <div ref={capsuleRef} data-browser-chat-composer className="rb-composer shrink-0">
         <BrowserChatComposer
           taRef={composerRef}
-          frameRef={frameRef}
           draft={draft}
           setDraft={setDraft}
           chips={chips}

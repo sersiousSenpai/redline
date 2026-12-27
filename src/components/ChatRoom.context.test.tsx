@@ -27,18 +27,16 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("./MarkdownView", () => ({ MarkdownView: ({ body }: { body: string }) => <div>{body}</div> }));
 vi.mock("./StreamingText", () => ({ StreamingText: ({ text }: { text: string }) => <div>{text}</div> }));
-import { ChatRoom, type ChatRoomProps, type ChatWorkbenchComposer } from "./ChatRoom";
+import { ChatRoom, type ChatRoomProps } from "./ChatRoom";
 import { hasChildOverlay } from "./MonochatIsland";
 import { writeSharedDraft } from "../hooks/useSharedDraft";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root, host: HTMLDivElement;
-let workbench: ChatWorkbenchComposer | null = null;
 beforeEach(() => {
   localStorage.clear();
   listeners.clear();
   cfg.current = null;
-  workbench = null;
   turn.send.mockReset();
   turn.unqueue.mockReset();
   turn.queue = [];
@@ -51,23 +49,22 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 const DRAFT = "## Context — This draft\n\n# Warm chat\n\nKeep the session warm between turns.";
 
 async function render(props: Partial<ChatRoomProps> = {}, typed = "is this sound?") {
-  writeSharedDraft("test.chatComposer", typed);
+  writeSharedDraft("rl.chatDraft.chat-1", typed);
   await act(async () => root.render(<ChatRoom companionId="chat-1" cwd="/Users/me/redline" onSelectChat={() => {}} onEmpty={() => {}}
     onClose={() => {}}
-    composer={{ draftKey: "test.chatComposer", render: (_actions, wb) => { workbench = wb; return null; } }}
     {...props} />));
 }
 const lastSend = () => turn.send.mock.calls[turn.send.mock.calls.length - 1];
 /** Send what is in the composer, and return what the room handed the turn. */
 async function submit() {
-  await act(async () => workbench!.onSubmit());
+  await act(async () => host.querySelector<HTMLButtonElement>("[data-chat-composer] .rl-fd-go")!.click());
   const [text, opts] = lastSend();
   return { text: text as string, opts: opts as { localBody?: string; extra?: unknown } };
 }
 
 describe("chat context, out of band", () => {
   it("reads the card's chips per send and passes them as `context`, never in the bubble", async () => {
-    const contextFor = vi.fn(async () => ({ context: DRAFT }));
+    const contextFor = vi.fn(async (_backend: string) => ({ context: DRAFT }));
     await render({ contextFor });
     const { text, opts } = await submit();
     expect(opts.localBody).toBe("is this sound?");
@@ -76,6 +73,8 @@ describe("chat context, out of band", () => {
     expect(contextFor).not.toHaveBeenCalled();
     const args = await cfg.current!.buildSendArgs(text, opts.extra);
     expect(contextFor).toHaveBeenCalledTimes(1);
+    // Read for the harness this chat is on.
+    expect(contextFor).toHaveBeenCalledWith("claude-code");
     expect(args).toMatchObject({ companionId: "chat-1", text: "is this sound?", mode: "chat", context: DRAFT, contextAll: null });
   });
 

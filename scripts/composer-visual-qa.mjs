@@ -100,31 +100,31 @@ try {
           check(`${tag}: the composer is centred in the pane and pinned to its bottom`, await cdp.evaluate(`(() => { const p = document.querySelector('[data-qa-scene]').getBoundingClientRect(); const c = document.querySelector('[data-qa-scene] .rl-fd-island').getBoundingClientRect(); return Math.abs((c.left + c.right) / 2 - (p.left + p.right) / 2) < 1.5 && p.bottom - c.bottom <= 17; })()`));
           check(`${tag}: the mic is in view`, (await bounds("[data-qa-scene] .rl-fd-tool[title=Dictate]"))?.within);
           await screenshot(`chat-${tone}-${width}x${height}`);
-          await click("[data-qa-scene] .rl-chat-mode-chip");
-          check(`${tag}: the mode chip says it is expanded`, await cdp.evaluate("document.querySelector('.rl-chat-mode-chip').getAttribute('aria-expanded') === 'true'"));
+          await click("[data-qa-scene] .rl-composer-chip[data-chip=mode]");
+          check(`${tag}: the mode chip says it is expanded`, await cdp.evaluate("document.querySelector('.rl-composer-chip[data-chip=mode]').getAttribute('aria-expanded') === 'true'"));
           await menuChecks(tag, "the mode chip");
           await screenshot(`chat-${tone}-${width}x${height}-mode-menu`);
           // Arrow keys walk it; a pick applies and closes, focus back on the chip.
           await key("ArrowDown", "ArrowDown", 40);
           check(`${tag}: ↓ moves to the next row`, await cdp.evaluate(`document.activeElement?.textContent.startsWith('Plan')`));
           await cdp.call("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" }); await cdp.call("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 }); await settle();
-          check(`${tag}: picking Plan applies it and closes, the focus back on the chip`, await cdp.evaluate(`!${menu} && document.querySelector('.rl-chat-mode-chip').textContent.startsWith('Plan') && document.activeElement === document.querySelector('.rl-chat-mode-chip')`));
-          check(`${tag}: in Plan the harness chip joins the row`, await cdp.evaluate("[...document.querySelectorAll('[data-qa-scene] .rl-composer-chip')].some(c => /Claude/.test(c.textContent))"));
+          check(`${tag}: picking Plan applies it and closes, the focus back on the chip`, await cdp.evaluate(`!${menu} && document.querySelector('.rl-composer-chip[data-chip=mode]').textContent.startsWith('Plan') && document.activeElement === document.querySelector('.rl-composer-chip[data-chip=mode]')`));
+          check(`${tag}: the row is five controls: +, mode, model, mic, send`, await cdp.evaluate("document.querySelectorAll('[data-qa-scene] .rl-fd-tools button').length === 5 && /Claude/.test(document.querySelectorAll('[data-qa-scene] .rl-fd-tools button')[2].textContent)"));
           await screenshot(`chat-${tone}-${width}x${height}-plan`);
-          await click("[data-qa-scene] .rl-chat-mode-chip");
+          await click("[data-qa-scene] .rl-composer-chip[data-chip=mode]");
           await key("Escape", "Escape", 27);
-          check(`${tag}: Esc closes the mode menu, the focus back on the chip`, await cdp.evaluate(`!${menu} && document.activeElement === document.querySelector('.rl-chat-mode-chip')`));
+          check(`${tag}: Esc closes the mode menu, the focus back on the chip`, await cdp.evaluate(`!${menu} && document.activeElement === document.querySelector('.rl-composer-chip[data-chip=mode]')`));
           // Back to Chat for the next pass.
-          await click("[data-qa-scene] .rl-chat-mode-chip");
+          await click("[data-qa-scene] .rl-composer-chip[data-chip=mode]");
           await cdp.evaluate(`[...${menu}.querySelectorAll('[role=menuitemradio]')].find(b => b.textContent.startsWith('Chat')).click()`); await settle();
-          for (const [name, selector] of [["the project chip", "[data-qa-scene] .rl-composer-chip[data-chip=project]"], ["History", "[data-qa-scene] .rl-composer-chip[aria-label='Conversation history']"]]) {
-            if (!(await bounds(selector))) { check(`${tag}: ${name} is in the row`, false); continue; }
-            await click(selector); await menuChecks(tag, name);
+          // The conversation's own menus sit in its header, by the title.
+          for (const [name, selector] of [["the repo chip", "[data-qa-scene] [data-chat-toolbar] .rl-composer-chip[data-chip=project]"], ["the title's ⋯", "[data-qa-scene] [data-chat-toolbar] .rl-chat-title-menu"]]) {
+            if (!(await bounds(selector))) { check(`${tag}: ${name} is in the header`, false); continue; }
+            await click(selector);
+            check(`${tag}: ${name} opens portalled and on screen`, await cdp.evaluate(`(() => { const m = ${menu}; if (!m) return false; const r = m.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()`));
+            if (name !== "the repo chip") await screenshot(`chat-${tone}-${width}x${height}-title-menu`);
             await key("Escape", "Escape", 27);
           }
-          await click("[data-qa-scene] .rl-composer-chip[aria-label='Conversation actions']");
-          check(`${tag}: More opens portalled and on screen`, await cdp.evaluate(`(() => { const m = ${menu}; if (!m) return false; const r = m.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })()`));
-          await key("Escape", "Escape", 27);
         } else {
           check(`${tag}: the door keeps its fix-it chip in the row and no strip`, await cdp.evaluate("!!document.querySelector('[data-qa-scene] .rl-fd-setup') && !document.querySelector('[data-qa-scene] .rl-composer-notices')"));
           await screenshot(`door-${tone}-${width}x${height}`);
@@ -145,7 +145,7 @@ try {
     return cdp.evaluate(`(() => { const p = (sel, keys) => { const e = document.querySelector(sel); if (!e) return null; const s = getComputedStyle(e); return Object.fromEntries(keys.map(k => [k, s[k]])); };
       return { card: p('.rl-fd-island', ['borderRadius', 'paddingTop', 'paddingLeft', 'paddingBottom', 'backgroundColor', 'boxShadow']),
         input: p('.rl-fd-input', ['fontSize', 'lineHeight', 'paddingTop', 'paddingLeft', 'minHeight']),
-        chip: p('.rl-composer-chip[data-chip=project]', ['height', 'borderRadius', 'fontSize', 'backgroundColor', 'paddingLeft']),
+        chip: p('.rl-fd-tools .rl-composer-chip[data-chip=mode]', ['height', 'borderRadius', 'fontSize', 'backgroundColor', 'paddingLeft']),
         tool: p('.rl-fd-tool', ['width', 'height', 'borderRadius', 'backgroundColor']),
         go: p('.rl-fd-go', ['width', 'height', 'borderRadius']),
         gap: p('.rl-fd-tools', ['columnGap']) }; })()`);

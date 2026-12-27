@@ -2,7 +2,7 @@
 // Copyright 2026 Yusuf Al-Bazian
 import { useFileDropTarget } from "../hooks/useFileDropTarget";
 import { appendFileContext } from "../lib/fileDropPaths";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { DraftComment, ThreadMessage } from "../types";
 import { useAgentTurn } from "../hooks/useAgentTurn";
@@ -13,6 +13,7 @@ import { ReplyBlock, UserTurn } from "./ReplyBlock";
 import { SendStopButton, sendState } from "./SendStopButton";
 import { useMonochat } from "./MonochatContext";
 import { useSharedDraft } from "../hooks/useSharedDraft";
+import { growBox, useRoomHeight } from "../hooks/useRoomHeight";
 
 interface DrafterSidecarProps {
   draftId: string;
@@ -42,8 +43,11 @@ export function DrafterSidecar({
   onClose,
   embedded = false,
 }: DrafterSidecarProps) {
+  const roomRef = useRef<HTMLDivElement>(null);
+  useRoomHeight(roomRef);
   return (
     <div
+      ref={roomRef}
       className="flex h-full min-h-0 flex-col"
       style={{
         width: embedded ? "100%" : "300px",
@@ -207,6 +211,8 @@ export function DraftThread({ draftId, commentId }: { draftId: string; commentId
   const monochat = useMonochat();
   const [draft, setDraft] = useSharedDraft(`rl.draftThread.${draftId}.${commentId}`);
   const dropRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => growBox(boxRef.current), [draft]);
   useFileDropTarget(dropRef, paths => setDraft(current => appendFileContext(current, paths)));
 
   const turn = useAgentTurn<ThreadMessage>({
@@ -311,6 +317,7 @@ export function DraftThread({ draftId, commentId }: { draftId: string; commentId
       )}
       <div ref={dropRef} className="flex items-end gap-1">
         <textarea
+          ref={boxRef}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
@@ -321,7 +328,7 @@ export function DraftThread({ draftId, commentId }: { draftId: string; commentId
           }}
           placeholder="Ask about this part…"
           rows={1}
-          className="flex-1 rounded px-1.5 py-1"
+          className="rl-grow-box flex-1 rounded px-1.5 py-1"
           style={{
             fontSize: "11.5px",
             border: "1px solid var(--color-rule)",

@@ -31,7 +31,7 @@ async function render() { await act(async () => root.render(createElement(ChatRo
   companionId: "chat-1", onSelectChat: () => {}, onEmpty: () => {}, cwd: null,
   onClose: () => {},
 }))); }
-const primary = () => host.querySelector<HTMLButtonElement>("[data-chat-composer] .rl-send")!;
+const primary = () => host.querySelector<HTMLButtonElement>("[data-chat-composer] .rl-fd-go")!;
 describe("Chat room progress placement", () => {
   it("says what the turn is doing in the reply's tail and stops it from the composer's one button", async () => {
     await render();
@@ -45,19 +45,19 @@ describe("Chat room progress placement", () => {
     expect(host.querySelector("[data-streaming]")?.textContent).toContain("stored session counts");
     expect(tail()?.querySelector("[role=status]")?.textContent).toBe("Replying");
     // An empty box while the reply runs: the one button is Stop.
-    expect(primary().dataset.send).toBe("stop");
+    expect(primary().dataset.state).toBe("stop");
     expect(primary().disabled).toBe(false);
     await act(async () => primary().click());
     expect(cancel).toHaveBeenCalledOnce();
     // Text in the box makes it Queue, in the same slot, the field untouched.
     const field = host.querySelector("[data-chat-composer] textarea")!;
     await act(async () => writeSharedDraft("rl.chatDraft.chat-1", "and then?"));
-    expect(primary().dataset.send).toBe("queue");
+    expect(primary().dataset.state).toBe("queue");
     expect(host.querySelector("[data-chat-composer] textarea")).toBe(field);
     expect((field as HTMLTextAreaElement).disabled).toBe(false);
     turn.status = "idle";
     await render();
     expect(host.querySelector("[data-reply] [role=status]")).toBeNull();
-    expect(primary().dataset.send).toBe("send");
+    expect(primary().dataset.state).toBe("send");
   });
 });

@@ -264,7 +264,7 @@ describe("chat context wiring", () => {
     expect(start).toBeGreaterThan(-1);
     expect(app.match(/<CompanionRoom\b/g)).toHaveLength(2);
     const mount = app.slice(start, app.indexOf("/>", app.indexOf("onSeedConsumed=", start)));
-    expect(mount).toContain('contextFor={async () => chatAttachment(id, await gatherContext("chat"))}');
+    expect(mount).toContain('contextFor={async backend => chatAttachment(id, backend, await gatherContext("chat"))}');
     expect(mount).toContain("onContextLost={why => forgetSent(chatContextSent.current, id, why)}");
     expect(mount).toContain("seedContext={chatSeed?.companionId === id ? chatSeed.context : null}");
   });
@@ -274,7 +274,9 @@ describe("chat context wiring", () => {
     expect(fn).toBeGreaterThan(-1);
     const body = app.slice(fn, app.indexOf("const openChat", fn));
     expect(body).toContain('gatherContext("chat")');
-    expect(body).toContain("chatAttachment(chat.companionId, blocks)");
+    expect(body).toContain("chatAttachment(chat.companionId, frontDoorBackend.backend, blocks)");
+    // Its model goes with it: the door's next pick is not this chat's.
+    expect(body).toContain("localStorage.setItem(`rl.chatHarness.${chat.companionId}`, JSON.stringify(frontDoorBackend));");
     expect(body).toMatch(/setChatSeed\(\{[^}]*\bcontext \}\)/);
     // Out of band: the sentence the room sends is the one that was typed.
     expect(body).not.toContain("withContext(");
@@ -297,14 +299,20 @@ describe("the composer's sentence stays out of App", () => {
     expect(stateKeys).not.toContain("FRONT_DOOR_TEXT_KEY");
   });
 
-  it("hands neither composer a copy of it", () => {
+  it("hands the door no copy of it, and a chat none of the door's", () => {
     const door = app.slice(app.indexOf("const renderMonochatComposer"), app.indexOf("<MenuOverlayProvider"));
     expect(door).toContain("<FrontDoor");
     expect(door).not.toMatch(/\btext=\{/);
     expect(door).not.toContain("onTextChange");
-    // The room is told where the sentence lives instead.
-    const room = app.slice(app.indexOf("<CompanionRoom"), app.indexOf("harness={", app.indexOf("<CompanionRoom")));
-    expect(room).toContain("composer={{ draftKey: FRONT_DOOR_TEXT_KEY,");
+    // Each chat's box is its own: its words, files and model under its id.
+    const rooms = [...app.matchAll(/<CompanionRoom\b[\s\S]*?onSeedConsumed=/g)].map((m) => m[0]);
+    expect(rooms).toHaveLength(2);
+    for (const room of rooms) {
+      expect(room).toContain("{...chatComposer}");
+      expect(room).not.toMatch(/FRONT_DOOR_TEXT_KEY|frontDoorAttachments|frontDoorBackend/);
+    }
+    const chat = readFileSync(join(process.cwd(), "src/components/ChatRoom.tsx"), "utf8");
+    for (const key of ["rl.chatDraft.", "rl.chatFiles.", "rl.chatHarness.", "rl.chatMode."]) expect(chat).toContain(`\`${key}\${companionId}\``);
   });
 });
 
@@ -325,16 +333,16 @@ describe("the island never moves on its own", () => {
     expect(overlay).not.toContain("doorCompact");
   });
 
-  it("the island owns the door's caret on a summons, and a chat it holds takes it every time", () => {
+  it("the island owns the door's caret on a summons", () => {
     const door = app.slice(app.indexOf("const renderMonochatComposer"), app.indexOf("<MenuOverlayProvider"));
     // The door's composer never focuses itself: every summons puts the caret
     // in (D27 took the pill's quiet one) — the island decides, in one place.
-    expect(door).toContain('autoFocusOnShow={where === "chat" && !!chatPane}');
+    expect(door).toContain("autoFocusOnShow={false}");
     const island = readFileSync(join(process.cwd(), "src/components/MonochatIsland.tsx"), "utf8");
     expect(island).toMatch(/const field = composerIn\(body\.current\);\s*if \(field\) \{\s*field\.focus\(/);
     expect(island).not.toContain('"quiet"');
     // The type-to-start handoff is the door's alone.
-    expect(door).toContain('focusNonce={where === "door" ? frontDoorFocus : 0}');
+    expect(door).toContain("focusNonce={frontDoorFocus}");
     expect(app).not.toContain("doorSummonedQuiet");
   });
 
@@ -413,7 +421,7 @@ describe("a companion chat is a pane, and the one room follows it", () => {
     expect(app).not.toContain("roomChat");
     expect(app).not.toContain("onNewChat=");
     expect(app).not.toContain("rl-frontdoor-chat-slot");
-    expect(app).toMatch(/<MonochatIsland[\s\S]*?>\s*\{renderMonochatComposer\("door"\)\}\s*<\/MonochatIsland>/);
+    expect(app).toMatch(/<MonochatIsland[\s\S]*?>\s*\{renderMonochatComposer\(\)\}\s*<\/MonochatIsland>/);
   });
 
   it("the door's Chat destination and an opened chat become a pane in place, or come forward", () => {

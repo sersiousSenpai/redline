@@ -79,7 +79,7 @@
 .rb-capsule:focus-within { border-color: color-mix(in srgb, var(--color-info) 45%, var(--color-rule)); }
 .rb-capsule .rb-context { margin-right: 4px; }
 .rb-capsule-note { max-height: 60px; overflow-y: auto; color: var(--color-ink-muted); font-size: 11.5px; line-height: 1.45; }
-.rb-capsule-field { width: 100%; min-width: 0; padding: 2px 0; border: 0; outline: none; resize: none; overflow-y: hidden; background: transparent; color: var(--color-ink); font: inherit; font-size: calc(13px * var(--rl-discussion-zoom, 1)); line-height: 1.5; }
+.rb-capsule-field { width: 100%; min-width: 0; padding: 2px 0; border: 0; outline: none; resize: none; background: transparent; color: var(--color-ink); font: inherit; font-size: calc(13px * var(--rl-discussion-zoom, 1)); line-height: 1.5; }
 .rb-capsule-field::placeholder { color: var(--color-ink-muted); opacity: 1; }
 .rb-capsule-foot { display: flex; align-items: center; gap: 2px; min-width: 0; }
 .rb-capsule-plus { display: inline-grid; place-items: center; flex: none; width: 28px; height: 28px; border: 0; border-radius: 999px; background: none; color: var(--color-ink-muted); cursor: pointer; }

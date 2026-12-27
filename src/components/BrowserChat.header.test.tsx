@@ -304,17 +304,18 @@ describe("page conversation header", () => {
     }
   });
 
-  it("grows the composer to 40% of the panel, then scrolls it, without moving it into the transcript", async () => {
+  it("grows the composer with its text, up to every chat's limit, without moving it into the transcript", async () => {
     await show();
-    Object.defineProperty(host.querySelector("[data-browser-chat]"), "clientHeight", { configurable: true, value: 500 });
     const textarea = host.querySelector("textarea")!;
     Object.defineProperty(textarea, "scrollHeight", { configurable: true, value: 2000 });
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Long draft\n".repeat(100));
       textarea.dispatchEvent(new Event("input", { bubbles: true }));
     });
-    expect(textarea.style.height).toBe("200px");
-    expect(textarea.style.overflowY).toBe("auto");
+    // The limit is the stylesheet's: half the window, less in a short panel.
+    expect(textarea.style.height).toBe("2000px");
+    expect(textarea.classList.contains("rl-grow-box")).toBe(true);
+    expect(host.querySelector("[data-browser-chat]")?.hasAttribute("data-chat-height")).toBe(true);
     expect(host.querySelector("[data-browser-chat-messages] textarea")).toBeNull();
     expect(host.querySelector("[data-browser-chat-composer]")?.classList.contains("shrink-0")).toBe(true);
     expect(host.querySelector("[data-browser-chat]")?.classList.contains("overflow-hidden")).toBe(true);

@@ -1,0 +1,6 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/* How tall any chat's box may grow: half the window, or what its own pane has
+   left once the header, the box's row and a few lines of the thread are in.
+   Past it the box scrolls its own text. */
+[data-chat-height] { --rl-box-max: min(50vh, max(60px, calc(var(--rl-room-h, 100vh) - 210px))); }
+textarea.rl-grow-box { max-height: var(--rl-box-max, 50vh); overflow-y: auto; }

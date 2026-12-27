@@ -532,7 +532,7 @@ describe("FrontDoor model and effort controls", () => {
 describe("the floating replacement composer", () => {
   it("makes its one button Stop while a chat's reply runs on an empty box, and Queue once there is text", async () => {
     const onStop = vi.fn(), onSubmit = vi.fn();
-    const workbench = { picker: null, mode: "chat" as const, cycleMode: () => {}, onSubmit, project: null, onProjectChange: () => {}, streaming: true, onStop };
+    const workbench = { cycleMode: () => {}, onSubmit, canSend: false, placeholder: "", note: null, streaming: true, onStop };
     await mount({ floating: true, destination: "chat", workbench });
     const go = () => host.querySelector<HTMLButtonElement>(".rl-fd-go")!;
     const before = go();
@@ -547,7 +547,7 @@ describe("the floating replacement composer", () => {
     // on a key that is about to read "nothing to send".
     expect(document.activeElement).toBe(composer());
     // The same button in the same slot, and the field stays open.
-    await act(async () => writeSharedDraft(FRONT_DOOR_TEXT_KEY, "and then?"));
+    await mount({ floating: true, destination: "chat", workbench: { ...workbench, canSend: true }, text: "and then?" });
     expect(go()).toBe(before);
     expect(go().dataset.state).toBe("queue");
     expect(composer()?.disabled).toBe(false);
@@ -555,8 +555,10 @@ describe("the floating replacement composer", () => {
     expect(onSubmit).toHaveBeenCalledOnce();
     // No reply running: send.
     await mount({ floating: true, destination: "chat", workbench: { ...workbench, streaming: false }, text: "" });
+    // Nothing to send, but still focusable: Stop turned into it.
     expect(go().dataset.state).toBe("send");
-    expect(go().disabled).toBe(true);
+    expect(go().disabled).toBe(false);
+    expect(go().getAttribute("aria-disabled")).toBe("true");
   });
 
   it("preserves a second message while the conversation is opening instead of overwriting its first send", async () => {
@@ -858,7 +860,7 @@ describe("the floating replacement composer", () => {
     // App hands the door's composer no autofocus: the island owns the caret
     // on a summons, and a pointer on the pill leaves it on the room.
     const app = readFileSync(join(process.cwd(), "src/App.tsx"), "utf8");
-    expect(app).toContain("autoFocusOnShow={where === \"chat\" && !!chatPane}");
+    expect(app).toContain("autoFocusOnShow={false}");
     const elsewhere = document.createElement("button");
     document.body.append(elsewhere); elsewhere.focus();
     try {
@@ -1224,7 +1226,7 @@ describe("a chat composer's notices", () => {
     detail: "They teach Claude how to present a plan and fold your revisions back in.",
     fix: { label: "Install integration", kind: "install-integration" },
   };
-  const workbench = { picker: null, mode: "chat" as const, cycleMode: () => {}, onSubmit: () => {}, project: null, onProjectChange: () => {}, streaming: false, onStop: () => {} };
+  const workbench = { cycleMode: () => {}, onSubmit: () => {}, canSend: false, placeholder: "", note: null, streaming: false, onStop: () => {} };
   const settleLazy = async () => { for (let i = 0; i < 20 && !host.querySelector(".rl-composer-notices"); i++) await flush(); };
 
   it("draws one strip above the card: amber mark, short sentence, Install, ×, the explanation its tooltip", async () => {

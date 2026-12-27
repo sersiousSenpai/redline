@@ -146,20 +146,23 @@ describe.each(SURFACES)("$name", ({ render, setup, queues, mic, mode }) => {
   it("puts Stop in the composer's one button and never disables the field", async () => {
     await mount(render());
     expect(field().disabled).toBe(false);
-    const stop = host.querySelector<HTMLButtonElement>('.rl-send[data-send="stop"]');
-    expect(stop).not.toBeNull();
-    expect(stop!.disabled).toBe(false);
+    // The chat room's is Home's own button; the others keep the shared one.
+    const button = () => host.querySelector<HTMLButtonElement>(".rl-send, .rl-fd-go")!;
+    const state = () => button().dataset.send ?? button().dataset.state;
+    const stop = button();
+    expect(state()).toBe("stop");
+    expect(stop.disabled).toBe(false);
     expect(Array.from(host.querySelectorAll("button")).filter((b) => b.textContent?.trim() === "Stop")).toEqual([]);
     // Stopped from the keyboard, the reply ends on an empty box: the same
     // button turns into a Send with nothing to send (or the mic, where the
     // box takes speech), and the focus stays in the composer. A `disabled`
     // button would drop it to the document.
-    stop!.focus();
+    stop.focus();
     turn.status = "idle";
     await act(async () => { turnStore.version++; turnStore.listeners.forEach((fn) => fn()); });
-    const send = host.querySelector<HTMLButtonElement>(".rl-send")!;
+    const send = button();
     expect(send).toBe(stop);
-    expect(send.dataset.send).toBe(mic ? "mic" : "send");
+    expect(state()).toBe(mic ? "mic" : "send");
     expect(send.disabled).toBe(false);
     expect(send.getAttribute("aria-disabled")).toBe(mic ? null : "true");
     expect([send, field()]).toContain(document.activeElement);

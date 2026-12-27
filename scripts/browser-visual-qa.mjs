@@ -81,7 +81,7 @@ try {
     await settle();
     await click("[data-chat-composer] textarea"); await cdp.call("Input.insertText", { text: "Keep this unsent draft when I change surfaces.\n".repeat(12) }); await settle();
     await measureLayout(`${size} carried chat`); await screenshot(`${size}-workspace-chat`);
-    const textarea = await bounds("[data-chat-composer] textarea"); check(`${size}: textarea capped at 160px`, textarea?.height <= 161, textarea);
+    const textarea = await bounds("[data-chat-composer] textarea"); check(`${size}: the box grows past the old 160px, to half the window at most`, textarea?.height > 161 && textarea.height <= height / 2 + 1, textarea);
     await click('[aria-label="Page menu"]'); const menu = await bounds('[role="menu"]'); check(`${size}: page menu bounded`, menu?.within, menu); await screenshot(`${size}-page-menu`);
     await key("End", "End", 35); await key("Tab", "Tab", 9); check(`${size}: menu Tab wraps`, await cdp.evaluate("document.activeElement === document.querySelector('[role=menu] button')"));
     await key("Escape", "Escape", 27); check(`${size}: menu Escape restores trigger`, await cdp.evaluate("document.activeElement?.getAttribute('aria-label') === 'Page menu'"));

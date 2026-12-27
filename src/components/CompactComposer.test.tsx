@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -64,7 +64,7 @@ describe("one look for every composer", () => {
     expect(card).toContain("border-radius: 24px;");
     expect(card).toContain("padding: 18px var(--fd-island-pad-x, 20px) 12px;");
     expect(card).toContain("background: var(--color-glass-3);");
-    for (const selector of [".rl-floating-composer.rl-frontdoor .rl-fd-input", ".rl-fd-tools", ".rl-fd-tool", ".rl-composer-chip:not(:hover, [aria-expanded=true])", ".rl-composer-accessories"]) {
+    for (const selector of [".rl-floating-composer.rl-frontdoor .rl-fd-input", ".rl-fd-tools", ".rl-fd-tool", ".rl-composer-chip:not(:hover, [aria-expanded=true])"]) {
       expect(look, selector).toContain(`${DOOR_OR_CHAT} ${selector}`);
     }
     expect(look).toMatch(/:is\(\.rl-monochat, \.rl-compact-dock\) \.rl-fd-go,\s*\.rl-compact-composer \.rl-send \{ width: 34px; height: 34px; border-radius: 50%; \}/);
@@ -115,16 +115,25 @@ describe("the composer's menus", () => {
   it("open through the shared popover with the page's picture first over a browser pane, as the plan's ⋯", () => {
     expect(read("src/components/ComposerMenu.tsx")).toContain('useClickPopover(trigger, "left", "above", 304);');
     expect(read("src/components/FrontDoor.tsx")).toContain('useClickPopover(btnRef, "left", "above", 328);');
-    const picker = read("src/components/ChatModePicker.tsx");
-    expect(picker).toContain("<ComposerMenu");
-    expect(picker).not.toMatch(/Done|rl-chat-mode-menu|role="dialog"/);
+    // A chat's modes are the door's own menu, not a second one.
+    expect(existsSync(join(process.cwd(), "src/components/ChatModePicker.tsx"))).toBe(false);
+    expect(read("src/components/FrontDoor.tsx")).toContain('<ComposerMenu label="Mode"');
   });
 });
 
 describe("its two hosts", () => {
+  it("grows to the door's limit, and to the room's in a short pane", () => {
+    expect(rule(".rl-compact-dock .rl-fd-input")).toContain("max-height: min(var(--rl-fd-input-max, 50vh), var(--rl-box-max, 50vh));");
+    expect(read("src/hooks/useRoomHeight.css")).toContain("--rl-box-max: min(50vh, max(60px, calc(var(--rl-room-h, 100vh) - 210px)));");
+    // Every other chat keeps its own box and takes the same limit.
+    expect(read("src/hooks/useRoomHeight.css")).toContain("textarea.rl-grow-box { max-height: var(--rl-box-max, 50vh); overflow-y: auto; }");
+    for (const chat of ["ChatRoom", "BrowserChat", "MissionChat", "DrafterSidecar", "agent/SessionConversation"]) expect(read(`src/components/${chat}.tsx`), chat).toMatch(/useRoomHeight\((room|frame)Ref\);/);
+    for (const box of ["BrowserChatComposer", "MissionChat", "DrafterSidecar", "agent/SessionComposer"]) expect(read(`src/components/${box}.tsx`), box).toContain("rl-grow-box");
+  });
+
   it("the chat room wraps its FrontDoor composer in it, centred under the thread", () => {
     const room = read("src/components/ChatRoom.tsx");
-    expect(room).toContain('<CompactComposer pose={compact ? "compact" : "full"}>{composer.render(');
+    expect(room).toMatch(/<CompactComposer pose=\{compact \? "compact" : "full"\}>\s*<FrontDoor /);
     // The thread's text column is the composer's measure plus its padding.
     expect(room).toContain("const columnWidth = roomy ? 768 : 760;");
   });
@@ -142,6 +151,7 @@ describe("its two hosts", () => {
   it("and there is no pill's card to be the compact composer any more", () => {
     const app = read("src/App.tsx");
     expect(app).not.toMatch(/doorCompact|renderMonochatComposer\("card"\)|onPillClick/);
-    expect(app).toMatch(/const renderMonochatComposer = \(where: "door" \| "chat"/);
+    // App draws the door's alone; a chat draws its own.
+    expect(app).toContain("const renderMonochatComposer = () =>");
   });
 });

@@ -51,8 +51,7 @@
 .rl-frontdoor-focus[data-reduced="true"] .rl-frontdoor-return { animation: rl-return-in 120ms linear backwards !important; }
 .rl-frontdoor-focus[data-reduced="true"] .rl-frontdoor-return[data-leaving] { animation: rl-return-out 120ms linear forwards !important; }
 .rl-monochat-observability { font-size: 10px; }
-.rl-monochat-trace-toggle { display: flex; gap: 5px; align-items: center; border: 0; background: none; color: var(--color-ink-muted); cursor: pointer; }
-.rl-monochat-traces { position: absolute; inset: 45px 12px 12px; z-index: 3; padding: 15px; border: 1px solid var(--color-rule); border-radius: 14px; background: var(--color-bg-elevated); box-shadow: 0 12px 40px #0004; overflow: auto; }
+.rl-monochat-traces { position: absolute; inset: 45px 12px 12px; z-index: 6; padding: 15px; border: 1px solid var(--color-rule); border-radius: 14px; background: var(--color-bg-elevated); box-shadow: 0 12px 40px #0004; overflow: auto; }
 .rl-monochat-trace-summary { display: flex; flex-direction: column; gap: 4px; padding-bottom: 12px; }
 .rl-monochat-trace-row { display: grid; gap: 4px; padding: 11px 0; border-top: 1px solid var(--color-rule); overflow-wrap: anywhere; }
 .rl-monochat-trace-row small { color: var(--color-ink-muted); }

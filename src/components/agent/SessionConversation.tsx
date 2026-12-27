@@ -85,6 +85,7 @@ import { setTerminalAsking } from "../../lib/openAsks";
 import { SessionComposer } from "./SessionComposer";
 import { WorkDrawer } from "./WorkDrawer";
 import { ActivityPanel } from "./ActivityPanel";
+import { useRoomHeight } from "../../hooks/useRoomHeight";
 import "./conversation.css";
 
 /** What the conversation knows that a header around it wants to say: the
@@ -269,6 +270,8 @@ function SessionConversation(props: SessionConversationProps) {
 
   // ── Scrolling: follow the live end, page at the top ──
   const scroller = useRef<HTMLDivElement>(null);
+  const roomRef = useRef<HTMLDivElement>(null);
+  useRoomHeight(roomRef);
   const atBottom = useRef(true);
   /** A page in flight: the height before it, and the oldest row it pages
    *  back from — the anchor moves only once that row is no longer oldest. */
@@ -714,7 +717,7 @@ function SessionConversation(props: SessionConversationProps) {
   };
 
   return (
-    <div className="rl-convo" data-layout={layout} onKeyDown={onKeyDown}>
+    <div ref={roomRef} className="rl-convo" data-layout={layout} onKeyDown={onKeyDown}>
       {props.header?.(
         { model: view.model ?? props.fallbackModel ?? null, mode: view.mode ?? props.fallbackMode ?? null, working, needsYou, hasOlder: view.hasOlder, boundSessionId: view.bound?.sessionId ?? null, held: reviewHeld && status?.kind === "plan-ready" ? status.label : null },
         { earlier, stop },

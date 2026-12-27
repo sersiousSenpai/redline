@@ -24,13 +24,15 @@ import "./fixture.css";
 
 const noop = () => {};
 const scene = new URLSearchParams(location.search).get("scene") ?? "door";
+// A chat keeps its own draft; the others here are on Home's.
+const DRAFT = scene === "chat" ? "rl.chatDraft.qa" : FRONT_DOOR_TEXT_KEY;
 // What the harness reads and drives.
 const qa = {
   setTheme: applyTheme,
   // The registered composer around the caret: what the strip sits on.
   frame: () => composerAt(document.activeElement)?.frame ?? null,
-  draft: () => readSharedDraft(FRONT_DOOR_TEXT_KEY),
-  clearDraft: () => writeSharedDraft(FRONT_DOOR_TEXT_KEY, ""),
+  draft: () => readSharedDraft(DRAFT),
+  clearDraft: () => writeSharedDraft(DRAFT, ""),
 };
 Object.assign(window, { __qa: qa });
 const PROJECTS = [{ path: "/projects/redline", name: "Redline", source: "workspace" as const }];
@@ -64,13 +66,12 @@ function Compact() {
   </div>;
 }
 
-/** A chat in the room: ChatRoom with the door's composer in chat mode. */
+/** A chat in the room, on Home's composer. */
 function Chat() {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   return <>
     <div ref={setSlot} className="qa-room rl-frontdoor-chat-slot"/>
-    {slot && createPortal(<ChatRoom companionId="qa" onSelectChat={noop} onEmpty={noop} cwd={null} onClose={noop} expanded
-      composer={{ draftKey: FRONT_DOOR_TEXT_KEY, render: (accessories, workbench) => door({ welcome: false, destination: "chat", accessories, workbench }) }}/>, slot)}
+    {slot && createPortal(<ChatRoom companionId="qa" onSelectChat={noop} onEmpty={noop} cwd={null} onClose={noop} expanded/>, slot)}
   </>;
 }
 

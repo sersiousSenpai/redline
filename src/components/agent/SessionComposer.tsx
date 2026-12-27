@@ -27,6 +27,7 @@
 //!   while a turn runs.
 
 import { useFileDropTarget } from "../../hooks/useFileDropTarget";
+import { growBox } from "../../hooks/useRoomHeight";
 import { fileDropPaths } from "../../lib/fileDropPaths";
 import { composePrompt } from "../../lib/launch";
 import "./SessionComposerDrop.css";
@@ -99,17 +100,9 @@ export function SessionComposer(props: SessionComposerProps) {
     fieldRef.current?.focus();
   }, [props.restore]);
 
-  // The box grows with what's in it, to a cap, then scrolls. A composer
-  // mounted out of sight (the stage's portal host before it is placed)
-  // measures 0: leave the height to the stylesheet then, or the field stays
-  // pinned at nothing once it is shown.
-  useLayoutEffect(() => {
-    const field = fieldRef.current;
-    if (!field) return;
-    field.style.height = "auto";
-    const height = field.scrollHeight;
-    field.style.height = height ? `${Math.min(height, 220)}px` : "";
-  }, [text]);
+  // The box grows with what's in it, to every chat's limit, then scrolls.
+  // (The stage mounts it out of sight first; `growBox` waits for that.)
+  useLayoutEffect(() => growBox(fieldRef.current), [text]);
 
   // "Switch in terminal" is an answer to one pick, not a standing state.
   useEffect(() => {
@@ -145,7 +138,7 @@ export function SessionComposer(props: SessionComposerProps) {
       </div>}
       <textarea
         ref={fieldRef}
-        className="rl-convo-field"
+        className="rl-convo-field rl-grow-box"
         rows={1}
         value={text}
         placeholder={props.placeholder}

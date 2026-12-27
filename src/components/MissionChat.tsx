@@ -2,12 +2,13 @@
 // Copyright 2026 Yusuf Al-Bazian
 import { useFileDropTarget } from "../hooks/useFileDropTarget";
 import { appendFileContext } from "../lib/fileDropPaths";
-import { useMemo, useEffect, useRef, useState } from "react";
+import { useMemo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Copy, Pin, Target, X } from "lucide-react";
 import type { Mission, MissionFinding, MissionMessage } from "../types";
 import { useAgentTurn } from "../hooks/useAgentTurn";
 import { useStickToBottom } from "../hooks/useStickToBottom";
 import { useSharedDraft } from "../hooks/useSharedDraft";
+import { growBox, useRoomHeight } from "../hooks/useRoomHeight";
 import { ReplyBlock, UserTurn } from "./ReplyBlock";
 import { SendStopButton, sendState } from "./SendStopButton";
 import { QueueTray } from "./QueueTray";
@@ -60,6 +61,8 @@ export function MissionChat({
   onSynthesizeStarted,
 }: MissionChatProps) {
   const missionId = mission.missionId;
+  const roomRef = useRef<HTMLDivElement>(null);
+  useRoomHeight(roomRef);
   // Composer draft survives surface switches and app restarts (the component
   // is keyed by missionId, so each mission keeps its own).
   const [draft, setDraft] = useSharedDraft(`rl.chatDraft.mission.${missionId}`);
@@ -138,6 +141,7 @@ export function MissionChat({
 
   return (
     <div
+      ref={roomRef}
       className="flex flex-col h-full min-h-0"
       style={{ background: "var(--color-paper)", borderLeft: "1px solid var(--color-rule)" }}
     >
@@ -529,22 +533,13 @@ function Composer({
   const taRef = useRef<HTMLTextAreaElement>(null);
   const dropRef = useRef<HTMLDivElement>(null);
   useFileDropTarget(dropRef, paths => setDraft(current => appendFileContext(current, paths)));
-  const autosize = () => {
-    const el = taRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
-  };
-  useEffect(autosize, [draft]);
+  useLayoutEffect(() => growBox(taRef.current), [draft]);
   return (
     <div ref={dropRef} className="flex items-end gap-1.5">
       <textarea
         ref={taRef}
         value={draft}
-        onChange={(e) => {
-          setDraft(e.target.value);
-          autosize();
-        }}
+        onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
@@ -558,7 +553,7 @@ function Composer({
             : "Ask the orchestrator about your tabs…"
         }
         rows={2}
-        className="flex-1 rounded px-2 py-1"
+        className="rl-grow-box flex-1 rounded px-2 py-1"
         style={{
           fontSize: "12px",
           border: "1px solid var(--color-rule)",
@@ -566,7 +561,6 @@ function Composer({
           color: "var(--color-ink)",
           fontFamily: "inherit",
           resize: "none",
-          overflow: "hidden",
         }}
       />
       <SendStopButton state={sendState(streaming, !!draft.trim())} onSend={onSend} onStop={onStop} disabled={!draft.trim()} />

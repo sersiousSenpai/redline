@@ -109,7 +109,6 @@ export interface FrontDoorProps {
   draftKey?: string;
   autoFocusOnShow?: boolean;
   chatPending?: boolean;
-  accessories?: React.ReactNode;
   /** The shell's core bootstrap has resolved — session summaries are in and
    *  the door knows which project it would launch into. Drives the entrance
    *  transition and, more importantly, the autofocus: the whole promise of
@@ -170,7 +169,7 @@ export interface FrontDoorProps {
    *  entirely rather than offering a route that bounces straight back off a
    *  disabled surface. */
   chatEnabled: boolean;
-  /** Compact surfaces may offer only the destinations they can launch in place. */
+  /** The modes this composer offers, in the menu's order (a chat's own). */
   allowedDestinations?: LaunchDestination[];
   /** The door tab's "Open" destinations (W1): the surfaces the workspace
    *  manifest lists, so the manifest and a harness still control them. The
@@ -264,7 +263,6 @@ function FrontDoorView(props: FrontDoorProps) {
     chips,
     autoFocusOnShow = true,
     chatPending = false,
-    accessories,
     choice,
     onChoiceChange,
     projectOptions,
@@ -317,8 +315,9 @@ function FrontDoorView(props: FrontDoorProps) {
   // project, so it runs on the deferred text and the keystroke paints first.
   const deferredText = useDeferredValue(text);
   const resolvedProject = useMemo(
-    () => resolveLaunchProject(deferredText, choice, { projectOptions, openFolder, lastLaunchProject }),
-    [deferredText, choice, projectOptions, openFolder, lastLaunchProject],
+    // A chat's repo is the chat's own: nothing here to resolve.
+    () => workbench ? null : resolveLaunchProject(deferredText, choice, { projectOptions, openFolder, lastLaunchProject }),
+    [!workbench, deferredText, choice, projectOptions, openFolder, lastLaunchProject],
   );
   useEffect(() => {
     onResolvedProjectChange(resolvedProject);
@@ -470,7 +469,7 @@ function FrontDoorView(props: FrontDoorProps) {
   // Let the focused input grow to half the viewport, while reserving room for
   // the card's heading, chips and tools. CSS and auto-grow share this cap.
   const inputCap = floating
-    ? Math.max(88, Math.min(560, Math.round(viewportHeight * .5), viewportHeight - 220))
+    ? Math.max(88, Math.min(Math.round(viewportHeight * .5), viewportHeight - 220))
     : height ? Math.max(88, Math.round(height * 0.38)) : 300;
 
   // Auto-grow. The island is one continuous shape, so the box follows the
@@ -538,7 +537,7 @@ function FrontDoorView(props: FrontDoorProps) {
   // A launch in flight is NOT a reason to refuse the next one. The door hands
   // the sentence off and goes back to being a door; a second ⏎ starts a second
   // plan in its own terminal tile and the flight pill re-points at the newest.
-  const canSubmit = hasText || hasPills;
+  const canSubmit = workbench ? workbench.canSend : hasText || hasPills;
   const stopping = !!workbench?.streaming && !hasText;
 
   const attemptLaunch = useCallback(() => {
@@ -609,11 +608,12 @@ function FrontDoorView(props: FrontDoorProps) {
         onOpenTarget("browser", "");
         return;
       }
+      // A chat answers for its own box, and says why when it can't send.
+      if (workbench) { workbench.onSubmit(); return; }
       if (!canSubmit) {
         refuse();
         return;
       }
-      if (workbench) { workbench.onSubmit(); return; }
       // While plans are pilled the destination is locked to `plan`: neither
       // the drafter nor a chat has a meaning for a combination in v1.
       if (combine.length > 0) {
@@ -714,15 +714,17 @@ function FrontDoorView(props: FrontDoorProps) {
   // before the door's "Just run it" was cut), an Auto Build left selected on
   // a harness that has no direct run, and the browser's two routes where
   // the browser isn't offered.
+  //
+  // A chat hands over the modes it can take, already checked.
   const browserOffered = !!openTargets?.some((t) => t.id === "browser");
   const offered = (d: LaunchDestination) =>
-    (!allowedDestinations || allowedDestinations.includes(d)) &&
-    (d !== "chat" || chatEnabled) &&
+    !!workbench ||
+    ((d !== "chat" || chatEnabled) &&
     (d !== "build" || (!!onBuild && runSupported(backend.backend))) &&
     (d !== "websearch" || (!!onWebsearch && browserOffered)) &&
-    (d !== "browser" || browserOffered);
-  const liveDestination: LaunchDestination =
-    DESTINATIONS.some((d) => d.id === destination) && offered(destination) ? destination : "plan";
+    (d !== "browser" || browserOffered));
+  const modes = (allowedDestinations ?? DESTINATIONS.map((d) => d.id)).filter(offered);
+  const liveDestination: LaunchDestination = modes.includes(destination) ? destination : workbench ? "chat" : "plan";
 
   // Dictation (the hold key, or the mic locking it open) writes into the box
   // through its own onChange; the live strip sits over the island. "Send it"
@@ -758,7 +760,7 @@ function FrontDoorView(props: FrontDoorProps) {
     if (action === "ignore" || action === "newline") return;
     e.preventDefault();
     const allowedAction = allowedDestinations && !allowedDestinations.includes(action)
-      ? allowedDestinations.find(value => value !== liveDestination && offered(value)) ?? liveDestination
+      ? modes.find(value => value !== liveDestination) ?? liveDestination
       : action;
     send(allowedAction);
   };
@@ -926,6 +928,21 @@ function FrontDoorView(props: FrontDoorProps) {
     .filter(Boolean)
     .join(" ");
 
+  const attachButton = (
+    <button type="button" onClick={attach} title="Attach files as context" className="rl-fd-tool">
+      <Plus size={16} />
+    </button>
+  );
+  const modeMenu = (
+    <PlanMenu
+      chat={!!workbench}
+      destination={liveDestination}
+      onDestinationChange={onDestinationChange}
+      modes={modes}
+      openTargets={openTargets}
+      onOpenTarget={onOpenTarget ? (id) => onOpenTarget(id, text) : undefined}
+    />
+  );
   // Locating the CLI, for either model chip.
   const locateCli = () => { void onFix({ id: backend.backend === "codex" ? "codex-missing" : backend.backend === "claude-code" ? "claude-missing" : "provider-missing", state: "blocked", label: `Locate ${backendLabel(backend.backend)}`, detail: "Choose the executable used for planning and restore.", fix: { label: "Change CLI…", kind: backend.backend === "codex" ? "locate-codex" : backend.backend === "claude-code" ? "locate-claude" : "locate-provider", backend: backend.backend } }); };
 
@@ -953,12 +970,12 @@ function FrontDoorView(props: FrontDoorProps) {
       )}
       {chips}
       {/* A chat's notices: one strip each, above the card (never inside it). */}
-      {workbench && (readiness.length > 0 || (refusedWhy && !blocked && !offer)) && (
+      {workbench && (readiness.length > 0 || workbench.note || (refusedWhy && !blocked && !offer)) && (
         <Suspense fallback={null}>
-          <ComposerNotices items={readiness} refused={!blocked && !offer ? refusedWhy : null} onFix={handleFix} />
+          <ComposerNotices items={readiness} refused={!blocked && !offer && refusedWhy || workbench.note} onFix={handleFix} />
         </Suspense>
       )}
-      <div ref={islandRef} className={`${islandClass}${dropHot ? " is-drop-target" : ""}`} style={workbench?.mode === "build" || (!workbench && combine.length === 0 && liveDestination === "build") ? { borderColor: "var(--color-warning)", boxShadow: "0 0 0 1px var(--color-warning)" } : undefined}>
+      <div ref={islandRef} className={`${islandClass}${dropHot ? " is-drop-target" : ""}`} style={combine.length === 0 && liveDestination === "build" ? { borderColor: "var(--color-warning)", boxShadow: "0 0 0 1px var(--color-warning)" } : undefined}>
         <div className="rl-fd-morph">
           {/* Plan pills. Deliberately NOT the attachment chip: an
               attachment is a file handed to a prompt, and these are whole
@@ -1042,7 +1059,7 @@ function FrontDoorView(props: FrontDoorProps) {
             ref={taRef}
             className="rl-fd-input rl-thin-scroll-y"
             placeholder={
-              combine.length > 0
+              workbench ? workbench.placeholder : combine.length > 0
                 ? "Anything to add? (optional)"
                 : floating ? "What are we working on?" : "What do you want to build?"
             }
@@ -1057,7 +1074,11 @@ function FrontDoorView(props: FrontDoorProps) {
           />
           <div className="rl-fd-tools">
             <>
-            {workbench ? workbench.picker : <BackendMenu
+            {/* A chat's row is five controls: +, the mode, the model, the mic
+                and send. Its repo sits beside its title. */}
+            {workbench && attachButton}
+            {workbench && modeMenu}
+            <BackendMenu
               choice={backend}
               onChange={onBackendChange}
               modelCatalogs={modelCatalogs}
@@ -1067,13 +1088,13 @@ function FrontDoorView(props: FrontDoorProps) {
               providerInfo={providerInfo}
               onLocate={locateCli}
               onOpen={onNeedModels}
-              compact={chipsTight}
-              allowedBackends={liveDestination === "chat" || liveDestination === "build" ? ["claude-code", "codex"] : undefined}
-            />}
-            <ProjectPicker
+              compact={workbench ? tight && "model" : chipsTight}
+              allowedBackends={workbench || liveDestination === "chat" || liveDestination === "build" ? ["claude-code", "codex"] : undefined}
+            />
+            {!workbench && <ProjectPicker
               options={projectOptions}
-              value={workbench ? workbench.project?.path ?? null : choice ? choice.path : resolvedProject}
-              onChange={(path) => workbench ? workbench.onProjectChange({ path }) : onChoiceChange({ path })}
+              value={choice ? choice.path : resolvedProject}
+              onChange={(path) => onChoiceChange({ path })}
               onNewProject={() =>
                 setOffer({
                   name: projectNameFromPrompt(text),
@@ -1083,19 +1104,11 @@ function FrontDoorView(props: FrontDoorProps) {
               }
               onAfterPick={() => taRef.current?.focus()}
               chromeless
-            />
+            />}
             {/* Locked while plans are pilled: the destination picker also
                 offers drafter and chat, and neither has a meaning for a
                 combination in v1. */}
-            {!workbench && combine.length === 0 && (
-              <PlanMenu
-                destination={liveDestination}
-                onDestinationChange={onDestinationChange}
-                offered={offered}
-                openTargets={openTargets}
-                onOpenTarget={onOpenTarget ? (id) => onOpenTarget(id, text) : undefined}
-              />
-            )}
+            {!workbench && combine.length === 0 && modeMenu}
             {/* Honesty, in the chip row and never as a modal: on Codex an
                 Auto Build edits and executes without asking, unsandboxed. */}
             {!workbench && combine.length === 0 && liveDestination === "build" && backend.backend === "codex" && (
@@ -1118,20 +1131,11 @@ function FrontDoorView(props: FrontDoorProps) {
                 {setupItem.fix!.label}
               </button>
             )}
-            {floating && !accessories && chats.length > 0 && onOpenChat && <ComposerMenu
+            {floating && chats.length > 0 && onOpenChat && <ComposerMenu
               label="Conversation history" options={chats.map(chat => ({ value: chat.id, label: chat.title }))}
               onChange={onOpenChat} chip="history" icon={<History size={12} aria-hidden />}>History</ComposerMenu>}
-            <div className="rl-composer-accessories">{accessories}</div>
             <div className="rl-composer-send-tools" style={{ display: "flex", alignItems: "center", gap: 5, marginLeft: "auto" }}>
-            <button
-              type="button"
-              onClick={attach}
-              title="Attach files as context"
-              className="rl-fd-tool"
-            >
-              <Plus size={16} />
-            </button>
-
+            {!workbench && attachButton}
             <button
               type="button"
               onClick={dictation.toggle}
@@ -1147,12 +1151,15 @@ function FrontDoorView(props: FrontDoorProps) {
             <button
               type="button"
               onClick={() => { taRef.current?.focus(); if (stopping) workbench?.onStop(); else send(liveDestination); }}
-              disabled={!stopping && ((!canSubmit && !(liveDestination === "browser" && !workbench && onOpenTarget)) || (liveDestination === "chat" && chatPending))}
+              // A chat's stays pressable: Stop turns into it under the
+              // keyboard, and a disabled button drops the focus.
+              disabled={!workbench && ((!canSubmit && !(liveDestination === "browser" && onOpenTarget)) || (liveDestination === "chat" && chatPending))}
+              aria-disabled={workbench && !stopping && !canSubmit ? true : undefined}
               data-state={workbench ? (stopping ? "stop" : workbench.streaming ? "queue" : "send") : undefined}
               aria-label={stopping ? "Stop" : undefined}
               title={
                 stopping ? "Stop the current reply (queued messages still send)"
-                : workbench?.streaming ? "Queue this — it sends when the reply finishes (⏎)"
+                : workbench?.streaming && liveDestination === "chat" ? "Queue this — it sends when the reply finishes (⏎)"
                 : liveDestination === "chat" && chatPending ? "Opening the conversation…" : combine.length > 0
                   ? `Combine ${combine.length} plans into one new plan (⏎)`
                   : liveDestination === "drafter"
@@ -1375,28 +1382,31 @@ const OPEN_PREFIX = "open:";
  *  away from every route, and the rows show the live key so the binding is
  *  never something you have to remember. */
 function PlanMenu({
+  chat,
   destination,
   onDestinationChange,
-  offered,
+  modes,
   openTargets,
   onOpenTarget,
 }: {
+  /** A chat's: ⇧Tab walks it, and ⌘⏎ is no second way out. */
+  chat: boolean;
   destination: LaunchDestination;
   onDestinationChange: (next: LaunchDestination) => void;
-  /** Whether this composer can take a mode at all (`liveDestination`'s rule). */
-  offered: (d: LaunchDestination) => boolean;
+  /** The modes this composer can take, in order. */
+  modes: LaunchDestination[];
   openTargets?: readonly { id: string; label: string }[];
   onOpenTarget?: (id: string) => void;
 }) {
-  const rows = DESTINATIONS.filter(d => offered(d.id));
+  const rows = modes.map(id => DESTINATIONS.find(d => d.id === id)!);
   const current = rows.find(d => d.id === destination) ?? rows[0];
   // ⌘⏎ launches the plan (`fallbackDestination`): its row says so unless
   // the plan is already where ⏎ goes.
-  const alternate = destination !== "plan" && rows.some(row => row.id === fallbackDestination(destination)) ? fallbackDestination(destination) : undefined;
+  const alternate = !chat && destination !== "plan" && rows.some(row => row.id === fallbackDestination(destination)) ? fallbackDestination(destination) : undefined;
   // The other Open targets act at once: picking one converts the door tab
   // into that surface, sentence kept.
   const opens = onOpenTarget ? (openTargets ?? []).filter((t) => t.id !== "browser" && !rows.some((d) => d.id === t.id)) : [];
-  return <ComposerMenu label="Mode" value={destination} onChange={next => {
+  return <ComposerMenu label="Mode" title={chat ? "Switch mode (⇧Tab)" : undefined} chip="mode" value={destination} onChange={next => {
       if (next.startsWith(OPEN_PREFIX)) onOpenTarget?.(next.slice(OPEN_PREFIX.length));
       else onDestinationChange(next as LaunchDestination);
     }}
@@ -1458,7 +1468,8 @@ export function BackendMenu({
   /** "Change CLI…", where the host can run it. */
   onLocate?: () => void;
   onOpen: () => void;
-  compact: boolean;
+  /** The harness alone; `"model"`, the model alone once one is named. */
+  compact: boolean | "model";
   allowedBackends?: readonly BackendChoice["backend"][];
 }) {
   const btnRef = useRef<HTMLButtonElement | null>(null);
@@ -1511,7 +1522,7 @@ export function BackendMenu({
   const full = choiceLabel(choice, modelCatalogs);
   // The chip narrows before the composer does: in a squeezed pane the harness
   // is the part you still need to see, the effort is not.
-  const label = compact ? backendLabel(choice.backend) : full;
+  const label = !compact ? full : compact === "model" && choice.model ? choiceLabel({ ...choice, effort: null }, modelCatalogs).split(" · ")[1] : backendLabel(choice.backend);
 
   const row = (
     key: string,

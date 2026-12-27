@@ -199,8 +199,6 @@ const CHAT: Pair[] = [
   { what: "a new chat's suggestion under the pointer", color: [PAGE, ".rb-suggestion"], under: [[PAGE, ".rb-suggestion"]], background: [PAGE, ".rb-suggestion:hover"], on: "color-paper" },
   { what: "the header's linked, on", color: [BROWSER, '.rb-icon-button[aria-pressed="true"]'], under: [[BROWSER, ".rb-thread-tools"]], background: [BROWSER, '.rb-icon-button[aria-pressed="true"]'], on: "color-paper", min: 3 },
   { what: "the rail tray's Synthesize", color: [BROWSER, ".rb-button-primary"], background: [BROWSER, ".rb-button-primary"], on: "color-bg-elevated" },
-  { what: "the chat's mode chip, in build", color: [WORK, ".rl-chat-mode-chip.is-build"], background: [LOOK, ":is(.rl-monochat, .rl-compact-dock) .rl-composer-chip:not(:hover, [aria-expanded=true])"], on: BOTH },
-  { what: "the build mode's warning", color: [WORK, ".rl-chat-build-warning"], on: BOTH },
   // Inline styles, held to these tokens by the scan below: the mission
   // chat's Synthesize and Save, a comment discussion's Attach and Update,
   // its entry row, its flags and the chat header's context links.
@@ -226,7 +224,7 @@ describe("the context hint is legible in every theme", () => {
 });
 
 /** The chat surfaces that style their chrome inline. */
-const INLINE_CHAT = ["ChatRoom", "BrowserChat", "BrowserChatParts", "MissionChat", "MemoryAsk", "CommentThread", "DrafterSidecar", "ReviewThread", "ChatContextChip", "ChatModePicker", "TurnNotes", "ReplyBlock", "QueueTray", "SendStopButton", "MonochatTrace"];
+const INLINE_CHAT = ["ChatRoom", "BrowserChat", "BrowserChatParts", "MissionChat", "MemoryAsk", "CommentThread", "DrafterSidecar", "ReviewThread", "ChatContextChip", "TurnNotes", "ReplyBlock", "QueueTray", "SendStopButton", "MonochatTrace"];
 
 const fillOf = (rule: Rule | string) => typeof rule === "string" ? rule : declared(...rule, "background") ?? declared(...rule, "background-color");
 const colorOf = (color: Pair["color"]) => typeof color === "string" ? color : declared(...color, "color");
