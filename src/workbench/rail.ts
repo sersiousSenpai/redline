@@ -9,10 +9,11 @@
 // the user picked per kind — so walking from a plan to a browser and back
 // lands on the tab each was left on.
 //
-// Pure: the tab table, the remembered-tab rule, the width clamp and the
-// parse of what was stored. `RightRail.tsx` draws it; App owns the state.
+// Pure: the tab table, the remembered-tab rule, open or closed per kind of
+// tab, the width clamp and the parse of what was stored. `RightRail.tsx`
+// draws it; App owns the state.
 
-import { isPaneKind, type PaneKind } from "./model";
+import { activeTabOf, isPaneKind, paneIdsOf, type PaneKind, type WorkbenchState } from "./model";
 
 export type RailTab = "discussion" | "talk" | "files" | "changes";
 
@@ -71,6 +72,40 @@ export function parseRailMemory(value: unknown): RailMemory {
 }
 
 export const RAIL_MEMORY_KEY = "redline.rail.tabs";
+
+/** What kind of tab a mixed one is: the first of these it holds. */
+const TAB_KINDS: readonly PaneKind[] = ["plan", "drafter", "chat", "review", "browser", "file", "terminals"];
+
+/** The kind of the tab on screen, by all it holds and never by which tile has
+ *  the focus, so moving between two tiles can't open or close the rail. A
+ *  plan's agent is one of the plan's own views. */
+export function tabKindOf(state: WorkbenchState): PaneKind {
+  const set = state.sets[state.activeKey];
+  const tab = set && activeTabOf(set);
+  if (!set || !tab) return "door";
+  const kinds = paneIdsOf(tab.root).map((id) => {
+    const pane = set.panes[id];
+    return pane?.kind === "chat" && pane.data.source === "agent" ? "plan" : pane?.kind;
+  });
+  return TAB_KINDS.find((kind) => kinds.includes(kind)) ?? kinds[0] ?? "door";
+}
+
+/** Whether the rail was left open, per kind of tab. */
+export type RailOpen = Partial<Record<PaneKind, boolean>>;
+
+/** Open or closed for a kind of tab: as it was left there, else closed in a
+ *  chat and `before` everywhere else (the one setting they used to share). */
+export function railOpenIn(kind: PaneKind, open: RailOpen, before: boolean): boolean {
+  return open[kind] ?? (kind !== "chat" && before);
+}
+
+/** Stored openings are untrusted: known kinds mapped to a yes or a no. */
+export function parseRailOpen(value: unknown): RailOpen {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter(([kind, open]) => isPaneKind(kind) && typeof open === "boolean"));
+}
+
+export const RAIL_OPEN_KEY = "redline.rail.open";
 
 /** The rail's width bounds (the frame's `railWidth`, 280–600 px). */
 export const RAIL_MIN_W = 280;

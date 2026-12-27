@@ -377,9 +377,9 @@ import { HOME_KEY, activeSessionOf, activeTabOf, layoutMinWidth, tabMinWidth, is
 import type { CliView } from "./components/agent/AgentPane";
 import type { EdgeSessionTone } from "./workbench/RightRail";
 import { doorDraftKey } from "./workbench/model";
-import { NO_NARROW_OPEN, narrowLayoutInputs, responsivePose, settleNarrowOpen, type NarrowOpen } from "./workbench/poses";
+import { NONE_OPENED, narrowLayoutInputs, narrowOpenIn, responsivePose, settleNarrowOpen } from "./workbench/poses";
 import { activeProject, projectOfPage, repoName, type ProjectSources } from "./workbench/project";
-import { RAIL_EDGE_W, SIDEBAR_EDGE_W, SIDEBAR_MIN_W, RAIL_MAX_W, RAIL_MEMORY_KEY, RAIL_MIN_W, clampRailWidth, clampSidebarWidth, parseRailMemory, railTabFor, railTabsFor, rememberRailTab, type RailMemory, type RailTab } from "./workbench/rail";
+import { RAIL_EDGE_W, SIDEBAR_EDGE_W, SIDEBAR_MIN_W, RAIL_MAX_W, RAIL_MEMORY_KEY, RAIL_MIN_W, RAIL_OPEN_KEY, clampRailWidth, clampSidebarWidth, parseRailMemory, parseRailOpen, railOpenIn, railTabFor, railTabsFor, rememberRailTab, tabKindOf, type RailMemory, type RailOpen, type RailTab } from "./workbench/rail";
 import type { OpenFileMode, WorkbenchAction } from "./workbench/reducer";
 import type { OpenFileDetail } from "./lib/fileLinks";
 import type { PaneContext } from "./workbench/WorkbenchStage";
@@ -996,10 +996,17 @@ function App() {
     { debounceMs: 250 },
   );
   const paneWidth = clampRailWidth(paneWidthPref);
-  const [paneCollapsedPref, setPaneCollapsed] = usePersistedState(
-    "redline.commentPane.collapsed",
-    false,
-  );
+  // Open or closed is kept per kind of tab (rail.ts), and starts from the one
+  // setting they used to share, which is only read. A write is for the tab on
+  // screen when it is made.
+  const [paneCollapsedBefore] = usePersistedState("redline.commentPane.collapsed", false);
+  const [railOpenStored, setRailOpen] = usePersistedState<RailOpen>(RAIL_OPEN_KEY, {});
+  const tabKind = useWorkbench(wb, tabKindOf);
+  const paneCollapsedPref = !railOpenIn(tabKind, parseRailOpen(railOpenStored), !paneCollapsedBefore);
+  const setPaneCollapsed = useCallback((collapsed: boolean) => {
+    const kind = tabKindOf(wb.getState());
+    setRailOpen((stored) => ({ ...parseRailOpen(stored), [kind]: !collapsed }));
+  }, [setRailOpen]);
   const [paneFullscreenPref, setPaneFullscreen] = usePersistedState(
     "redline.commentPane.fullscreen",
     false,
@@ -2936,7 +2943,8 @@ function App() {
   // to its edge, below 900 px the sidebar to its icon pose. Opening one while
   // narrow is kept for the narrow spell; past the breakpoint the stored
   // preference applies again. A resize never writes the preference.
-  const [narrowOpen, setNarrowOpen] = useState<NarrowOpen>(NO_NARROW_OPEN);
+  const [narrowOpened, setNarrowOpen] = useState(NONE_OPENED);
+  const narrowOpen = narrowOpenIn(narrowOpened, tabKind);
   const [activityOpen, setActivityOpen] = useState(false);
   const [fullCanvas, setFullCanvas] = usePersistedState("redline.fullCanvas", false);
   const [canvasDrawer, setCanvasDrawer] = usePersistedState("redline.canvasDrawer", { open: false, maximized: false });
@@ -2988,7 +2996,7 @@ function App() {
    *  user's preference. Every gesture goes through these two. */
   const setRailFolded = useCallback((folded: boolean) => {
     if (!folded && fullCanvas) exitFullCanvas();
-    if (poseRef.current.railNarrow) setNarrowOpen((o) => (o.rail === !folded ? o : { ...o, rail: !folded }));
+    if (poseRef.current.railNarrow) setNarrowOpen((o) => ({ ...o, rail: { ...o.rail, [tabKindOf(wb.getState())]: !folded } }));
     else setPaneCollapsed(folded);
   }, [setPaneCollapsed, fullCanvas, exitFullCanvas]);
   const setSidebarFolded = useCallback((folded: boolean) => {
@@ -3171,9 +3179,10 @@ function App() {
     setSidebarWidth(target.sidebarWidth);
     setSidebarCollapsed(false);
     setPaneWidth(target.paneWidth);
-    setPaneCollapsed(false);
     setPaneFullscreen(false);
     selectSurface(target.surface);
+    // The panel of the tab landed on, not of the one left.
+    setPaneCollapsed(false);
   }, [
     workspace,
     selectSurface,
@@ -4536,7 +4545,7 @@ function App() {
           if (arrivalFocus({ activeId, sessionId: payload.sessionId, surface: stageSurfaceRef.current, plateMode: plateModeRef.current, writing, ownChatLaunch }) === "focus" && ownChatLaunch) {
             selectSurfaceRef.current("document");
             focusIntercepted();
-            if (window.innerWidth >= 1100) { setPaneCollapsed(false); setNarrowOpen(NO_NARROW_OPEN); }
+            if (window.innerWidth >= 1100) { setPaneCollapsed(false); setNarrowOpen(NONE_OPENED); }
           } else {
             notice("Your chat became a plan", "Open");
           }

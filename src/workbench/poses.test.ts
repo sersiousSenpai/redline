@@ -2,7 +2,7 @@
 // Copyright 2026 Yusuf Al-Bazian
 import { describe, expect, it } from "vitest";
 
-import { NARROW_DOC_MIN, NO_NARROW_OPEN, narrowLayoutInputs, responsivePose, settleNarrowOpen } from "./poses";
+import { NARROW_DOC_MIN, NONE_OPENED, NO_NARROW_OPEN, narrowLayoutInputs, narrowOpenIn, responsivePose, settleNarrowOpen } from "./poses";
 
 const open = { sidebarCollapsed: false, paneCollapsed: false };
 
@@ -20,12 +20,18 @@ describe("responsive poses (D18)", () => {
   it("keeps what the user opened while narrow, and forgets it once the window grows past the breakpoint", () => {
     const narrowOpen = { rail: true, sidebar: true };
     expect(responsivePose({ winWidth: 899, ...open, narrowOpen })).toMatchObject({ paneCollapsed: false, sidebarCollapsed: false });
-    expect(settleNarrowOpen(narrowOpen, 1000)).toEqual({ rail: true, sidebar: false });
-    expect(settleNarrowOpen(narrowOpen, 1200)).toEqual(NO_NARROW_OPEN);
-    expect(settleNarrowOpen(narrowOpen, 800)).toBe(narrowOpen);
+    const opened = { rail: { plan: true }, sidebar: true };
+    expect(settleNarrowOpen(opened, 1000)).toEqual({ rail: { plan: true }, sidebar: false });
+    expect(settleNarrowOpen(opened, 1200)).toEqual(NONE_OPENED);
+    expect(settleNarrowOpen(opened, 800)).toBe(opened);
     // Back above the breakpoint the stored preference applies again: a rail
     // the user had folded stays folded, one they had open is open.
-    expect(responsivePose({ winWidth: 1300, sidebarCollapsed: false, paneCollapsed: true, narrowOpen: settleNarrowOpen(narrowOpen, 1300) })).toMatchObject({ paneCollapsed: true });
+    expect(responsivePose({ winWidth: 1300, sidebarCollapsed: false, paneCollapsed: true, narrowOpen: narrowOpenIn(settleNarrowOpen(opened, 1300), "plan") })).toMatchObject({ paneCollapsed: true });
+  });
+  it("a rail opened while narrow is open for that kind of tab only", () => {
+    const opened = { rail: { plan: true }, sidebar: false };
+    expect(narrowOpenIn(opened, "plan")).toEqual({ rail: true, sidebar: false });
+    expect(narrowOpenIn(opened, "chat")).toEqual(NO_NARROW_OPEN);
   });
   it("floors the document only for a column opened by hand while narrow, and names it as the curtain", () => {
     const rest = responsivePose({ winWidth: 1000, ...open, narrowOpen: NO_NARROW_OPEN });

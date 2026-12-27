@@ -12,7 +12,8 @@
 // user's persisted choice and never written by a resize.
 
 import { DIVIDER_W, docMinFor } from "../lib/paneLayout";
-import { RAIL_EDGE_W, RAIL_MIN_W, SIDEBAR_MIN_W } from "./rail";
+import type { PaneKind } from "./model";
+import { RAIL_EDGE_W, RAIL_MIN_W, SIDEBAR_MIN_W, type RailOpen } from "./rail";
 
 export const RAIL_FOLD_BELOW = 1100;
 export const SIDEBAR_FOLD_BELOW = 900;
@@ -44,6 +45,20 @@ export interface NarrowOpen {
 }
 
 export const NO_NARROW_OPEN: NarrowOpen = { rail: false, sidebar: false };
+
+/** What was opened by hand while narrow: the rail per kind of tab, as its
+ *  preference is. */
+export interface NarrowOpened {
+  rail: RailOpen;
+  sidebar: boolean;
+}
+
+export const NONE_OPENED: NarrowOpened = { rail: {}, sidebar: false };
+
+/** The narrow openings as they stand in a kind of tab. */
+export function narrowOpenIn(opened: NarrowOpened, kind: PaneKind): NarrowOpen {
+  return { rail: opened.rail[kind] ?? false, sidebar: opened.sidebar };
+}
 
 export interface PoseInput {
   winWidth: number;
@@ -90,8 +105,8 @@ export function responsivePose(i: PoseInput): Pose {
 
 /** The narrow openings after a width change: a column that left its narrow
  *  regime forgets being opened in it. Identity when nothing changes. */
-export function settleNarrowOpen(open: NarrowOpen, winWidth: number, stageMin = 0): NarrowOpen {
-  const rail = open.rail && railFoldsAt(winWidth, stageMin);
+export function settleNarrowOpen(open: NarrowOpened, winWidth: number, stageMin = 0): NarrowOpened {
+  const rail = railFoldsAt(winWidth, stageMin) ? open.rail : NONE_OPENED.rail;
   const sidebar = open.sidebar && sidebarFoldsAt(winWidth, stageMin);
   return rail === open.rail && sidebar === open.sidebar ? open : { rail, sidebar };
 }
