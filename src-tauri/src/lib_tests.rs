@@ -1432,6 +1432,33 @@ fn only_the_same_plan_sent_unasked_is_a_repeat() {
     assert!(!repeat(md));
 }
 
+/// Arming only says a plan is expected back. Copy command arms with no end, so
+/// the next plan can be weeks later and a real one: shown as the old one,
+/// approving it would build text nobody read.
+#[test]
+fn an_armed_session_still_shows_a_different_plan_as_a_new_version() {
+    let store = make_store();
+    let md = "# Plan\n\n## A\n\nSee [the notes](https://example.com/a).\n";
+    let (sections, stamped) = parser::parse_plan_with_sidecars(md);
+    store.upsert_plan("s1", "/tmp/d", stamped, sections, true, false);
+    let back = |arm: bool, marker: bool, body: &str| {
+        if arm {
+            // What the copied command and Reattach itself both do.
+            set_restore_armed(&store, "s1", true);
+        }
+        comes_back(&store, "s1", marker, &parser::parse_plan_with_sidecars(body).1)
+    };
+    assert!(!back(true, false, "# Something else\n\nDrop the table.\n"));
+    assert!(!store.take_restore("s1"), "spent on it all the same");
+    assert!(!back(true, false, &md.replace("example.com/a", "example.com/b")), "one link apart is a different plan");
+    assert!(!back(true, false, &format!("{REDLINE_RESTORE_PREFIX}:s1 -->\n\n# Then a plan follows\n")));
+    assert!(back(true, false, md), "the same plan");
+    assert!(back(true, true, &format!("{REDLINE_RESTORE_PREFIX}:s1 -->")), "the marker");
+    assert!(back(false, true, &format!("{REDLINE_RESTORE_PREFIX}:s1 -->")), "armed or not");
+    assert!(!back(false, false, md), "a repeat nobody armed is `resends_latest`'s to judge");
+    assert!(!comes_back(&store, "nobody", true, md));
+}
+
 #[test]
 fn mark_plan_build_requires_an_approved_plan_and_a_known_mode() {
     let store = make_store();

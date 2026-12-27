@@ -1934,12 +1934,26 @@ async fn handle_antigravity_stop(
 /// would be the answer to. Stricter than `plan_text_signature`, which can't see
 /// a changed link: a plan that differs at all is a new version.
 fn resends_latest(store: &SessionStore, session_id: &str, plan: &str) -> bool {
+    let Some(session) = store.get(session_id) else { return false };
+    let answering = session.revisions.iter().flat_map(|r| &r.comments).any(|c| matches!(c.status, CommentStatus::Submitted));
+    !answering && is_latest(&session, plan)
+}
+
+fn is_latest(session: &state::ReviewSession, plan: &str) -> bool {
     fn words(md: &str) -> Vec<String> {
         parser::strip_sidecar_lines(md).split_whitespace().map(str::to_string).collect()
     }
-    let Some(session) = store.get(session_id) else { return false };
-    let answering = session.revisions.iter().flat_map(|r| &r.comments).any(|c| matches!(c.status, CommentStatus::Submitted));
-    !answering && session.revisions.last().is_some_and(|r| words(&r.raw_plan_markdown) == words(plan))
+    session.revisions.last().is_some_and(|r| words(&r.raw_plan_markdown) == words(plan))
+}
+
+/// Whether this is the plan Redline holds already, back by Reattach or by the
+/// copied command: its body is the restore marker and nothing else, or, after
+/// an arming, the latest version word for word. Arming alone never says so.
+/// Copy command arms with no end to it, and a plan that differs and is held as
+/// the old one gets approved, and built, unread. Spends the arming either way.
+fn comes_back(store: &SessionStore, session_id: &str, marker: bool, plan: &str) -> bool {
+    let armed = store.take_restore(session_id);
+    store.get(session_id).is_some_and(|session| marker || (armed && is_latest(&session, plan)))
 }
 
 async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value) -> HookResponse {
@@ -2086,15 +2100,9 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
     // One-shot restore: the reviewer brought an already-reviewed plan back with
     // Reattach. The daemon already holds the authoritative plan,
     // so restore re-presents its own latest revision and ignores the submitted
-    // body (a resumed `claude` need only fire ExitPlanMode). Triggered by the
-    // armed flag (always consumed, strictly one-shot) or the restore sentinel
-    // the resume prompt writes — the sentinel also guards against a stray
-    // submission clobbering a real plan with the placeholder. A restore only
-    // applies to a session that has a revision to re-present.
-    let restore_armed = app_state.store.take_restore(&session_id);
-    let restore_requested =
-        (restore_armed || restore_sentinel.is_some()) && !ask_round_trip;
-    let restored = restore_requested && session_existed;
+    // body (a resumed `claude` need only fire ExitPlanMode). `comes_back` says
+    // which bodies those are; any other is a real plan, and a new version.
+    let restored = comes_back(&app_state.store, &session_id, restore_sentinel.is_some(), &plan_markdown) && !ask_round_trip;
 
     // A restore sentinel that we still couldn't bind to any held plan — the
     // rebind above found no session under the named target, and none exists
@@ -2212,12 +2220,6 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
         }
         (version, false)
     } else {
-        if restore_requested && !session_existed {
-            tracing::warn!(
-                session_id = %session_id,
-                "restore requested for a session with no revision to re-present; storing submitted plan"
-            );
-        }
         let upsert = app_state.store.upsert_plan(
             &session_id,
             &cwd,
