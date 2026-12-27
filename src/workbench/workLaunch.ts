@@ -16,6 +16,22 @@ export function captureWorkLaunchOrigin(state: WorkbenchState, req: { chatId?: s
   return { key, tabId: owner?.id ?? tab?.id ?? null, source, chat: !!req.chatId };
 }
 
+/** Whether the user is still where a plan was launched when it arrives: on
+ * the tab it was launched from, or looking at its agent. A plan nobody
+ * launched here (a `claude` typed into a terminal) is theirs to see only
+ * while that terminal is on screen. */
+export function stillAtLaunch(state: WorkbenchState, launch: { origin?: WorkLaunchOrigin | null; launchId?: string | null; terminalId?: string | null }): boolean {
+  const { origin, launchId, terminalId } = launch, set = state.sets[state.activeKey], tab = set && activeTabOf(set);
+  if (launchId && state.activeKey === `launch:${launchId}`) return true;
+  if (origin && origin.key === state.activeKey && origin.tabId === (tab?.id ?? null)) return true;
+  if (!terminalId || !set) return false;
+  const watched = [...(tab ? paneIdsOf(tab.root) : []), ...(state.drawer?.open && state.drawer.paneId ? [state.drawer.paneId] : [])];
+  return watched.some(id => {
+    const pane = set.panes[id];
+    return pane?.kind === "terminals" ? pane.data.tiles.includes(terminalId) : pane?.kind === "chat" && pane.data.source === "agent" && pane.data.terminalId === terminalId;
+  });
+}
+
 /** A closed/replaced source gets a quiet tab in its original workspace;
  * it never changes the identity of a different draft or resurrects a set. */
 export function launchedWorkAction(state: WorkbenchState, origin: WorkLaunchOrigin, agent: PaneInit): WorkbenchAction | null {

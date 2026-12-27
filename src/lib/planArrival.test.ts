@@ -12,12 +12,26 @@ const at = (over: Partial<ArrivalState>): ArrivalState => ({
 });
 
 describe("arrivalFocus", () => {
-  it("focuses from the Front Door — the plate becomes the plan", () => {
-    expect(arrivalFocus(at({}))).toBe("focus");
+  it("a new plan comes on screen only for someone still where they launched it", () => {
+    expect(arrivalFocus(at({ here: true }))).toBe("focus");
+    // Gone elsewhere, or a plan nobody here launched: a notice and a mark.
+    expect(arrivalFocus(at({}))).toBe("flash");
+    expect(arrivalFocus(at({ surface: "browser" }))).toBe("flash");
+  });
+
+  it("the same plan back unchanged moves nothing, wherever you are", () => {
+    for (const over of [{ here: true }, { activeId: "B" }, { activeId: "A", plateMode: "plan" as const }, { writing: true }]) {
+      expect(arrivalFocus(at({ ...over, unchanged: true }))).toBe("none");
+    }
+  });
+
+  it("flashes for a closed plan sent again: nobody is viewing it, and it was not launched here", () => {
+    expect(arrivalFocus(at({ activeId: "A", plateMode: "plan", awaited: true }))).toBe("flash");
+    expect(arrivalFocus(at({ activeId: null, awaited: true }))).toBe("flash");
   });
 
   it("flashes while you are reading another plan", () => {
-    expect(arrivalFocus(at({ activeId: "A", plateMode: "plan" }))).toBe("flash");
+    expect(arrivalFocus(at({ activeId: "A", plateMode: "plan", here: true }))).toBe("flash");
   });
 
   it("focuses when the same session's plan re-arrives — it's the answer you waited for", () => {
@@ -41,26 +55,21 @@ describe("arrivalFocus", () => {
     expect(arrivalFocus(at({ activeId: "A", plateMode: "plan", awaited: true }))).toBe("flash");
   });
 
-  it("expands a chat's plan only while its composer is idle", () => {
-    expect(arrivalFocus(at({ ownChatLaunch: true }))).toBe("focus");
-    expect(arrivalFocus(at({ ownChatLaunch: true, writing: true }))).toBe("flash");
-  });
-
-  it("focuses the selection on a masked surface (the caller leaves the surface alone)", () => {
+  it("focuses the selection on a masked surface it was launched from (the caller leaves the surface alone)", () => {
     for (const surface of ["browser", "memory", "servers"] as const) {
-      expect(arrivalFocus(at({ activeId: "A", plateMode: "plan", surface }))).toBe("focus");
+      expect(arrivalFocus(at({ activeId: "A", plateMode: "plan", surface, here: true }))).toBe("focus");
     }
   });
 
   it("flashes while a file, not a plan, is on the plate — reading is reading", () => {
     expect(arrivalFocus(at({ activeId: "A", plateMode: "file" }))).toBe("flash");
     expect(arrivalFocus(at({ activeId: "B", plateMode: "file" }))).toBe("flash");
-    expect(arrivalFocus(at({ plateMode: "file" }))).toBe("flash");
+    expect(arrivalFocus(at({ plateMode: "file", here: true }))).toBe("flash");
   });
 
   it("flashes while you are writing, wherever you are", () => {
-    expect(arrivalFocus(at({ writing: true }))).toBe("flash");
-    expect(arrivalFocus(at({ writing: true, surface: "browser" }))).toBe("flash");
+    expect(arrivalFocus(at({ writing: true, here: true }))).toBe("flash");
+    expect(arrivalFocus(at({ writing: true, here: true, surface: "browser" }))).toBe("flash");
     expect(arrivalFocus(at({ writing: true, activeId: "A", plateMode: "plan", surface: "drafter" }))).toBe("flash");
   });
 });

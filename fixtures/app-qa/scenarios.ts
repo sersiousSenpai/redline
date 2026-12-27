@@ -79,6 +79,7 @@ export interface SeedSession {
   updatedAt: number;
   status: "in_review" | "approved" | "aborted";
   attachState?: "idle" | "held" | "detached";
+  detachReason?: "expired" | "lost" | "restarted" | "undone" | "archived";
   runState?: string | null;
   titleOverride?: string | null;
   revisions: SeedRevision[];
@@ -380,8 +381,8 @@ function dinScenario(id: BoardId, title: string, roadmap: boolean): Scenario {
           screen: claudeScreen(DIN, DIN_PROMPT, DIN_TITLE),
           convo: dinTurnInFlight("", DIN_ROADMAP.sessionId),
         },
-    // A proposed plan holds Claude's ExitPlanMode until it is reviewed, so
-    // boot lands on it (App's held-session carve-out).
+    // A proposed plan holds Claude's ExitPlanMode until it is reviewed. Boot
+    // marks its row; it doesn't open itself.
     heldSessionId: roadmap ? DIN_ROADMAP.sessionId : null,
     storage: baseStorage(),
     session: dock(terminals.map((t) => ({ id: t.id, cwd: t.cwd }))),
@@ -678,7 +679,7 @@ function planDetachedScenario(): Scenario {
     ...base,
     id: "plan-detached",
     title: "Detached plan",
-    sessions: base.sessions.map((s) => (s.sessionId === DIN_ROADMAP.sessionId ? { ...s, attachState: "detached" as const } : s)),
+    sessions: base.sessions.map((s) => (s.sessionId === DIN_ROADMAP.sessionId ? { ...s, attachState: "detached" as const, detachReason: "restarted" as const } : s)),
   };
 }
 

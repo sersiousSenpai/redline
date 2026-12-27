@@ -366,10 +366,10 @@ import { beginMeasure, endMeasure } from "./workbench/perf";
 // The workbench (W1): the centre as per-session tab sets of typed panes.
 // `store`, `persist` and the `view` selectors are the boot-path pieces
 // beyond perf: App reads what the active tab shows straight off the state.
-import { createWorkbenchStore, useWorkbench } from "./workbench/store";
+import { byRedline, createWorkbenchStore, useWorkbench } from "./workbench/store";
 import { bootToHome, migrateToWorkbenchOnce, persistWorkbench, readWorkbench, retireLegacyKeys } from "./workbench/persist";
 import { useDraftPaneSync } from "./workbench/useDraftPaneSync";
-import { captureWorkLaunchOrigin, launchedWorkAction, mintedDraftAction, type WorkLaunchOrigin } from "./workbench/workLaunch";
+import { captureWorkLaunchOrigin, launchedWorkAction, mintedDraftAction, stillAtLaunch, type WorkLaunchOrigin } from "./workbench/workLaunch";
 import { activePanes, doorLands, findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectDrawerCovers, selectFocusedDoorDestination, selectLayoutKey, selectStageView, selectTabCompanion, selectVisibleCompanion, shownPanes, tileOf } from "./workbench/view";
 import { needsYouTerminals, terminalStatus, wallStatus } from "./workbench/status";
 import type { NeedReason } from "./lib/sessionGroups";
@@ -4349,15 +4349,13 @@ function App() {
       console.error("delete_session failed", err);
       return;
     }
-    const list = await refreshSummaries();
+    await refreshSummaries();
     // Its tabs in other sets close (D29). Standing in its own set, the
-    // stage goes Home and the next session opens there, as a tab.
-    wb.dispatch({ type: "dropSessionPanes", sessionIds: [id] });
+    // stage goes Home; no other plan opens in its place.
+    byRedline("it was deleted", () => wb.dispatch({ type: "dropSessionPanes", sessionIds: [id] }));
     if (id === activeId && wb.getState().activeKey === planKey(id)) {
-      const next = list[0]?.sessionId ?? null;
       setActiveId(null);
-      if (next) setActiveId(next);
-      else setSession(null);
+      setSession(null);
     }
     // Sweep the session's crash-recovery Y.Docs from IndexedDB. Dynamic
     // import: the yjs graph stays in the lazy PlanEditor chunk. Runs after
@@ -4451,18 +4449,15 @@ function App() {
       // read. Opening Redline is nearly always "I want to build something",
       // and the plans are one click away in the sidebar either way.
       //
-      // One carve-out: a session still HELD is Claude literally paused mid-
-      // run waiting on your verdict. Burying that behind a prompt box would
-      // leave an agent blocked with nothing on screen saying so, so a held
-      // plan still claims the plate. The backend picks it from the same list
-      // it returned, so the routing target is always in the list it routes
-      // within.
-      // A reload keeps the set it was on (`wbReload`): no held plan and no
-      // landing moves it; its own session loads.
-      const held = wbReload ? sessionIdOf(wb.getState().activeKey) : boot?.heldSessionId ?? null;
-      if (!wbReload) setActiveId(held);
-      await loadSession(held);
-      if (held) markOnce("rl:session-ready");
+      // A plan that arrived while the window was still coming up doesn't
+      // open itself either: its row is marked, and "need you" counts it.
+      // A reload keeps the set it was on (`wbReload`): no landing moves it;
+      // its own session loads.
+      const own = wbReload ? sessionIdOf(wb.getState().activeKey) : null;
+      if (!wbReload) setActiveId(null);
+      if (!wbReload && boot?.heldSessionId) setUnseenPlanIds(new Set([boot.heldSessionId]));
+      await loadSession(own);
+      if (own) markOnce("rl:session-ready");
       // Landing: "last" (default) keeps the persisted surface — today's
       // behavior. A fixed or per-project landing overrides it; a landing on
       // a disabled surface falls back to the document. Inside a harness the
@@ -4557,35 +4552,21 @@ function App() {
         next.delete(payload.sessionId);
         return next;
       });
-      if (payload.sessionId === activeId) {
-        // A fresh plan means Claude is waiting again — re-arm the banner for
-        // any future detach (the derived state clears via attachState=held).
-        setDetachDismissed(false);
-      }
-      void refreshSummaries().then((list) => {
-        // Restore landed: drafts from before the detach were carried onto the
-        // re-presented revision. Nudge — the user's next move is theirs.
-        if (payload.restored) {
-          const pending =
-            list.find((s) => s.sessionId === payload.sessionId)
-              ?.pendingCount ?? 0;
-          if (pending > 0) {
-            setToast(
-              `${pending} pending comment${pending === 1 ? "" : "s"} carried over — Send to ${
-                resolveRestoreHarness({
-                  backend: list.find((s) => s.sessionId === payload.sessionId)
-                    ?.backend,
-                }).label
-              } when ready`,
-            );
-          }
-        }
-        // Where a new plan lands is one rule (`arrivalFocus`): it takes focus
-        // unless you are in the middle of something else — writing, or
-        // reading another plan, a file or an older version of this one.
-        // (A new version of the plan already selected lands in place.)
+      void refreshSummaries().then((list) => byRedline("its plan arrived", () => {
+        // Where a plan lands is one rule (`arrivalFocus`): it comes on screen
+        // for someone still where they launched it, in place for someone
+        // viewing it, and for everyone else it is a notice and a mark on its
+        // row — no tab opens. Read off the workbench as it is NOW: its tab
+        // may have been closed since the event.
         // Taking focus never opens the discussion pane or dock, nor the door
         // or its card, and never closes them: they stay as the user left them.
+        const wbNow = wb.getState();
+        const view = selectStageView(wbNow);
+        const viewing = payload.sessionId === view.activeId;
+        // A new version is not a new plan: closed, it stays closed.
+        const isNew = payload.isNewSession || payload.threadStart;
+        const here = isNew && stillAtLaunch(wbNow, { origin: arrivingLaunch?.from, launchId: payload.launchId, terminalId: payload.terminalId ?? arrivingLaunch?.terminalId });
+        const mark = () => setUnseenPlanIds((prev) => (prev.has(payload.sessionId) ? prev : new Set(prev).add(payload.sessionId)));
         const focusIntercepted = () => {
           selectSessions();
           setActiveId(payload.sessionId);
@@ -4617,17 +4598,16 @@ function App() {
         // quietly, the plan's set gets its Plan tab without being selected
         // (D1's "elsewhere"), and the row's pulse carries the news.
         const launchDoor = !!payload.launchId && doorLaunchTabRef.current?.launchId === payload.launchId ? doorLaunchTabRef.current : null;
-        const wbNow = wb.getState();
         // The launch's own set (its Agent tab, and the door it came through):
         // it becomes the plan's set, the door its Plan tab (D1: selected
-        // when the user is on it, inserted quietly when not).
+        // when the user is on it). With nobody there, no other set gets one.
         const launchSetKey = payload.launchId ? launchKey(payload.launchId) : null;
         const launchSet = launchSetKey && wbNow.sets[launchSetKey] ? launchSetKey : null;
         const ownLaunch = !!launchSet && wbNow.activeKey === launchSet;
         const ownDoorTab = !!launchDoor && launchDoor.key === wbNow.activeKey && wbNow.sets[launchDoor.key]?.activeTabId === launchDoor.tabId;
         if (launchSet) {
           doorLaunchTabRef.current = null;
-          wb.dispatch({ type: "rekeySession", from: launchSet, to: planKey(payload.sessionId), activate: !writingNow(document.activeElement, typedAtRef.current, Date.now()) });
+          wb.dispatch({ type: "rekeySession", from: launchSet, to: planKey(payload.sessionId), quiet: !here, activate: !writingNow(document.activeElement, typedAtRef.current, Date.now()) });
         } else if (launchDoor && !ownDoorTab) {
           retireDoorLaunchTab(payload.launchId);
           wb.dispatch({ type: "ensureDefaults", key: planKey(payload.sessionId) });
@@ -4636,29 +4616,31 @@ function App() {
         const title = list.find((item) => item.sessionId === payload.sessionId)?.planTitle ?? null;
         if (graduated && arrivingLaunch?.chatId) {
           const chatId = arrivingLaunch.chatId;
-          wb.dispatch({ type: "linkConversation", companionId: chatId, sessionId: payload.sessionId });
           const title = list.find(item => item.sessionId === payload.sessionId)?.planTitle ?? "Plan";
           setChatReceipts(previous => ({ ...previous, [chatId]: { ...previous[chatId], instruction: previous[chatId]?.instruction ?? "", status: "done", launchId: payload.launchId ?? undefined, sessionId: payload.sessionId, title } }));
           // The chat turns into its plan in place only while you sit idle
           // in it: the agent picks the moment, minutes later.
-          const current = activePanes(wb.getState());
-          const ownChatLaunch = current.panes.some(pane => pane.kind === "chat" && pane.data.source === "companion" && pane.data.companionId === chatId);
-          if (arrivalFocus({ activeId, sessionId: payload.sessionId, surface: stageSurfaceRef.current, plateMode: plateModeRef.current, writing, ownChatLaunch }) === "focus" && ownChatLaunch) {
+          const ownChatLaunch = activePanes(wb.getState()).panes.some(pane => pane.kind === "chat" && pane.data.source === "companion" && pane.data.companionId === chatId);
+          wb.dispatch({ type: "linkConversation", companionId: chatId, sessionId: payload.sessionId, quiet: !ownChatLaunch });
+          if (ownChatLaunch && !writing) {
             selectSurfaceRef.current("document");
             focusIntercepted();
             if (window.innerWidth >= 1100) { setPaneCollapsed(false); setNarrowOpen(NO_NARROW_OPEN); }
           } else {
+            mark();
             notice("Your chat became a plan", "Open");
           }
           return;
         }
-        // A new version of the plan already selected is news of its own.
-        const revision = payload.sessionId === activeId;
+        // A new version of a plan is news of its own.
+        const revision = viewing || !isNew;
         const focus = arrivalFocus({
-          activeId,
+          activeId: view.activeId,
           sessionId: payload.sessionId,
-          surface: stageSurfaceRef.current,
-          plateMode: plateModeRef.current,
+          here,
+          unchanged: payload.unchanged,
+          surface: view.surface,
+          plateMode: plateFace(view, view.activeId),
           viewedVersion: viewedVersionRef.current,
           awaited,
           writing,
@@ -4671,6 +4653,10 @@ function App() {
             choosing: hasChildOverlay(),
           }, payload.launchId, Date.now()),
         });
+        if (focus === "none") {
+          if (viewing) void loadSession(payload.sessionId);
+          return;
+        }
         if (focus === "handoff") {
           // The plan you launched with ⏎ from the door you are still in: that
           // was the gesture, and this is what it asked for. The door hands
@@ -4696,8 +4682,12 @@ function App() {
           }
           // The plan itself, as a tab of the set on screen (D29): its Plan
           // tab comes forward, beside the launch's Agent tab when that is
-          // here (rekeySession put it there).
-          focusIntercepted();
+          // here (rekeySession put it there). The plan being viewed is
+          // already open: only its version moves.
+          if (viewing) {
+            setViewedVersionNumber(null);
+            void loadSession(payload.sessionId);
+          } else focusIntercepted();
           announceDoor(arrivalMessage(title, revision));
           return;
         }
@@ -4706,29 +4696,25 @@ function App() {
           // come back to — a Plan tab in this set, behind the surface you
           // chose, which is not yanked away (D29); the notice's Review
           // brings it forward.
-          wb.dispatch({ type: "openInActive", pane: { kind: "plan", data: { sessionId: payload.sessionId, version: null } }, activate: false });
+          if (!viewing) wb.dispatch({ type: "openInActive", pane: { kind: "plan", data: { sessionId: payload.sessionId, version: null } }, activate: false });
           setViewedVersionNumber(null);
           void loadSession(payload.sessionId);
           notice(arrivalMessage(title, revision), "Review");
           return;
         }
-        // flash — you are in the middle of something else. Nothing moves:
+        // flash — you are somewhere else, or in the middle of something.
+        // Nothing moves and no tab opens:
         // the row pulses until it is opened (and glows once), and the notice
         // offers the switch we declined. The pill wears nothing for it: the
         // row and the notice already say it, and the plan is first under
         // Plans the next time the door opens. A new version of the plan
         // already selected is not a new row: its data refreshes under the
         // version you are on, and the row only glows.
-        if (revision) void loadSession(payload.sessionId);
-        else setUnseenPlanIds((prev) => {
-          if (prev.has(payload.sessionId)) return prev;
-          const next = new Set(prev);
-          next.add(payload.sessionId);
-          return next;
-        });
+        if (viewing) void loadSession(payload.sessionId);
+        else mark();
         setArrivalGlow({ sessionId: payload.sessionId, nonce: Date.now() });
         notice(arrivalMessage(title, revision), "Open");
-      });
+      }));
       if (
         payload.sessionId === activeId &&
         (payload.resolutionParseError ||
@@ -6974,7 +6960,7 @@ function App() {
     }).then(() => null).catch((err: unknown) => String(err));
     if (recordError) return { ok: false, reason: `Could not record the plan launch: ${recordError}`, retryable: true };
 
-    const pending: PendingLaunch = { launchId, chatId: req.chatId ?? undefined, origin: req.origin, prompt: trimmed, startedAt, terminalId, projectPath: req.projectPath, draftId: req.draftId, restore: req.restore };
+    const pending: PendingLaunch = { launchId, chatId: req.chatId ?? undefined, origin: req.origin, prompt: trimmed, startedAt, terminalId, projectPath: req.projectPath, draftId: req.draftId, restore: req.restore, from: req.background ? null : workOrigin };
     // Register before typing: an immediate intercept must be able to match the
     // launch. A run sends no plan, so it registers nothing for an intercept to
     // match and claims no decision window.

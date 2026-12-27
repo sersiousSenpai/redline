@@ -46,13 +46,13 @@ export interface RowActs {
 
 /** A plan session's menu. A held session cannot be archived: Claude is
  *  waiting on its review. */
-export function planRowActions(session: { archivedAt?: number | null; held: boolean }, act: RowActs): RowAction[] {
+export function planRowActions(session: { archivedAt?: number | null }, act: RowActs): RowAction[] {
   return [
     { label: "Open plan", icon: glyph(FileText), onSelect: act.open },
     ...(act.workspace ? [{ label: "Open as workspace", icon: glyph(AppWindow), onSelect: act.workspace }] : []),
     ...(act.chat ? [{ label: "Open chat", icon: glyph(MessageSquare), onSelect: act.chat }] : []),
     ...(act.rename ? [{ label: "Rename", icon: glyph(Pencil), onSelect: act.rename }] : []),
-    ...(act.archive ? [{ label: session.archivedAt ? "Unarchive" : "Archive", icon: glyph(session.archivedAt ? ArchiveRestore : Archive), disabled: session.held, onSelect: act.archive }] : []),
+    ...(act.archive ? [{ label: session.archivedAt ? "Unarchive" : "Archive", icon: glyph(session.archivedAt ? ArchiveRestore : Archive), onSelect: act.archive }] : []),
     ...(act.remove ? [{ label: "Delete plan", icon: glyph(Trash2), shortcut: "⌫", danger: true, divided: true, onSelect: act.remove }] : []),
   ];
 }

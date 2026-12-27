@@ -16,9 +16,24 @@ import type { WorkbenchAction } from "./reducer";
 
 export type Reducer = (state: WorkbenchState, action: WorkbenchAction) => WorkbenchState;
 
+let cause: string | null = null;
+/** Redline, not the reviewer, is doing what `run` dispatches, and why: the
+ *  tab journal reads it (`lib/planTabs`). */
+export function byRedline<T>(why: string, run: () => T): T {
+  cause = why;
+  try {
+    return run();
+  } finally {
+    cause = null;
+  }
+}
+export const redlineCause = () => cause;
+
 export interface WorkbenchStore {
   getState(): WorkbenchState;
   dispatch(action: WorkbenchAction): void;
+  /** The action being told about. */
+  lastAction(): string;
   /** Replace the whole state (a boot read, a test). Notifies when changed. */
   replace(next: WorkbenchState): void;
   subscribe(listener: () => void): () => void;
@@ -26,6 +41,7 @@ export interface WorkbenchStore {
 
 export function createWorkbenchStore(initial: WorkbenchState, reducer: Reducer | (() => Promise<Reducer>)): WorkbenchStore {
   let state = initial;
+  let last = "";
   const listeners = new Set<() => void>();
   const notify = () => {
     for (const l of Array.from(listeners)) l();
@@ -36,7 +52,10 @@ export function createWorkbenchStore(initial: WorkbenchState, reducer: Reducer |
     void (reducer as () => Promise<Reducer>)().then((fn) => {
       reduce = fn;
       let next = state;
-      for (const action of queue.splice(0)) next = fn(next, action);
+      for (const action of queue.splice(0)) {
+        next = fn(next, action);
+        last = action.type;
+      }
       if (next === state) return;
       state = next;
       notify();
@@ -44,6 +63,7 @@ export function createWorkbenchStore(initial: WorkbenchState, reducer: Reducer |
   }
   return {
     getState: () => state,
+    lastAction: () => last,
     dispatch(action) {
       if (!reduce) {
         queue.push(action);
@@ -51,6 +71,7 @@ export function createWorkbenchStore(initial: WorkbenchState, reducer: Reducer |
       }
       const next = reduce(state, action);
       if (next === state) return;
+      last = action.type;
       state = next;
       notify();
     },
