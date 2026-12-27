@@ -32,6 +32,8 @@ jobs:
   rust:
     runs-on: macos-15
     timeout-minutes: 60
+    env:
+      CMAKE_PROJECT_INCLUDE_BEFORE: ${{ github.workspace }}/.github/whisper-any-mac.cmake
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

@@ -49,6 +49,7 @@ jobs:
     timeout-minutes: 120
     env:
       HAS_APPLE_CERT: ${{ secrets.APPLE_CERTIFICATE != '' }}
+      CMAKE_PROJECT_INCLUDE_BEFORE: ${{ github.workspace }}/.github/whisper-any-mac.cmake
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
