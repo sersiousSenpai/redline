@@ -93,9 +93,11 @@ describe("the user's card", () => {
   const screenshot: TurnChip = { kind: "screenshot", label: "tab 2 — Docs", path: "/tmp/shot.png", width: 1200, height: 800, body: attachmentBody("screenshot", "tab 2 — Docs", "/tmp/shot.png", 1200, 800) };
 
   it("BC-40 chips survive sending: a message reads back into the chips it was composed from", () => {
-    const quote = userTurnParts(promptForSelection({ id: 1, action: "ask", text: "Token buckets refill\nat a fixed rate.", url: "", title: "", note: "", locator: null })).chips[0];
+    const quote = userTurnParts(promptForSelection({ id: 1, action: "ask", text: "Token buckets refill\nat a fixed rate.", url: "https://docs.test/limits", title: "Rate\nlimits", note: "", locator: null })).chips[0];
     const element = userTurnParts(inspectorSeed({ tag: "button", accessibleName: "Buy now", selectors: ["#buy"] }).text).chips[0];
+    // Named after the passage; the page it is from is there for the agent.
     expect(quote).toMatchObject({ kind: "quote", label: "Token buckets refill at a fixed rate." });
+    expect(quote.body).toBe("> Token buckets refill\n> at a fixed rate.\n> — from Rate limits (https://docs.test/limits)");
     expect(element).toMatchObject({ kind: "element", label: "<button> Buy now" });
     const chips = [quote, element, screenshot];
     const body = composeTurn(chips, "  Why does this cost more?  ");

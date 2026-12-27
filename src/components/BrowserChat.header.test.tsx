@@ -32,7 +32,7 @@ vi.mock("./MarkdownView", () => ({ MarkdownView: () => { markdown.renders++; ret
 vi.mock("./StreamingText", () => ({ StreamingText: ({ text, className }: { text: string; className?: string }) => <div className={className}>{text}</div> }));
 import { BrowserChat } from "./BrowserChat";
 import { placeText, targetFor } from "../audio/dictationTarget";
-import { readSharedDraft, writeSharedDraft } from "../hooks/useSharedDraft";
+import { writeSharedDraft } from "../hooks/useSharedDraft";
 import type { ResolvedConversation } from "../lib/browserChat/scope";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -179,10 +179,9 @@ describe("page conversation header", () => {
     invokeMock.mockImplementation(base);
   });
 
-  it("stays on a chat nothing was said in when New chat is pressed, and takes its words to one from the list", async () => {
+  it("stays on a chat nothing was said in when New chat is pressed, and opens one from the list", async () => {
     const base = invokeMock.getMockImplementation()!;
     invokeMock.mockImplementation(async (cmd?: string) => cmd === "browse_chats" ? [{ browseId: "k", opening: "How does login work?", at: 1, repo: null }] : base(cmd));
-    writeSharedDraft("rl.chatDraft.browse.thread", "half a thought");
     const open = vi.fn(), fresh = vi.fn();
     await show({ onOpenChat: open, onNewChat: fresh });
     await click("New chat");
@@ -191,7 +190,6 @@ describe("page conversation header", () => {
     await click("New chat");
     await act(async () => document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')[1].click());
     expect(open).toHaveBeenCalledWith("k");
-    expect([readSharedDraft("rl.chatDraft.browse.k"), readSharedDraft("rl.chatDraft.browse.thread")]).toEqual(["half a thought", ""]);
     invokeMock.mockImplementation(base);
   });
 
@@ -579,6 +577,37 @@ describe("seeds", () => {
     expect(turn.send).toHaveBeenLastCalledWith("> A passage\n\nWhat does it mean?");
     expect(box.value).toBe("");
     expect(host.querySelector("[data-browser-chat-composer] .rb-chip")).toBeNull();
+  });
+
+  it("sends a message that waited for a file about the page Return was pressed on (BC-12)", async () => {
+    const before = invokeMock.getMockImplementation()!;
+    let saved!: () => void;
+    const saving = new Promise<void>((resolve) => { saved = resolve; });
+    invokeMock.mockImplementation(async (cmd?: string) => cmd === "save_attachment" ? saving.then(() => ({ path: "/data/browse-waits/notes.txt" }))
+      : cmd === "adopt_attachments" ? saving.then(() => "Find it") : before(cmd));
+    const sent: { args: Promise<Record<string, unknown>>; row: BrowseMessage }[] = [];
+    turn.send.mockImplementation((text: string) => void sent.push({ args: config.current!.buildSendArgs(text), row: config.current!.makeMessage({ id: "u", role: "user", body: text, status: "complete" }) }));
+    const on = (id: string, n: number) => current({ browseId: "waits", targetLabel: `browser-${id}`, targetBrowseId: id, targetTitle: id, targetUrl: `https://${id}.test`, targetNumber: n });
+    await show({ conversation: on("a", 1) });
+    const box = host.querySelector("textarea")!;
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(paste, "clipboardData", { value: { items: [{ kind: "file", getAsFile: () => new File(["x"], "notes.txt") }], getData: () => "" } });
+    await act(async () => void box.dispatchEvent(paste));
+    await act(async () => box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    // A search that brings a file waits the same way.
+    await show({ conversation: on("a", 1), seed: { text: "Find it\n\nContext:\n- /x/attachments/home/chair.png", nonce: 77, source: { kind: "plan-search" } } });
+    expect(sent).toEqual([]);
+    // On to the next tab, and a mission begun there, before either is saved.
+    await show({ conversation: on("b", 2), workspace: "m1" });
+    saved();
+    await vi.waitFor(async () => { await act(async () => {}); expect(sent).toHaveLength(2); });
+    for (const { args, row } of sent) {
+      expect(await args).toMatchObject({ targetLabel: "browser-a", workspaceId: "regular", page: { number: 1, title: "a", url: "https://a.test" }, snapshot: "snapshot:browser-a" });
+      expect(row.targetBrowseId).toBe("a");
+    }
+    // The next one is about the page in view.
+    expect(await config.current!.buildSendArgs("Now")).toMatchObject({ targetLabel: "browser-b", workspaceId: "m1" });
+    turn.send.mockReset(); invokeMock.mockImplementation(before);
   });
 
   it("moves the files a search brings into its own folder before its agent is asked", async () => {

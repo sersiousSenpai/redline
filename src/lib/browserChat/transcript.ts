@@ -271,7 +271,7 @@ export function userTurnParts(body: string): { chips: TurnChip[]; text: string }
     if (lines[0].startsWith(">")) {
       const n = lines.findIndex((l) => !l.startsWith(">"));
       const quote = lines.slice(0, n < 0 ? undefined : n);
-      const passage = quote.map((l) => l.replace(/^> ?/, "")).join(" ").replace(/\s+/g, " ").trim();
+      const passage = quote.map((l) => l.replace(/^> ?/, "")).filter((l) => !l.startsWith("— from ")).join(" ").replace(/\s+/g, " ").trim();
       chips.push({ kind: "quote", label: clip(passage, 60), body: quote.join("\n") });
       rest = n < 0 ? "" : lines.slice(n).join("\n");
     } else if (rest.startsWith(`${ELEMENT_HEAD}\n\n\`\`\`json\n`)) {

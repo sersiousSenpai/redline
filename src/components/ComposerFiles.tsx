@@ -7,7 +7,7 @@ import { AttachmentTray } from "./AttachmentTray";
 
 /** What Home's composer asks of its files: take these, does the send wait,
  *  and is this paste a picture. */
-export type ComposerFilesHandle = Pick<ReturnType<typeof useChatFiles>, "keep" | "hold" | "onPaste">;
+export type ComposerFilesHandle = Pick<ReturnType<typeof useChatFiles<string>>, "keep" | "hold" | "onPaste">;
 
 /** The files half of Home's composer (`FrontDoor`): drops, pastes and the
  *  tray. A chunk of its own, so none of it is startup code; the composer

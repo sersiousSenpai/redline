@@ -272,7 +272,7 @@ impl BrowseState {
         let harness = self.db.get_browse_harness(&browse_id);
         let provider = Provider::of(&harness);
         let TurnPlace { cwd, session: prior_session, repo, restarted } =
-            turn_place(&self.db, &browse_id, provider, started_in)?;
+            turn_place(&self.db, &browse_id, provider, |id| session_folder(provider, id))?;
 
         // Persist the check-in into the tab's OWN thread, framed so it reads as a
         // colleague's visit rather than something the user typed.
@@ -884,6 +884,35 @@ struct TurnPlace {
     restarted: bool,
 }
 
+/// The folder a session started in, as its provider recorded it.
+fn session_folder(provider: Provider, id: &str) -> Option<String> {
+    match provider {
+        Provider::Claude => started_in(id),
+        Provider::Codex => {
+            let home = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from)
+                .or_else(|| Some(std::path::Path::new(&std::env::var_os("HOME")?).join(".codex")))?;
+            codex_thread_folder(&home.join("sessions"), id)
+        }
+    }
+}
+
+/// The folder off the first line of a Codex thread's record, which is kept as
+/// `sessions/<year>/<month>/<day>/rollout-<time>-<thread>.jsonl`.
+fn codex_thread_folder(dir: &std::path::Path, thread: &str) -> Option<String> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).collect();
+    // The newest day first.
+    entries.sort_unstable_by(|a, b| b.cmp(a));
+    entries.iter().find_map(|path| {
+        if path.is_dir() {
+            return codex_thread_folder(path, thread);
+        }
+        path.file_name()?.to_str()?.strip_suffix(".jsonl")?.strip_suffix(thread)?.strip_suffix('-')?;
+        let mut first = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(std::fs::File::open(path).ok()?), &mut first).ok()?;
+        serde_json::from_str::<serde_json::Value>(&first).ok()?["payload"]["cwd"].as_str().map(str::to_string)
+    })
+}
+
 /// A page chat's place: its own repo, by the rule every chat follows
 /// (`chat_place`). ONE resolution for the turn and the consult.
 ///
@@ -893,6 +922,9 @@ struct TurnPlace {
 /// (moved, or its transcript or folder gone) is let go for a recap, never
 /// tried: that would be an error, and then an empty conversation. An empty id
 /// is one `move_chat` let go.
+///
+/// Codex resumes a thread from any folder, so for one its record only says
+/// where a chat with no repo was working; without it, the home folder.
 fn turn_place(
     db: &Database,
     browse_id: &str,
@@ -902,11 +934,13 @@ fn turn_place(
     let repo = db.browse_project(browse_id).filter(|repo| !repo.is_empty());
     let stored = resume_id(db, browse_id, provider);
     let prior = stored.clone().filter(|id| !id.is_empty());
-    let started = prior.as_deref().filter(|_| provider == Provider::Claude).and_then(started_in);
+    let codex = provider == Provider::Codex;
+    let started = prior.as_deref().filter(|_| !codex || repo.is_none()).and_then(started_in)
+        .filter(|dir| !codex || std::path::Path::new(dir).is_dir());
     let ChatPlace { cwd, session } = chat_place(repo.clone(), prior, |_| started.clone())?;
     let canonical = |dir: &str| std::fs::canonicalize(dir).ok();
     let session = session.filter(|_| {
-        provider == Provider::Codex || started.as_deref().is_some_and(|dir| dir == cwd || canonical(dir).is_some_and(|dir| Some(dir) == canonical(&cwd)))
+        codex || started.as_deref().is_some_and(|dir| dir == cwd || canonical(dir).is_some_and(|dir| Some(dir) == canonical(&cwd)))
     });
     Ok(TurnPlace { restarted: stored.is_some() && session.is_none(), cwd, session, repo })
 }
@@ -1290,7 +1324,7 @@ fn start_browse_turn(
         let harness = browse.db.get_browse_harness(&browse_id);
         let provider = Provider::of(&harness);
         let TurnPlace { cwd, session: prior_session, repo, restarted } =
-            turn_place(&browse.db, &browse_id, provider, started_in)?;
+            turn_place(&browse.db, &browse_id, provider, |id| session_folder(provider, id))?;
         let thread = browse.db.load_browse_thread(&browse_id).unwrap_or_default();
         let mut history = carried_history(&thread, &message_id, provider, prior_session.is_some(), restarted);
         if restarted && !history.is_empty() {
@@ -2614,6 +2648,38 @@ mod tests {
         // A repo that is gone is said, not run somewhere else.
         db.set_browse_project("tab", "/nowhere/atlas").unwrap();
         assert!(turn_place(&db, "tab", Provider::Claude, |_| None).unwrap_err().contains("/nowhere/atlas"));
+    }
+
+    /// A Codex chat from before v12 goes on in the folder its thread records,
+    /// not in the home folder. Codex can resume from anywhere, so a record or a
+    /// folder that is gone never costs it the thread.
+    #[test]
+    fn a_codex_chat_from_before_repos_goes_on_in_the_folder_its_thread_records() {
+        let (atlas, tray) = two_repos();
+        let sessions = std::env::temp_dir().join(format!("redline-codex-sessions-{}", uuid::Uuid::new_v4()));
+        let day = sessions.join("2026/12/17");
+        std::fs::create_dir_all(&day).unwrap();
+        let record = |thread: &str, cwd: &str| std::fs::write(
+            day.join(format!("rollout-2026-12-17T16-44-03-{thread}.jsonl")),
+            format!("{}\n{{\"type\":\"turn_context\"}}\n", serde_json::json!({"type": "session_meta", "payload": {"id": thread, "cwd": cwd}})),
+        ).unwrap();
+        record("t-1", &atlas);
+        record("other-t-2", &tray);
+        let folder = |thread: &str| codex_thread_folder(&sessions, thread);
+        assert_eq!(folder("t-1").as_deref(), Some(atlas.as_str()));
+        assert_eq!(folder("t-3"), None);
+
+        let db = Database::open_in_memory().unwrap();
+        db.set_browse_codex_thread("tab", "t-1", "{}").unwrap();
+        let place = || turn_place(&db, "tab", Provider::Codex, folder).unwrap();
+        assert_eq!(place(), TurnPlace { cwd: atlas.clone(), session: Some("t-1".into()), repo: None, restarted: false });
+        let home = std::env::var("HOME").unwrap();
+        record("t-1", &format!("{atlas}/gone"));
+        assert_eq!(place(), TurnPlace { cwd: home, session: Some("t-1".into()), repo: None, restarted: false });
+        // In a repo of its own, the record says nothing.
+        record("t-1", &atlas);
+        db.set_browse_project("tab", &tray).unwrap();
+        assert_eq!(place(), TurnPlace { cwd: tray.clone(), session: Some("t-1".into()), repo: Some(tray.clone()), restarted: false });
     }
 
     /// Codex resumes a thread from any folder, so moving lets its thread go by
