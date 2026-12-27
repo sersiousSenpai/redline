@@ -1190,10 +1190,13 @@ export const TerminalTabs = memo(
   const repoIcons = useRepoIcons(tabDirs);
   const reposKey = useMemo(
     () => JSON.stringify(tabs.flatMap((t, i) => {
-      const dir = tabDirs[i];
-      return dir ? [[t.id, repoIcons.get(dir)?.root ?? dir]] : [];
+      // Only a git checkout's own root: a folder inside one, or one not
+      // looked up yet, would be taken for a repo and remembered as one.
+      const found = repoIcons.get(tabDirs[i] ?? "");
+      const repo = found?.git && homePath ? tabProjectDir(found.root, homePath) : null;
+      return repo ? [[t.id, repo]] : [];
     })),
-    [tabs, tabDirs, repoIcons],
+    [tabs, tabDirs, repoIcons, homePath],
   );
   useEffect(() => { onRepos?.(new Map(JSON.parse(reposKey) as [string, string][])); }, [reposKey, onRepos]);
 

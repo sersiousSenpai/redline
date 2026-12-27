@@ -874,7 +874,7 @@ const handlers: Record<string, Handler> = {
   // A repo has no logo file: the dock draws its generated mark.
   repo_icon: (a) => {
     const cwd = String(a?.cwd ?? HOME);
-    return { root: cwd, name: cwd.split("/").filter(Boolean).pop() ?? cwd, dataUrl: null };
+    return { root: cwd, name: cwd.split("/").filter(Boolean).pop() ?? cwd, dataUrl: null, git: true };
   },
   // The file tree of a session's repo: a plausible top level.
   list_dir: (a) => {

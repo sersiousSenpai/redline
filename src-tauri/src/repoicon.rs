@@ -47,6 +47,9 @@ pub struct RepoIcon {
     pub name: String,
     /// `data:<mime>;base64,…`, or `None` when the repo ships no usable logo.
     pub data_url: Option<String>,
+    /// Whether `root` is a git checkout, not just the folder itself for want
+    /// of one: only then is it the repo a terminal is in.
+    pub git: bool,
 }
 
 /// How far up from a cwd we'll look for a repo root. Deep enough for a package
@@ -187,6 +190,7 @@ pub fn repo_icon(cwd: String) -> RepoIcon {
         .unwrap_or_default();
     RepoIcon {
         data_url: find_icon(&root),
+        git: root.join(".git").exists(),
         root: root.to_string_lossy().into_owned(),
         name,
     }
@@ -385,11 +389,20 @@ mod tests {
         let icon = repo_icon(nested.to_string_lossy().into_owned());
         assert_eq!(icon.root, root.to_string_lossy());
         assert_eq!(icon.name, root.file_name().unwrap().to_string_lossy());
+        assert!(icon.git);
         assert!(icon
             .data_url
             .unwrap()
             .starts_with("data:image/svg+xml;base64,"));
         fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_folder_in_no_repo_says_so() {
+        let dir = tmpdir("plain");
+        let icon = repo_icon(dir.to_string_lossy().into_owned());
+        assert_eq!((icon.root.as_str(), icon.git), (dir.to_string_lossy().as_ref(), false));
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

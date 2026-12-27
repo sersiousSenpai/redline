@@ -43,7 +43,7 @@ const getSnapshot = () => cache;
  *  entries no consumer is showing once past the cap. */
 function remember(cwd: string, res: RepoIconResult) {
   for (const known of cache.values()) {
-    if (known.root === res.root && known.dataUrl === res.dataUrl) {
+    if (known.root === res.root && known.dataUrl === res.dataUrl && known.git === res.git) {
       res = known;
       break;
     }

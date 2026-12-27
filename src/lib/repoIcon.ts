@@ -40,6 +40,8 @@ export interface RepoIconResult {
   root: string;
   name: string;
   dataUrl: string | null;
+  /** `root` is a git checkout; else it is only the folder asked about. */
+  git?: boolean;
 }
 
 /** The generated mark for one repo: a Julia set and the window to draw it in. */

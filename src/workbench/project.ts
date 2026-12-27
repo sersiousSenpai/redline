@@ -39,8 +39,11 @@ export interface ProjectSources {
   review: string | null;
   /** The repo the chip of the door in front names, guess included. */
   home: string | null;
-  /** Every repo Redline knows, for a file's. */
+  /** The repos plans and chats are in, for a file's. */
   known: readonly string[];
+  /** Folders seen or picked, asked where none of those holds the file: one of
+   *  them can be a folder inside a repo. */
+  folders?: readonly string[];
 }
 
 const trim = (path: string) => path.replace(/\/+$/, "") || "/";
@@ -95,7 +98,7 @@ export function projectOfPane(pane: AnyPane, from: ProjectSources): string | nul
       return focused ? from.terminal(focused) : undefined;
     }
     case "file":
-      return knownProjectOf(pane.data.path, from.known);
+      return knownProjectOf(pane.data.path, from.known) ?? knownProjectOf(pane.data.path, from.folders ?? []);
     default:
       return undefined;
   }

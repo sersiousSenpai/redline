@@ -5014,7 +5014,7 @@ function App() {
   // Which repo is this tab (workbench/project.ts)? What each thing on screen
   // keeps for itself goes in; Files, Changes, ⌘P, new terminals, new chats
   // and the agents all read the one answer.
-  const knownRepos = useMemo(() => [...summaries.map((s) => s.projectPath), ...openFolders.map((f) => f.path)], [summaries, openFolders]);
+  const knownRepos = useMemo(() => [...summaries, ...chats].flatMap((x) => x.projectPath || []), [summaries, chats]);
   const projectSources: ProjectSources = {
     session: (id) => {
       const found = session?.sessionId === id ? session : summaries.find((s) => s.sessionId === id);
@@ -5022,6 +5022,7 @@ function App() {
     },
     launch: (id) => flowLaunches.find((l) => l.launchId === id)?.projectPath,
     terminal: (id) => termRepos.get(id),
+    folders: openFolders.map((f) => f.path),
     chat: (id) => chats.find((c) => c.companionId === id)?.projectPath ?? null,
     // Another pane's draft says its own once it is the one being edited.
     draft: (id) => (id && id !== drafterDraftId ? undefined : projectForDoc(drafterProject, drafterDraftId)?.path),
