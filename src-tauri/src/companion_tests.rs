@@ -894,6 +894,65 @@ fn a_busy_chat_refuses_to_consult_itself() {
     assert!(!state.is_running("c1"));
 }
 
+/// A `claude` that writes down where it was run and with what, then answers.
+#[cfg(unix)]
+fn a_claude_that_tells(dir: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = format!("{dir}/claude");
+    let reply = r#"{"type":"result","subtype":"success","is_error":false,"result":"we chose brass","session_id":"sid-new"}"#;
+    std::fs::write(&bin, format!("#!/bin/sh\npwd -P > '{dir}/cwd'\nprintf '%s\\n' \"$@\" > '{dir}/args'\necho '{reply}'\n")).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// An agent asking a chat asks it where the chat lives: in its repo, told
+/// which one, and carrying what was said when its conversation can't.
+#[cfg(unix)]
+#[test]
+fn a_consult_runs_in_the_chats_own_repo() {
+    let (atlas, bin) = two_repos("consult");
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    db.insert_companion(&Companion { project_path: Some(atlas.clone()), ..chat("c1") }).unwrap();
+    db.insert_companion_message(&msg("u1", "c1", "user", "brass or steel?", 1)).unwrap();
+    db.insert_companion_message(&msg("a1", "c1", "assistant", "brass, for the patina", 2)).unwrap();
+    // A conversation begun in another folder, before the chat was moved here.
+    db.set_companion_session("c1", "sid-old").unwrap();
+    let state = CompanionState::new(db.clone());
+    state.claude_bin.set(a_claude_that_tells(&bin)).unwrap();
+    let ask = |started: fn(&str) -> Option<String>| {
+        let answer = tauri::async_runtime::block_on(state.consult_from("c1".into(), "what did we conclude?".into(), started)).unwrap();
+        assert_eq!(answer, "we chose brass");
+        let read = |name: &str| std::fs::read_to_string(format!("{bin}/{name}")).unwrap();
+        (read("cwd").trim().to_string(), read("args"))
+    };
+
+    let (cwd, args) = ask(|_| Some("/somewhere/else".into()));
+    assert_eq!(cwd, atlas);
+    assert!(args.contains(&format!("THIS CHAT'S REPO: {atlas}")), "{args}");
+    assert!(!args.contains("sid-old") && args.contains("brass, for the patina"), "{args}");
+
+    // Its conversation is that one now, and the next consult carries it on.
+    assert_eq!(db.get_companion_session("c1").as_deref(), Some("sid-new"));
+    let (cwd, args) = ask(|_| None);
+    assert_eq!(cwd, atlas);
+    assert!(args.contains("sid-new") && args.contains("THIS CHAT'S REPO") && !args.contains("CONVERSATION SO FAR"), "{args}");
+}
+
+/// A chat whose repo is gone says so to whoever asks, and nothing is run or
+/// written down for it.
+#[test]
+fn a_consult_never_runs_a_chat_somewhere_else() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    db.insert_companion(&Companion { project_path: Some("/nowhere/atlas".into()), ..chat("c1") }).unwrap();
+    let state = CompanionState::new(db.clone());
+    // Never a real one, should it get that far.
+    state.claude_bin.set("/nowhere/claude".into()).unwrap();
+    let error = tauri::async_runtime::block_on(state.consult("c1".into(), "what did we conclude?".into())).unwrap_err();
+    assert!(error.contains("/nowhere/atlas"), "{error}");
+    assert!(db.load_companion_thread("c1").unwrap().is_empty());
+    assert!(!state.is_running("c1"));
+}
+
 /// A consult with nothing to ask is refused before anything is reserved or
 /// persisted.
 #[test]
@@ -1154,7 +1213,8 @@ fn every_turn_says_which_repo() {
     assert!(repo_line(Some("/w/atlas")).contains("/w/atlas"));
     assert!(repo_line(None).contains("HAS NO REPO"));
     let source = include_str!("companion.rs");
-    assert_eq!(source.matches("prompt.push_str(&repo_line(repo.as_deref()));").count(), 1);
+    // The turn, and a colleague's consult.
+    assert_eq!(source.matches("prompt.push_str(&repo_line(repo.as_deref()));").count(), 2);
     // And the folder it runs in is never something the window sent.
     assert!(!source.contains("cwd: Option<String>,\n    queue"));
 }
