@@ -93,17 +93,16 @@ pub enum TurnMode { #[default] Chat, Build }
 fn runtime_key(id: &str, field: &str) -> String { format!("monochat.{id}.{field}") }
 
 /// Everything a queued chat send needs to start later. Deliberately only the
-/// facts that are TRUE AT ENQUEUE TIME — what the user typed, the working
-/// directory, and a browser dock's explicit target. The resumable
-/// session, journal watermark, and ledger row are
-/// a START-time fact and is read inside `start_companion_turn`; see the comment
-/// there for why capturing them here would be wrong.
+/// facts that are TRUE AT ENQUEUE TIME — what the user typed and a browser
+/// dock's explicit target. The chat's repo, the resumable session, the journal
+/// watermark and the ledger row are START-time facts, read inside
+/// `start_companion_turn`; see the comment there for why capturing them here
+/// would be wrong.
 #[derive(Clone)]
 pub struct QueuedCompanionSend {
     mode: TurnMode,
     message_id: String,
     text: String,
-    cwd: Option<String>,
     surface: SurfaceInfo,
     harness: ConversationHarness,
     /// Never re-resolve the target when a queued turn starts: a workspace or
@@ -632,10 +631,11 @@ fn build_recap(thread: &[CompanionMessage]) -> String {
         return String::new();
     }
     let mut out = String::from(
-        "\nCONVERSATION SO FAR — rotated for speed. This thread continues an \
-         earlier conversation; the exchanges below are its tail, clipped. Treat \
-         any fact in them as needing re-verification against the record before \
-         you rely on it.\n\n",
+        "\nCONVERSATION SO FAR — rotated for speed, or because the user moved \
+         this chat to another repo. This thread continues an earlier \
+         conversation; the exchanges below are its tail, clipped. Files and code \
+         in them may be from the repo it was in before. Treat any fact in them \
+         as needing re-verification against the record before you rely on it.\n\n",
     );
     for m in recent.into_iter().rev() {
         let who = if m.role == "user" {
@@ -849,8 +849,11 @@ pub fn build_followup_prompt(
 pub fn companion_create(
     companion: tauri::State<'_, CompanionState>,
     title: Option<String>,
+    project_path: Option<String>,
 ) -> Result<Companion, String> {
     let now = now_millis();
+    // The repo it was started in, for good: only the user moves it.
+    let project_path = project_path.map(|path| repo_folder(&path)).transpose()?;
     let title = title
         .map(|t| t.trim().chars().take(80).collect::<String>())
         .filter(|t| !t.is_empty())
@@ -869,7 +872,7 @@ pub fn companion_create(
         // it once the first reply lands; a user rename latches this.
         title_is_user_set: false,
         archived_at: None,
-        project_path: None,
+        project_path,
     };
     companion
         .db
@@ -1067,14 +1070,17 @@ pub async fn companion_prewarm(
     }
     let fresh = id == NEXT_CHAT;
     let session = if fresh { None } else { next_claude_session(&companion.db, &id) };
+    // Before there is a chat, the repo Home's chip names, which the chat is
+    // about to be created in; after, the chat's own.
+    let repo = if fresh { cwd.map(|path| repo_folder(&path)).transpose()? } else { companion.db.companion_project(&id) };
+    let ChatPlace { cwd, session } = chat_place(repo, session, started_in)?;
     let saved = if fresh { (None, None) } else { companion.db.get_companion_seat(&id) };
     let mut seat_flags = turn_model(&harness, saved).flags;
     seat_flags.extend(crate::fsbrowse::attachment_read_args(&app, &attachment_owner(&id)));
     let mode = mode.unwrap_or_default();
-    let cwd = companion.db.companion_project(&id).or(cwd);
     let mut key_flags = seat_flags.clone();
     key_flags.push(format!("mode:{mode:?}"));
-    let key = WarmKey { binary: companion.claude_bin().await?, cwd: resolve_cwd(cwd), flags: key_flags };
+    let key = WarmKey { binary: companion.claude_bin().await?, cwd, flags: key_flags };
     if companion.warm.has(&id, &key, session.as_deref()) {
         return Ok(true);
     }
@@ -1151,12 +1157,56 @@ struct CompanionContext {
     at: i64,
 }
 
-/// The working directory a chat's agent runs in. ONE resolution for the turn
-/// and the pre-warm, or a pre-warmed child would never match its turn.
-fn resolve_cwd(cwd: Option<String>) -> String {
-    cwd.filter(|c| !c.trim().is_empty())
-        .or_else(|| std::env::var("HOME").ok())
-        .unwrap_or_else(|| "/".to_string())
+/// Where a chat's next turn runs, and the Claude conversation it carries on.
+#[derive(Debug, PartialEq, Eq)]
+struct ChatPlace {
+    cwd: String,
+    session: Option<String>,
+}
+
+/// The chat's own repo and nothing else: never the folder of the tab the user
+/// happens to be on. ONE resolution for the turn and the pre-warm, or a
+/// pre-warmed child would never match its turn.
+///
+/// Claude keeps a conversation under the folder it started in and cannot carry
+/// it to another, so a chat whose repo changed starts fresh there (its recap
+/// goes with it). A chat with no repo runs in the home folder; one that was
+/// already under way before chats kept a repo goes on from where it started,
+/// or it would lose everything said so far.
+fn chat_place(repo: Option<String>, session: Option<String>, started_in: impl Fn(&str) -> Option<String>) -> Result<ChatPlace, String> {
+    let started = session.as_deref().and_then(started_in);
+    let Some(repo) = repo.filter(|repo| !repo.trim().is_empty()) else {
+        let cwd = started.filter(|dir| std::path::Path::new(dir).is_dir())
+            .or_else(|| std::env::var("HOME").ok())
+            .unwrap_or_else(|| "/".to_string());
+        return Ok(ChatPlace { cwd, session });
+    };
+    if !std::path::Path::new(&repo).is_dir() {
+        return Err(format!("This chat's repo isn't there any more: {repo}. Pick another beside its title."));
+    }
+    let moved = started.is_some_and(|dir| dir != repo && std::fs::canonicalize(&dir).ok() != std::fs::canonicalize(&repo).ok());
+    Ok(ChatPlace { cwd: repo, session: session.filter(|_| !moved) })
+}
+
+/// The folder a Claude conversation started in, off its transcript.
+fn started_in(session: &str) -> Option<String> {
+    crate::resume_cwd_for(session, None, Some("claude-code"))
+}
+
+/// A folder the user picked as a repo, as it is stored.
+fn repo_folder(path: &str) -> Result<String, String> {
+    std::fs::canonicalize(path).ok().filter(|path| path.is_dir())
+        .map(|path| path.to_string_lossy().into_owned())
+        .ok_or_else(|| format!("That folder isn't there any more: {path}. Pick another repo."))
+}
+
+/// Which repo the chat is in, said on every turn: the user reads it on the
+/// chat's chip, and the agent must not work it out from the tab they are on.
+fn repo_line(repo: Option<&str>) -> String {
+    match repo {
+        Some(repo) => format!("\nTHIS CHAT'S REPO: {repo}. You are running in it. The repo, this project and code named without one mean this one, whatever tab the user is on. Only the user changes it. If they ask which repo you are in, it is this one.\n"),
+        None => "\nTHIS CHAT HAS NO REPO: the user has not picked one. Never assume one from the tab they are on or the folder you are running in. If the question needs a repo, ask them to pick it beside the chat's title.\n".into(),
+    }
 }
 
 /// How a turn's stream reaches the reader.
@@ -1228,8 +1278,8 @@ fn drain_stderr_task(stderr: ChildStderr) -> tokio::task::JoinHandle<String> {
 /// that this chat hasn't been handed yet, `context_all` every pressed chip
 /// (for a turn that starts a fresh session): they reach the prompt, never
 /// the stored message.
-// Twelve arguments: two managed cells, the app handle, and the send's own
-// nine. The same shape (and, elsewhere, the same tolerated warning) as every
+// Eleven arguments: two managed cells, the app handle, and the send's own
+// eight. The same shape (and, elsewhere, the same tolerated warning) as every
 // other surface's send.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -1239,7 +1289,6 @@ pub async fn companion_send(
     app: AppHandle,
     companion_id: String,
     text: String,
-    cwd: Option<String>,
     queue: Option<bool>,
     harness: Option<ConversationHarness>,
     target: Option<SurfaceInfo>,
@@ -1270,7 +1319,6 @@ pub async fn companion_send(
         mode,
         message_id: message_id.clone(),
         text: text.clone(),
-        cwd,
         surface: surface.clone(),
         harness,
         browser_target,
@@ -1366,7 +1414,6 @@ fn start_companion_turn(
             mode,
             message_id,
             text,
-            cwd,
             surface,
             harness,
             browser_target,
@@ -1457,6 +1504,14 @@ fn start_companion_turn(
                 rotated_at,
                 "chat: rotating the CLI session for speed"
             );
+            reset_companion_session(&companion.db, &companion_id, turns);
+            prior_session = None;
+            recap = Some(build_recap(&thread));
+        }
+        // Its own repo, read now: a queued send runs where the chat is.
+        let repo = companion.db.companion_project(&companion_id);
+        let ChatPlace { cwd, session } = chat_place(repo.clone(), prior_session.clone().filter(|_| !codex), started_in)?;
+        if !codex && prior_session.is_some() && session.is_none() {
             reset_companion_session(&companion.db, &companion_id, turns);
             prior_session = None;
             recap = Some(build_recap(&thread));
@@ -1614,6 +1669,7 @@ fn start_companion_turn(
             Ok(context) => prompt.push_str(&context),
             Err(error) => tracing::warn!(%error, "could not read companion linked plan context"),
         }
+        prompt.push_str(&repo_line(repo.as_deref()));
         prompt.push_str(if mode == TurnMode::Build { "\nTURN MODE: BUILD. The user authorizes scoped file edits and project checks in the bound project for this turn.\n" } else { "\nTURN MODE: CHAT. Read-only investigation; do not edit project files.\n" });
         prompt.push_str(&browser_turn_context(browser_target.as_ref()));
 
@@ -1660,7 +1716,6 @@ fn start_companion_turn(
             let _ = companion.db.set_companion_journal_seq(&companion_id, h);
         }
 
-        let cwd = resolve_cwd(companion.db.companion_project(&companion_id).or(cwd));
         let snapshot = if mode == TurnMode::Build { let root = cwd.clone(); Some(tokio::task::spawn_blocking(move || crate::companion_build::Snapshot::capture(&root)).await.map_err(|error| error.to_string())??) } else { None };
 
         let mut native = codex.then(|| crate::codex_conversation::NativeTurn::new(cwd.clone(), prompt.clone(), prior_session.clone(), model.clone(), effort.clone(), baseline).workspace_write(mode == TurnMode::Build));
@@ -1841,13 +1896,27 @@ pub fn companion_get_project(companion: tauri::State<'_, CompanionState>, compan
 
 #[tauri::command]
 pub fn companion_set_project(companion: tauri::State<'_, CompanionState>, companion_id: String, project_path: Option<String>) -> Result<Option<String>, String> {
-    if companion.is_running(&companion_id) { return Err("Wait for this turn to finish before changing its project".into()); }
-    let path = project_path.map(|path| std::fs::canonicalize(path).map_err(|e| e.to_string())).transpose()?;
-    if path.as_ref().is_some_and(|path| !path.is_dir()) { return Err("Pick a project folder".into()); }
-    let path = path.map(|path| path.to_string_lossy().into_owned());
-    if !companion.db.set_companion_project(&companion_id, path.as_deref()).map_err(|e| e.to_string())? { return Err("Chat not found".into()); }
+    if companion.is_running(&companion_id) { return Err("Wait for this reply to finish before changing the repo".into()); }
+    let path = project_path.map(|path| repo_folder(&path)).transpose()?;
+    if !move_chat(&companion.db, &companion_id, path.as_deref())? { return Err("Chat not found".into()); }
     companion.warm.drop_chat(&companion_id);
     Ok(path)
+}
+
+/// Save a chat's repo. Its agent restarts there on the next turn, with the
+/// recap: `chat_place` lets go of a Claude conversation started anywhere else,
+/// so moving back finds it again. What that rule cannot see is let go here: a
+/// Codex thread, and a chat that leaves its repo for none.
+fn move_chat(db: &Database, companion_id: &str, repo: Option<&str>) -> Result<bool, String> {
+    let before = db.companion_project(companion_id);
+    if !db.set_companion_project(companion_id, repo).map_err(|e| e.to_string())? { return Ok(false); }
+    if before.as_deref() != repo {
+        let _ = db.set_setting(&runtime_key(companion_id, "codex.thread"), "");
+        if repo.is_none() {
+            reset_companion_session(db, companion_id, completed_assistant_turns(&db.load_companion_thread(companion_id).unwrap_or_default()));
+        }
+    }
+    Ok(true)
 }
 
 #[tauri::command]

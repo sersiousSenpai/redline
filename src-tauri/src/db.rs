@@ -2947,8 +2947,8 @@ impl Database {
         let conn = self.lock_conn();
         conn.execute(
             "INSERT INTO companion_sessions
-                (companion_id, title, status, created_at, updated_at, model, effort)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                (companion_id, title, status, created_at, updated_at, model, effort, project_path)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 c.companion_id,
                 c.title,
@@ -2956,7 +2956,8 @@ impl Database {
                 c.created_at,
                 c.updated_at,
                 c.model,
-                c.effort
+                c.effort,
+                c.project_path
             ],
         )?;
         Ok(())
@@ -3032,6 +3033,13 @@ impl Database {
 
     pub fn companion_project(&self, id: &str) -> Option<String> {
         self.read_conn().query_row("SELECT project_path FROM companion_sessions WHERE companion_id=?1", [id], |r| r.get(0)).optional().ok().flatten().flatten()
+    }
+
+    /// Every repo a chat is in.
+    pub fn companion_project_paths(&self) -> Vec<String> {
+        let conn = self.read_conn();
+        let Ok(mut stmt) = conn.prepare("SELECT DISTINCT project_path FROM companion_sessions WHERE project_path <> ''") else { return Vec::new() };
+        stmt.query_map([], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
     }
 
     pub fn set_companion_project(&self, id: &str, path: Option<&str>) -> rusqlite::Result<bool> {

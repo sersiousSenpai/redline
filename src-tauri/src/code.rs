@@ -196,11 +196,14 @@ pub(crate) fn safe_token(v: &str) -> Result<&str, String> {
 /// string or by canonicalized path (collapsing symlinks / trailing slashes so
 /// the agent can pass the path however it saw it).
 /// `pub(crate)`: the code-review resolver (`review.rs`) reuses this allowlist.
+/// A repo the user put a chat in counts too, planned in or not: Changes shows
+/// that chat's repo.
 pub(crate) fn is_known_project(db: &Database, repo: &str) -> bool {
     let target = std::fs::canonicalize(repo).ok();
     db.list_project_paths()
         .unwrap_or_default()
         .into_iter()
+        .chain(db.companion_project_paths())
         .any(|p| {
             p == repo
                 || match (std::fs::canonicalize(&p).ok(), &target) {
@@ -310,6 +313,19 @@ mod tests {
     fn unknown_repo_is_not_a_known_project() {
         let db = Database::open_in_memory().unwrap();
         assert!(!is_known_project(&db, "/definitely/not/a/project"));
+    }
+
+    #[test]
+    fn a_chats_repo_is_a_known_project() {
+        let db = Database::open_in_memory().unwrap();
+        db.insert_companion(&crate::state::Companion {
+            companion_id: "c1".into(), title: "Chat".into(), status: "active".into(), created_at: 1, updated_at: 1,
+            model: None, effort: None, title_is_user_set: false, archived_at: None, project_path: Some("/w/tray".into()),
+        }).unwrap();
+        assert!(is_known_project(&db, "/w/tray"));
+        assert!(!is_known_project(&db, "/w/atlas"));
+        // It widens what the user can work on, not what an agent is handed.
+        assert!(project_dirs(&db).is_empty());
     }
 }
 

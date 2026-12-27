@@ -433,7 +433,6 @@ fn attached_context_never_reaches_the_stored_message() {
         mode: TurnMode::Chat,
         message_id: "m1".into(),
         text: "is this sound?".into(),
-        cwd: None,
         surface: surface("plan", Some("Warm chat"), None),
         harness: ConversationHarness::default(),
         browser_target: None,
@@ -697,7 +696,6 @@ fn companion_queue_round_trip() {
     let payload = QueuedCompanionSend {
         mode: TurnMode::Chat,
         text: "and the beta?".to_string(),
-        cwd: None,
         message_id: "m2".into(), surface: SurfaceInfo::default(), harness: ConversationHarness::default(),
         browser_target: None,
         context: None,
@@ -750,7 +748,6 @@ fn companion_queue_round_trip() {
         QueuedCompanionSend {
             mode: TurnMode::Chat,
             text: "wait, scratch that".to_string(),
-            cwd: None,
             message_id: "m3".into(), surface: SurfaceInfo::default(), harness: ConversationHarness::default(),
             browser_target: None,
             context: None,
@@ -1031,7 +1028,7 @@ fn origin_chat_uses_only_companion_parents_and_complete_messages() {
 fn scripted_steer_reader_persists_assistant_user_assistant_order() {
     let db=Database::open_in_memory().unwrap();db.insert_companion(&chat("steer")).unwrap();
     let mut user=msg("queued","steer","user","Use the new direction",1);user.status="queued".into();db.insert_companion_message(&user).unwrap();
-    let payload=QueuedCompanionSend{mode:TurnMode::Chat,message_id:user.id.clone(),text:user.body.clone(),cwd:None,surface:SurfaceInfo::default(),harness:ConversationHarness::default(),browser_target:None,context:None,context_all:None};
+    let payload=QueuedCompanionSend{mode:TurnMode::Chat,message_id:user.id.clone(),text:user.body.clone(),surface:SurfaceInfo::default(),harness:ConversationHarness::default(),browser_target:None,context:None,context_all:None};
     let buf=Arc::new(Mutex::new(PartialBuf::new()));let mut results=0;
     for line in include_str!("../../scripts/fixtures/chat-steer.jsonl").lines(){let event:Value=serde_json::from_str(line).unwrap();match event["type"].as_str().unwrap(){
         "stream_event"=>{turn::push_delta(&buf,event["event"]["delta"]["text"].as_str().unwrap());},
@@ -1063,4 +1060,99 @@ fn a_turn_sends_no_waiting_words_as_its_status() {
     }
     // A real step still names itself.
     assert!(source.contains("\"Opening the requested page\""));
+}
+
+// --- One repo per chat --------------------------------------------------------
+
+/// Two real folders to be in, as the CLI and `canonicalize` need them.
+fn two_repos(tag: &str) -> (String, String) {
+    let root = std::env::temp_dir().join(format!("redline-chat-repo-{tag}-{}", uuid::Uuid::new_v4()));
+    let make = |name: &str| {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::canonicalize(dir).unwrap().to_string_lossy().into_owned()
+    };
+    (make("atlas"), make("tray"))
+}
+
+#[test]
+fn a_chat_runs_in_its_own_repo_and_carries_on_only_there() {
+    let (atlas, tray) = two_repos("place");
+    let place = |repo: Option<&str>, session: Option<&str>, started: Option<&str>| {
+        let started = started.map(str::to_string);
+        chat_place(repo.map(str::to_string), session.map(str::to_string), move |_| started.clone()).unwrap()
+    };
+    // The same repo: the conversation goes on, however the folder is spelled.
+    let same = place(Some(&atlas), Some("sid"), Some(&atlas));
+    assert_eq!((same.cwd.as_str(), same.session.as_deref()), (atlas.as_str(), Some("sid")));
+    assert_eq!(place(Some(&atlas), Some("sid"), Some(&format!("{atlas}/"))).session.as_deref(), Some("sid"));
+    // Moved: it runs in the new one, and the old conversation stays behind.
+    let moved = place(Some(&tray), Some("sid"), Some(&atlas));
+    assert_eq!((moved.cwd.as_str(), moved.session), (tray.as_str(), None));
+    // A transcript that can't be found settles nothing.
+    assert_eq!(place(Some(&tray), Some("sid"), None).session.as_deref(), Some("sid"));
+}
+
+#[test]
+fn a_chat_with_no_repo_never_borrows_one() {
+    let (atlas, _) = two_repos("none");
+    let home = std::env::var("HOME").unwrap();
+    let place = |session: Option<&str>, started: Option<String>| chat_place(None, session.map(str::to_string), move |_| started.clone()).unwrap();
+    assert_eq!(place(None, None), ChatPlace { cwd: home.clone(), session: None });
+    // One that was under way before chats kept a repo keeps its conversation.
+    assert_eq!(place(Some("sid"), Some(atlas.clone())), ChatPlace { cwd: atlas.clone(), session: Some("sid".into()) });
+    assert_eq!(place(Some("sid"), Some(format!("{atlas}/gone"))).cwd, home);
+}
+
+#[test]
+fn a_repo_that_is_gone_is_said_not_run_somewhere_else() {
+    let error = chat_place(Some("/nowhere/atlas".into()), None, |_| None).unwrap_err();
+    assert!(error.contains("/nowhere/atlas") && error.contains("Pick another"), "{error}");
+    assert!(repo_folder("/nowhere/atlas").is_err());
+}
+
+#[test]
+fn moving_a_chat_restarts_its_agent_and_keeps_what_was_said() {
+    let (atlas, tray) = two_repos("move");
+    let db = Database::open_in_memory().unwrap();
+    db.insert_companion(&Companion { project_path: Some(atlas.clone()), ..chat("c1") }).unwrap();
+    db.insert_companion_message(&msg("u1", "c1", "user", "how does atlas log in?", 1)).unwrap();
+    db.insert_companion_message(&msg("a1", "c1", "assistant", "through auth.rs", 2)).unwrap();
+    db.set_companion_session("c1", "sid-1").unwrap();
+    let thread_key = runtime_key("c1", "codex.thread");
+    db.set_setting(&thread_key, "thread-1").unwrap();
+
+    // The same repo again moves nothing.
+    assert!(move_chat(&db, "c1", Some(&atlas)).unwrap());
+    assert_eq!(db.get_setting(&thread_key).as_deref(), Some("thread-1"));
+
+    assert!(move_chat(&db, "c1", Some(&tray)).unwrap());
+    assert_eq!(db.companion_project("c1").as_deref(), Some(tray.as_str()));
+    assert_eq!(db.get_setting(&thread_key).unwrap_or_default(), "");
+    // Claude's is let go when the turn sees where it started, and found again
+    // if the chat moves back before then.
+    let started = atlas.clone();
+    let next = chat_place(db.companion_project("c1"), db.get_companion_session("c1"), move |_| Some(started.clone())).unwrap();
+    assert_eq!(next, ChatPlace { cwd: tray, session: None });
+    // What was said goes with it, marked as possibly from another repo.
+    let recap = build_recap(&db.load_companion_thread("c1").unwrap());
+    assert!(recap.contains("through auth.rs") && recap.contains("the repo it was in before"), "{recap}");
+
+    // To no repo: nothing may go on running in the old one.
+    assert!(move_chat(&db, "c1", None).unwrap());
+    assert_eq!((db.companion_project("c1"), db.get_companion_session("c1")), (None, None));
+    assert_eq!(db.get_companion_rotated_at("c1"), 1);
+    assert!(!move_chat(&db, "nobody", None).unwrap());
+}
+
+/// The agent is told its repo on every turn, so "which repo are you in?" has
+/// one answer whatever tab the question was typed beside.
+#[test]
+fn every_turn_says_which_repo() {
+    assert!(repo_line(Some("/w/atlas")).contains("/w/atlas"));
+    assert!(repo_line(None).contains("HAS NO REPO"));
+    let source = include_str!("companion.rs");
+    assert_eq!(source.matches("prompt.push_str(&repo_line(repo.as_deref()));").count(), 1);
+    // And the folder it runs in is never something the window sent.
+    assert!(!source.contains("cwd: Option<String>,\n    queue"));
 }

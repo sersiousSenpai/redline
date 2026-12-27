@@ -39,7 +39,6 @@ fn queued_browser_target_does_not_follow_later_tab_or_surface_switch() {
         mode: TurnMode::Chat,
         message_id: "queued".into(),
         text: "Fill the field".into(),
-        cwd: None,
         surface: surface.clone(),
         harness: ConversationHarness::default(),
         browser_target: capture_browser_target(
