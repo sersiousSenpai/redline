@@ -151,3 +151,25 @@ it("keeps an open edit by comment identity across a browser visit", async () => 
   await act(async () => host.querySelector<HTMLButtonElement>('[title="Edit draft comment"]')!.click());
   expect(host.querySelector("textarea")!.value).toBe("Unsent revision");
 });
+
+describe("an agent's suggested edit nobody has decided on", () => {
+  const show = (comment: Comment, onAcceptSuggestion: (c: Comment) => void, onDelete: (id: string) => void) =>
+    act(async () => {
+      root.render(createElement(CommentCard, { comment, sessionId: "s-1", onDelete, onAccept: () => {}, onAcceptSuggestion, onReopen: () => {}, onPromote: () => {} }));
+    });
+  const button = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === label);
+
+  it("can be kept or rejected from its card, which has no answer to hang the choice on", async () => {
+    const keep = vi.fn();
+    const reject = vi.fn();
+    const suggested = { ...edit, author: "agent-1" };
+    await show(suggested, keep, reject);
+    await act(async () => button("Accept suggestion")!.click());
+    expect(keep).toHaveBeenCalledWith(suggested);
+    await act(async () => button("Reject")!.click());
+    expect(reject).toHaveBeenCalledWith("c-002");
+    // Kept, it is a mark like any other.
+    await show({ ...suggested, agentState: "accepted" }, keep, reject);
+    expect(button("Reject")).toBeUndefined();
+  });
+});

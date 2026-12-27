@@ -10,11 +10,11 @@
 //! Doc controls never hide: Contents lives here, and the floating zoom +
 //! width pill stands above the footer (styles.css seats it).
 
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 
-import { feedbackSummary } from "../../lib/feedbackThreads";
+import { reviewScope } from "../../lib/reviewScope";
 import { latestDisplayVersion } from "../../lib/revisionVersions";
-import type { Comment, ReviewSession } from "../../types";
+import type { ReviewSession } from "../../types";
 import { PlanNotices, hasNotices, type PlanNoticesProps } from "./PlanNotices";
 import { PlanPanelFooter, footerTally, type PlanPanelFooterProps } from "./PlanPanelFooter";
 import { PlanPanelHeader, type PlanMenuItem } from "./PlanPanelHeader";
@@ -34,15 +34,14 @@ export interface PlanMenuActions {
 
 export interface PlanPaneProps {
   sessionId: string | null;
-  /** The loaded session, for the clean-slate pointer and the menu. */
+  /** The loaded session: the footer's tally is read off it, and the menu
+   *  acts on it. */
   session: ReviewSession | null;
   latestVersion: number | null;
-  /** The plan thread's comments: the marks the next Send carries. */
-  comments: readonly Comment[];
   viewing: VersionPillProps | null;
   contents: { open: boolean; onToggle: (() => void) | null };
-  footer: Omit<PlanPanelFooterProps, "pose" | "comments" | "detached">;
-  notices: Omit<PlanNoticesProps, "prior" | "onShowTerminal">;
+  footer: Omit<PlanPanelFooterProps, "pose" | "review" | "detached">;
+  notices: Omit<PlanNoticesProps, "onShowTerminal">;
   planMenu: PlanMenuActions;
   /** Show the session's terminal, when it has one. */
   onShowTerminal: (() => void) | null;
@@ -53,13 +52,9 @@ export interface PlanPaneProps {
 
 export default function PlanPane(p: PlanPaneProps) {
   const { sessionId, session, latestVersion } = p;
-  const marks = footerTally(p.comments, p.footer.waiting).marks;
+  const review = useMemo(() => reviewScope(session, null), [session]);
+  const marks = footerTally(review, p.footer.waiting).marks;
   const shownVersion = p.viewing ? p.viewing.viewing : latestVersion;
-  const shown = session?.revisions.find((r) => r.versionNumber === shownVersion)?.comments ?? [];
-  const summary = session ? feedbackSummary(session, shownVersion ?? latestVersion ?? 1) : null;
-  // Classic's pointer at last round's version, when the latest is a clean
-  // slate and nothing waits on you.
-  const prior = session && !p.viewing && shown.length === 0 && !summary?.waiting ? priorWithComments(session, latestVersion) : null;
   const displayVersion = session && latestVersion !== null ? latestDisplayVersion(session.revisions, latestVersion) : latestVersion;
   const menu: PlanMenuItem[] =
     sessionId && session && shownVersion !== null
@@ -72,7 +67,7 @@ export default function PlanPane(p: PlanPaneProps) {
           { id: "move", label: "Move to repo…", detail: "The project it belongs to", onPick: () => p.planMenu.onMove(sessionId) },
         ]
       : [];
-  const notices: PlanNoticesProps = { ...p.notices, prior, onShowTerminal: p.onShowTerminal };
+  const notices: PlanNoticesProps = { ...p.notices, onShowTerminal: p.onShowTerminal };
   return (
     <section className="rl-plan-pane" aria-label="Plan" data-plan-pane>
       {p.viewChips}
@@ -90,24 +85,9 @@ export default function PlanPane(p: PlanPaneProps) {
       <PlanPanelFooter
         pose="pane"
         {...p.footer}
-        comments={p.comments}
+        review={review}
         detached={p.notices.detached ? (p.notices.detached.restoring ? "restoring" : "ended") : null}
       />
     </section>
   );
-}
-
-/** The clean slate: the latest version arrives with no comments, and the
- *  last round's live on an earlier version of the same thread. */
-export function priorWithComments(session: ReviewSession, latest: number | null): number | null {
-  const revisions = session.revisions;
-  let start = 0;
-  revisions.forEach((r, i) => {
-    if (r.threadStart) start = i;
-  });
-  for (let i = revisions.length - 1; i >= start; i--) {
-    const r = revisions[i];
-    if (r.versionNumber !== latest && r.comments.length > 0) return r.versionNumber;
-  }
-  return null;
 }

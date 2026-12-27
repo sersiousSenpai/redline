@@ -29,6 +29,9 @@ import {
   type SeedTerminal,
 } from "./scenarios";
 import type { ConvoBatch, ConvoEvent } from "../../src/components/agent/convo/types";
+import { ridesSubmit } from "../../src/lib/planSearch";
+import { reviewScope } from "../../src/lib/reviewScope";
+import type { Comment, ReviewSession } from "../../src/types";
 
 type Args = Record<string, unknown> | undefined;
 type Handler = (args: Args) => unknown;
@@ -904,6 +907,11 @@ const handlers: Record<string, Handler> = {
   update_comment: (a) => editComment(a, (c) => ({ ...c, ...(a?.update as object) })),
   delete_comment: (a) => editComment(a, () => null),
   add_comment: (a) => addComment(a),
+  accept_agent_suggestion: (a) => editComment(a, (c) => ({ ...c, agentState: "accepted" })),
+  submit_review: (a) => sendRound(String(a?.sessionId)),
+  approve_plan: (a) => approveByHand(String(a?.sessionId)),
+  approve_plan_later: (a) => approveByHand(String(a?.sessionId)),
+  set_plan_state: (a) => approveByHand(String(a?.sessionId), a?.state === "in_review" ? "in_review" : "approved"),
 };
 
 type FixtureComment = Record<string, unknown> & { id: string };
@@ -922,7 +930,58 @@ function editComment(a: Args, next: (c: FixtureComment) => FixtureComment | null
       comments: (r.comments as FixtureComment[]).flatMap((c) => (c.id === id ? [next(c)].filter((x): x is FixtureComment => !!x) : [c])),
     })),
   };
+  editSession(s, (c) => c);
   queueMicrotask(() => dispatch("comments-changed", { sessionId }));
+  return null;
+}
+
+type FixtureSession = ReturnType<typeof buildSession>;
+
+/** Every comment of a session through `next`, with the sidebar's count kept. */
+function editSession(s: FixtureSession, next: (c: Comment) => Comment): void {
+  s.full = { ...s.full, revisions: s.full.revisions.map((r) => ({ ...r, comments: (r.comments as unknown as Comment[]).map(next) as unknown as FixtureComment[] })) };
+  s.summary = { ...s.summary, pendingCount: (s.full.revisions.flatMap((r) => r.comments) as unknown as Comment[]).filter(ridesSubmit).length };
+}
+
+/** `accept_all_answered`: what the Discussion tab shows as answered. */
+function acceptAnswered(s: FixtureSession): void {
+  const { listed, answered } = reviewScope(s.full as unknown as ReviewSession, null);
+  const ids = new Set([...listed, ...answered].filter((p) => p.comment.status === "resolved").map((p) => p.comment.id));
+  editSession(s, (c) => (ids.has(c.id) ? { ...c, status: "accepted", resolution: { ...c.resolution!, acceptedAt: Date.now() } } : c));
+}
+
+/** A Send, enough of it to walk: the round goes out, accepting what it didn't
+ *  reopen, and a moment later the agent answers it: with a new version, or in
+ *  place when it only asks. */
+function sendRound(sessionId: string): null {
+  const s = state.sessions.get(sessionId);
+  if (!s) return null;
+  const marks = (s.full.revisions.flatMap((r) => r.comments) as unknown as Comment[]).filter(ridesSubmit);
+  const asks = marks.every((c) => c.type === "question" && !c.actionable);
+  if (!asks) acceptAnswered(s);
+  editSession(s, (c) => (ridesSubmit(c) ? { ...c, status: "submitted" } : c));
+  s.full = { ...s.full, attachState: "idle" };
+  s.summary = { ...s.summary, held: false, attachState: "idle" };
+  queueMicrotask(() => dispatch("comments-changed", { sessionId }));
+  setTimeout(() => {
+    const last = s.full.revisions[s.full.revisions.length - 1];
+    const version = last.versionNumber + (asks ? 0 : 1);
+    editSession(s, (c) => (c.status === "submitted" ? { ...c, status: "resolved", resolution: { body: asks ? "Because the second track waits on it." : "Done: the plan says so now.", appearedInVersion: version, acceptedAt: null, ...(asks ? { inPlace: true } : {}) } } : c));
+    if (!asks) s.full = { ...s.full, revisions: [...s.full.revisions, { ...last, versionNumber: version, receivedAt: Date.now(), comments: [], threadStart: false }] };
+    s.full = { ...s.full, attachState: "held" };
+    s.summary = { ...s.summary, held: true, attachState: "held", latestVersion: version, revisions: s.full.revisions.map((r) => ({ versionNumber: r.versionNumber, receivedAt: r.receivedAt, threadStart: r.threadStart, restored: false })) };
+    dispatch("plan-received", { launchId: null, sessionId, version, isNewSession: false, threadStart: false, resolutionsAttached: marks.length, unmatchedResolutionIds: [], unresolvedSubmittedIds: [], resolutionParseError: null, mode: asks ? "ask" : "revise", restored: false });
+  }, 1200);
+  return null;
+}
+
+function approveByHand(sessionId: string, status: "approved" | "in_review" = "approved"): null {
+  const s = state.sessions.get(sessionId);
+  if (!s) return null;
+  if (status === "approved") acceptAnswered(s);
+  s.full = { ...s.full, status, attachState: "idle" };
+  s.summary = { ...s.summary, status, held: false, attachState: "idle", awaitingReview: status === "in_review" };
+  queueMicrotask(() => ["comments-changed", "session-status-changed"].forEach((event) => dispatch(event, { sessionId })));
   return null;
 }
 
@@ -937,6 +996,7 @@ function addComment(a: Args): FixtureComment | null {
     ...s.full,
     revisions: s.full.revisions.map((r, i) => (i === last ? { ...r, comments: [...(r.comments as FixtureComment[]), comment] } : r)),
   };
+  editSession(s, (c) => c);
   queueMicrotask(() => dispatch("comments-changed", { sessionId }));
   return comment;
 }

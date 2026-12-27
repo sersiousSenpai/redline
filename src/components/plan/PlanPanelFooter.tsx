@@ -11,7 +11,8 @@
 //! 2. the author is answering a Send — a press shows its terminal;
 //! 3. the plan is approved — "Building v4 · 1 terminal" while its agent builds
 //!    it, else its state (and PlanStateMenu, as classic wore it);
-//! 4. every resolution handled — "approve, or add another round";
+//! 4. the version came with answers — "Approving accepts them" — or every
+//!    resolution is handled: "approve, or add another round";
 //! 5. "Select text to mark it." — the hint, and the manual state menu.
 //!
 //! With marks to send, the hint's place carries classic's tally ("2 marks to
@@ -29,6 +30,7 @@ import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ChevronDown, Hammer } from "lucide-react";
 
 import { ridesSubmit } from "../../lib/planSearch";
+import { waitsOnYou, type ReviewScope } from "../../lib/reviewScope";
 import type { Comment } from "../../types";
 import type { ManualPlanState, PlanStateTarget } from "../PlanStateMenu";
 import { MenuSurface } from "../ui/MenuSurface";
@@ -62,9 +64,9 @@ export interface PlanPanelFooterProps {
   pose: "split" | "full" | "pane";
   /** Who wrote the plan and answers a Send ("Claude", "Codex"). */
   author: string;
-  /** The plan thread's comments: what the next Send carries is read off
-   *  them, as classic's footer read them. */
-  comments: readonly Comment[];
+  /** What the Discussion tab lists on the latest version: what the next Send
+   *  carries, and what is still open, are read off it. */
+  review: ReviewScope;
   canSubmit: boolean;
   canApprove: boolean;
   waiting: boolean;
@@ -87,10 +89,10 @@ export interface PlanPanelFooterProps {
   detached?: "ended" | "restoring" | null;
 }
 
-/** What the next Send carries, classic's tally, and whether every
- *  resolution has been dealt with. */
-export function footerTally(comments: readonly Comment[], waiting: boolean) {
-  const pending = comments.filter(ridesSubmit);
+/** What the next Send carries, classic's tally, whether everything answered
+ *  has been dealt with, and how many answers an approval would accept. */
+export function footerTally({ listed, answered }: ReviewScope, waiting: boolean) {
+  const pending = listed.map((p) => p.comment).filter(ridesSubmit);
   const count = (type: Comment["type"]) => pending.filter((c) => c.type === type).length;
   const tally = [
     `${pending.length} mark${pending.length === 1 ? "" : "s"} to send`,
@@ -105,8 +107,9 @@ export function footerTally(comments: readonly Comment[], waiting: boolean) {
     allHandled:
       pending.length === 0 &&
       !waiting &&
-      !comments.some((c) => c.status === "resolved") &&
-      comments.some((c) => c.status === "accepted" || c.status === "withdrawn"),
+      !listed.some(waitsOnYou) &&
+      (answered.length > 0 || listed.some(({ comment: c }) => c.status === "accepted" || c.status === "withdrawn")),
+    toAccept: answered.filter(({ comment: c }) => c.status === "resolved").length,
   };
 }
 
@@ -187,14 +190,16 @@ function Status(p: PlanPanelFooterProps) {
       </span>
     );
   }
-  const { allHandled, marks, askOnly, tally } = footerTally(p.comments, p.waiting);
+  const { allHandled, marks, askOnly, tally, toAccept } = footerTally(p.review, p.waiting);
   return (
     <span className="rl-plan-foot-line">
       <ContextHint>
         {marks > 0
           ? `${tally} — ${askOnly ? "asks questions only" : "requests a revision"}`
           : allHandled
-            ? "All resolutions handled — approve, or add another round of marks."
+            ? toAccept > 0
+              ? `${p.author} answered ${toAccept} comment${toAccept === 1 ? "" : "s"}. Approving accepts ${toAccept === 1 ? "it" : "them"}.`
+              : "All resolutions handled — approve, or add another round of marks."
             : "Select text to mark it."}
       </ContextHint>
       {p.planState && !p.planState.held && p.onSetPlanState && (
@@ -209,7 +214,7 @@ function Status(p: PlanPanelFooterProps) {
 }
 
 function ReviewActions(p: PlanPanelFooterProps) {
-  const { marks, askOnly, tally } = footerTally(p.comments, p.waiting);
+  const { marks, askOnly, tally } = footerTally(p.review, p.waiting);
   const caption = marks === 0 ? "Mark something in the plan first" : `${tally} — ${askOnly ? "asks questions only" : "requests a revision"}`;
   return (
     <>

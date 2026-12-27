@@ -459,6 +459,28 @@ button.rl-margin-note {
 .rl-fb-pile + .rl-fb-pile {
   margin-top: 8px;
 }
+/* "v2 answered 3 comments · Review": one line, which opens in place. */
+.rl-fb-answered {
+  align-self: flex-start;
+  padding: 2px 0;
+  text-align: left;
+  font-size: 12px;
+  color: var(--color-ink-muted);
+  cursor: pointer;
+}
+.rl-fb-answered b {
+  font-weight: 500;
+  color: var(--color-ink);
+}
+.rl-fb-answered:hover b {
+  text-decoration: underline;
+}
+.rl-fb-answered:focus-visible,
+.rl-fb-more:focus-visible {
+  outline: 2px solid var(--color-focus-rim);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
 .rl-fb-pile-label {
   display: flex;
   align-items: baseline;
@@ -468,6 +490,7 @@ button.rl-margin-note {
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
+  white-space: nowrap;
   color: var(--color-ink-4);
 }
 .rl-fb-pile-label span {
@@ -479,7 +502,9 @@ button.rl-margin-note {
   font-style: normal;
   font-weight: 400;
   letter-spacing: 0;
+  text-align: right;
   text-transform: none;
+  white-space: normal;
   color: var(--color-ink-5);
 }
 .rl-fb-pile[aria-label="Waiting on you"] .rl-fb-pile-label {

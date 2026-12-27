@@ -412,6 +412,12 @@ pub struct Resolution {
     pub body: String,
     pub appeared_in_version: u32,
     pub accepted_at: Option<i64>,
+    /// Answered on the version it was asked from: a round of questions comes
+    /// back without a new version. On a comment made on an earlier version
+    /// this is all that tells an answer still to be read from one that came
+    /// with the version on screen (`src/lib/reviewScope.ts`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_place: bool,
 }
 
 /// One archived reopen round. When a reviewer reopens a resolution and Claude
@@ -586,6 +592,38 @@ pub struct Comment {
     /// shape byte-identical.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub research: Option<ResearchLink>,
+}
+
+impl ReviewSession {
+    /// Every mark the next Send carries, whichever version it was made on.
+    /// The Discussion tab lists all of them on the latest version, and every
+    /// pending count is this one's.
+    pub fn marks_to_send(&self) -> impl Iterator<Item = &Comment> {
+        self.revisions
+            .iter()
+            .flat_map(|r| r.comments.iter())
+            .filter(|c| c.rides_submit())
+    }
+
+    /// Answers the reviewer hasn't settled, in the review on screen: those
+    /// given since its first version (`thread_start`), including to a comment
+    /// carried in from before it. An older plan's answers in the same terminal
+    /// are not on the latest version's list, so they are not in here.
+    fn is_answered(review_start: u32, c: &Comment) -> bool {
+        matches!(c.status, CommentStatus::Resolved)
+            && c.resolution
+                .as_ref()
+                .is_some_and(|r| r.appeared_in_version >= review_start)
+    }
+
+    /// The version the current review started at.
+    fn review_start(&self) -> u32 {
+        self.revisions
+            .iter()
+            .rev()
+            .find(|r| r.thread_start)
+            .map_or(0, |r| r.version_number)
+    }
 }
 
 impl Comment {
@@ -1580,12 +1618,7 @@ impl SessionStore {
             .values()
             .map(|s| {
                 let latest_version = s.revisions.last().map(|r| r.version_number).unwrap_or(0);
-                let pending_count = s
-                    .revisions
-                    .iter()
-                    .flat_map(|r| r.comments.iter())
-                    .filter(|c| matches!(c.status, CommentStatus::Draft | CommentStatus::Reopened))
-                    .count() as u32;
+                let pending_count = s.marks_to_send().count() as u32;
                 let awaiting_review = matches!(s.status, SessionStatus::InReview);
                 let plan_title = s
                     .revisions
@@ -2029,6 +2062,10 @@ impl SessionStore {
 
         let mut matched: HashMap<String, bool> =
             resolutions.keys().map(|k| (k.clone(), false)).collect();
+        let in_place = session
+            .revisions
+            .last()
+            .is_some_and(|r| r.version_number == appeared_in_version);
 
         for revision in session.revisions.iter_mut() {
             for comment in revision.comments.iter_mut() {
@@ -2055,6 +2092,7 @@ impl SessionStore {
                         body: body.clone(),
                         appeared_in_version,
                         accepted_at: None,
+                        in_place,
                     });
                     comment.status = CommentStatus::Resolved;
                     matched.insert(comment.id.clone(), true);
@@ -2096,13 +2134,7 @@ impl SessionStore {
             let map = self.inner.lock().unwrap();
             let session = map.get(session_id)?;
             let latest = session.revisions.last()?.clone();
-            let comments: Vec<Comment> = session
-                .revisions
-                .iter()
-                .flat_map(|r| r.comments.iter())
-                .filter(|c| c.rides_submit())
-                .cloned()
-                .collect();
+            let comments: Vec<Comment> = session.marks_to_send().cloned().collect();
             (latest, comments)
         };
         let sections = self.sections_for(session_id, &latest);
@@ -2218,52 +2250,94 @@ impl SessionStore {
     }
 
     pub fn accept_resolution(&self, session_id: &str, comment_id: &str) -> bool {
+        self.accept_where(session_id, |_, c| c.id == comment_id && c.resolution.is_some()) > 0
+    }
+
+    /// The answers on the reviewer's screen right now: what a round they send
+    /// accepts once it is delivered (`accept_all_answered`).
+    pub fn answered_ids(&self, session_id: &str) -> Vec<String> {
+        let map = self.inner.lock().unwrap();
+        let Some(session) = map.get(session_id) else {
+            return Vec::new();
+        };
+        let start = session.review_start();
+        session
+            .revisions
+            .iter()
+            .flat_map(|r| r.comments.iter())
+            .filter(|c| ReviewSession::is_answered(start, c))
+            .map(|c| c.id.clone())
+            .collect()
+    }
+
+    /// Accept every answer the reviewer didn't reopen, each exactly as its own
+    /// Accept would. Goes by status, never by "has a resolution": a reopened
+    /// comment keeps the answer it was reopened on, through the Send too.
+    /// `shown` holds it to the answers that were there when a round was sent,
+    /// so one landing while that round is delivered is still theirs to read.
+    /// Returns how many it accepted.
+    pub fn accept_all_answered(&self, session_id: &str, shown: Option<&[String]>) -> usize {
+        self.accept_where(session_id, |start, c| {
+            ReviewSession::is_answered(start, c) && shown.is_none_or(|ids| ids.contains(&c.id))
+        })
+    }
+
+    /// Accept the comments `pick` names, given the version the review started
+    /// at: in memory, then on disk and in the ledger.
+    fn accept_where(&self, session_id: &str, pick: impl Fn(u32, &Comment) -> bool) -> usize {
         let now = now_millis();
         let (mut map, _turn) = self.lock_to_write();
         let Some(session) = map.get_mut(session_id) else {
-            return false;
+            return 0;
         };
+        let start = session.review_start();
+        let mut accepted: Vec<Comment> = Vec::new();
         for revision in session.revisions.iter_mut() {
             for comment in revision.comments.iter_mut() {
-                if comment.id == comment_id && comment.resolution.is_some() {
-                    if let Some(res) = comment.resolution.as_mut() {
-                        res.accepted_at = Some(now);
-                    }
-                    comment.status = CommentStatus::Accepted;
-                    if let Err(e) = self.db.update_comment(session_id, comment) {
-                        note_comment_persist_failure(session_id, "accept", &e);
-                    }
-                    // Polis ledger: accepting a resolution is a decision.
-                    let ph = crate::ledger::decision_payload_hash(&[
-                        ("comment", comment_id),
-                        ("accepted_at", &now.to_string()),
-                        (
-                            "body",
-                            comment
-                                .resolution
-                                .as_ref()
-                                .map(|r| r.body.as_str())
-                                .unwrap_or(""),
-                        ),
-                    ]);
-                    if let Err(e) = crate::ledger::record_decision(
-                        &self.db,
-                        crate::ledger::DecisionInput {
-                            kind: crate::ledger::EventKind::Resolution,
-                            author: None,
-                            session_id: Some(session_id),
-                            ref_kind: "comment",
-                            ref_id: comment_id,
-                            payload_hash: ph,
-                        },
-                    ) {
-                        tracing::warn!(error = %e, "failed to record resolution ledger event");
-                    }
-                    return true;
+                if !pick(start, comment) {
+                    continue;
                 }
+                if let Some(res) = comment.resolution.as_mut() {
+                    res.accepted_at = Some(now);
+                }
+                comment.status = CommentStatus::Accepted;
+                accepted.push(comment.clone());
             }
         }
-        false
+        // Written on the store's turn, after the map is released.
+        drop(map);
+        for comment in &accepted {
+            if let Err(e) = self.db.update_comment(session_id, comment) {
+                note_comment_persist_failure(session_id, "accept", &e);
+            }
+            // Polis ledger: accepting a resolution is a decision.
+            let ph = crate::ledger::decision_payload_hash(&[
+                ("comment", comment.id.as_str()),
+                ("accepted_at", &now.to_string()),
+                (
+                    "body",
+                    comment
+                        .resolution
+                        .as_ref()
+                        .map(|r| r.body.as_str())
+                        .unwrap_or(""),
+                ),
+            ]);
+            if let Err(e) = crate::ledger::record_decision(
+                &self.db,
+                crate::ledger::DecisionInput {
+                    kind: crate::ledger::EventKind::Resolution,
+                    author: None,
+                    session_id: Some(session_id),
+                    ref_kind: "comment",
+                    ref_id: &comment.id,
+                    payload_hash: ph,
+                },
+            ) {
+                tracing::warn!(error = %e, "failed to record resolution ledger event");
+            }
+        }
+        accepted.len()
     }
 
     /// Record the in-place resolution of an agent suggestion (M4): the comment

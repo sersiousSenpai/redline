@@ -4,8 +4,8 @@ import { describe, expect, it } from "vitest";
 
 import type { Comment, ReviewSession, Revision } from "../types";
 import {
+  answeredRounds,
   commentTarget,
-  feedbackSummary,
   initials,
   isUndecidedSuggestion,
   isVoiceNote,
@@ -14,10 +14,11 @@ import {
   orderFeedback,
   revisionAt,
   statusNote,
-  summarize,
+  marksElsewhere,
   markType,
   reviewGroups,
 } from "./feedbackThreads";
+import { reviewScope } from "./reviewScope";
 
 const comment = (over: Partial<Comment>): Comment => ({
   id: "c-001",
@@ -71,62 +72,50 @@ describe("the revision shown", () => {
   it("is nothing without a session", () => expect(revisionAt(null, 1)).toBeNull());
 });
 
-describe("the tab's count and All resolved", () => {
-  it("counts every thread and calls them all resolved once each has an answer", () => {
-    const all = [
-      comment({ id: "c-1", status: "resolved", resolution: resolution(2) }),
-      comment({ id: "c-2", status: "accepted", resolution: resolution(2) }),
-      comment({ id: "c-3", status: "withdrawn" }),
-    ];
-    expect(summarize(all)).toEqual({ count: 3, open: 1, waiting: 1, marks: 0, allResolved: true });
-  });
-
-  it.each(["draft", "submitted", "reopened"] as const)("a %s thread keeps it from all resolved", (status) => {
-    expect(summarize([comment({ status: "accepted" }), comment({ id: "c-2", status })]).allResolved).toBe(false);
-  });
-
-  it("an empty revision is not all resolved", () => {
-    expect(summarize([])).toEqual({ count: 0, open: 0, waiting: 0, marks: 0, allResolved: false });
-  });
-
-  it("reads the whole current thread on the latest, and only the version shown on an older one", () => {
-    const s = session([
-      revision(1, [comment({ status: "accepted" }), comment({ id: "c-2", status: "resolved", resolution: resolution(2) })]),
-      revision(2, [comment({ id: "c-3", status: "draft" })]),
-    ]);
-    // On v2, last round's answer still waits on you, beside the new mark.
-    expect(feedbackSummary(s, 2)).toMatchObject({ count: 3, waiting: 1, marks: 1 });
-    expect(feedbackSummary(s, 1)).toMatchObject({ count: 2, waiting: 1, marks: 0 });
-  });
-
-  it("a new thread in the same terminal starts the scope over", () => {
-    const s = session([revision(1, [comment({ status: "resolved", resolution: resolution(1) })]), { ...revision(2, []), threadStart: true }]);
-    expect(feedbackSummary(s, 2)).toMatchObject({ count: 0, waiting: 0 });
-  });
-});
-
 describe("the review's piles", () => {
-  it("waiting on you, your marks, with the agent, resolved; each in the order written, each with its version", () => {
+  const ids = (rows: { comment: { id: string }; version: number }[]) => rows.map((p) => `${p.comment.id}@v${p.version}`);
+  it("waiting on you, your marks, searches, with the agent, resolved; each in the order written, each with its version", () => {
     const s = session([
       revision(1, [
-        comment({ id: "answered", status: "resolved", resolution: resolution(2), createdAt: 1 }),
-        comment({ id: "kept", status: "accepted", resolution: resolution(2), createdAt: 2 }),
+        comment({ id: "folded", status: "resolved", resolution: resolution(2), createdAt: 1 }),
+        comment({ id: "unsent", status: "draft", createdAt: 2 }),
       ]),
       revision(2, [
+        comment({ id: "answered", type: "question", status: "resolved", resolution: resolution(2), createdAt: 2 }),
+        comment({ id: "kept", status: "accepted", resolution: resolution(2), createdAt: 2 }),
         comment({ id: "suggested", type: "edit", author: "agent-x", status: "draft", edit: { original: "a", revised: "b" }, createdAt: 3 }),
         comment({ id: "mine", status: "draft", createdAt: 4 }),
         comment({ id: "again", status: "reopened", createdAt: 5 }),
         comment({ id: "sent", status: "submitted", createdAt: 6 }),
+        comment({ id: "search", type: "question", status: "draft", research: { query: "q", browseId: "b-1" }, createdAt: 7 }),
       ]),
     ]);
-    const g = reviewGroups(s, 2);
-    const ids = (rows: { comment: { id: string }; version: number }[]) => rows.map((p) => `${p.comment.id}@v${p.version}`);
-    expect([ids(g.waiting), ids(g.marks), ids(g.withAgent), ids(g.settled)]).toEqual([
-      ["answered@v1", "suggested@v2"],
-      ["mine@v2", "again@v2"],
+    const g = reviewGroups(reviewScope(s, 2));
+    expect([ids(g.waiting), ids(g.marks), ids(g.searches), ids(g.withAgent), ids(g.settled)]).toEqual([
+      ["answered@v2", "suggested@v2"],
+      ["unsent@v1", "mine@v2", "again@v2"],
+      ["search@v2"],
       ["sent@v2"],
-      ["kept@v1"],
+      ["kept@v2"],
     ]);
+  });
+
+  it("answers fold by the version they came with, newest first, counted as the header counts versions", () => {
+    const answeredIn = (id: string, v: number) => comment({ id, status: "resolved", resolution: resolution(v) });
+    const s = session([
+      revision(1, [answeredIn("a", 2), answeredIn("b", 4)]),
+      revision(2, [answeredIn("c", 4)]),
+      // v3 is v2 presented again, so the fourth revision is the header's v3.
+      { ...revision(3, []), restored: true },
+      revision(4, []),
+    ]);
+    const rounds = answeredRounds(s, reviewScope(s, 4).answered);
+    expect(rounds.map((r) => [r.version, ids(r.rows)])).toEqual([[3, ["b@v1", "c@v2"]], [2, ["a@v1"]]]);
+  });
+
+  it("an older version on screen knows how many marks ride the Send from elsewhere", () => {
+    const s = session([revision(1, [comment({ id: "old" })]), revision(2, [comment({ id: "new" }), comment({ id: "again", status: "reopened" })])]);
+    expect([marksElsewhere(s, 1), marksElsewhere(s, 2)]).toEqual([2, 0]);
   });
 
   it.each([

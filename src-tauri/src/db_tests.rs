@@ -18,7 +18,7 @@ fn make_store() -> SessionStore {
 
 #[test]
 fn flow_organization_migration_repairs_partial_and_foreign_stamps() {
-    for stamp in [9, 10, 99] {
+    for stamp in [9, 10, 11, 99] {
         let db = Database::open_in_memory().unwrap();
         let conn = db.lock_conn();
         conn.execute("ALTER TABLE sessions DROP COLUMN title_override", []).unwrap();
@@ -28,7 +28,7 @@ fn flow_organization_migration_repairs_partial_and_foreign_stamps() {
         Database::migrate(&conn).unwrap();
         Database::verify_schema(&conn).unwrap();
         let actual: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(actual, stamp.max(10));
+        assert_eq!(actual, stamp.max(Database::SCHEMA_VERSION));
     }
 }
 
@@ -6023,6 +6023,37 @@ fn a_v8_database_gains_the_browse_message_target() {
     let _ = std::fs::remove_file(path);
 }
 
+/// `comments.resolution_in_place` is a v11 step: a database stamped v10 gains
+/// it, its answers read as having come with a version, and it replays safely.
+#[test]
+fn a_v10_database_gains_the_in_place_answer() {
+    let path = tempfile_path();
+    drop(Database::open(&path).unwrap());
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "INSERT INTO sessions (session_id, project_path, project_name, created_at, status)
+                     VALUES ('s', '/p', 'p', 1, 'in_review');
+                 INSERT INTO revisions (session_id, version_number, received_at, raw_plan_markdown)
+                     VALUES ('s', 1, 1, '# Plan');
+                 INSERT INTO comments (id, session_id, version_number, type, anchor_id, body, created_at, status, resolution_body, resolution_version)
+                     VALUES ('c-001', 's', 1, 'question', 'A', 'why?', 1, 'resolved', 'because', 1);
+                 ALTER TABLE comments DROP COLUMN resolution_in_place;
+                 PRAGMA user_version=10;",
+        )
+        .unwrap();
+        Database::verify_schema_at(&conn, 10).unwrap();
+        assert!(Database::verify_schema_at(&conn, 11).is_err());
+    }
+    let db = Database::open(&path).expect("a v10 database must open");
+    assert_eq!(user_version(&path), Database::SCHEMA_VERSION);
+    let session = db.load_session("s").unwrap().unwrap();
+    assert!(!session.revisions[0].comments[0].resolution.as_ref().unwrap().in_place);
+    Database::migrate_v11(&db.lock_conn()).unwrap(); // replay-safe
+    drop(db);
+    let _ = std::fs::remove_file(path);
+}
+
 /// A foreign lineage's forward stamp never ran v9: the column is added
 /// anyway (the schema is the authority), and the stamp is left alone.
 #[test]
@@ -6957,6 +6988,7 @@ fn friction_fixture() -> Database {
             body: "done".to_string(),
             appeared_in_version: 2,
             accepted_at,
+            in_place: false,
         })
     };
 
@@ -7387,6 +7419,7 @@ fn ghost_repair_withdraws_only_superseded_agent_rows() {
                     body: "answered".to_string(),
                     appeared_in_version: 1,
                     accepted_at: None,
+                    in_place: false,
                 }),
             selection: None,
             reopen_note: None,

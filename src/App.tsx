@@ -415,6 +415,7 @@ import { ServersPane, loadServersPane } from "./workbench/panes/servers";
 import { TerminalsPane } from "./workbench/panes/terminals";
 import { Columns2 } from "lucide-react";
 import { latestDisplayVersion } from "./lib/revisionVersions";
+import { reviewScope, waitsOnYou } from "./lib/reviewScope";
 import { perfProbeOn, setPerfProbe } from "./lib/perfProbeSwitch";
 import type { BootstrapState, DaemonState } from "./types";
 import {
@@ -4992,23 +4993,17 @@ function App() {
     () => blockIdByAnchorId(sections),
     [sections],
   );
-  // Every comment in the current review thread — drives the footer counts,
-  // waiting state, and action-items rail. The *pane and editor* scope tighter
-  // (clean slate): see `paneComments` below.
-  const threadComments = useMemo<Comment[]>(
-    () => threadRevisions.flatMap((r) => r.comments),
-    [threadRevisions],
-  );
-  // Clean slate: a new revision arrives with zero highlights and an empty
-  // comment pane. The pane shows only the comments that live on the revision
-  // being displayed; prior rounds (and their resolution cards) are reviewed
-  // on the previous version via the revisions navigator.
+  // What the plan's Discussion tab lists on the latest version: every count
+  // of the review (the rail's badge, the footer, Approve's check, the
+  // waiting state) is read off it, so none says what the list doesn't.
+  const reviewListed = useMemo(() => reviewScope(session, null).listed, [session]);
+  // Clean slate: a new revision arrives with zero highlights. The document
+  // marks only the comments that live on the revision being displayed; the
+  // Discussion tab lists more (`reviewScope`).
   const latestComments = useMemo<Comment[]>(
     () => latest?.comments ?? [],
     [latest],
   );
-  const threadCommentsRef = useRef<Comment[]>([]);
-  threadCommentsRef.current = threadComments;
   const paneComments =
     isViewingHistorical && viewedRevision
       ? viewedRevision.comments
@@ -5775,24 +5770,14 @@ function App() {
     const prev = idx > 0 ? revs[idx - 1] : undefined;
     return computeParagraphDiff(viewedRevision.sections, prev?.sections);
   }, [session, viewedRevision]);
-  // commentId → the revision it lives on, so action-item pills can navigate
-  // to the right version before focusing the card.
-  const commentVersionById = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const r of threadRevisions) {
-      for (const c of r.comments) m.set(c.id, r.versionNumber);
-    }
-    return m;
-  }, [threadRevisions]);
-
   const pendingComments = useMemo(
     () =>
       // An unpromoted research comment is a pointer to what was found, not
       // feedback — it never rides a Send.
-      threadComments.filter(ridesSubmit),
-    [threadComments],
+      reviewListed.map((p) => p.comment).filter(ridesSubmit),
+    [reviewListed],
   );
-  const submittedComments = threadComments.filter(
+  const submittedComments = reviewListed.map((p) => p.comment).filter(
     (c) => c.status === "submitted",
   );
   const submittedCount = submittedComments.length;
@@ -5976,7 +5961,7 @@ function App() {
   useEffect(() => {
     if (!focusedCommentId || railKindRef.current !== "plan") return;
     if (talkShownRef.current && discussionLiveRef.current) {
-      const c = threadCommentsRef.current.find((x) => x.id === focusedCommentId);
+      const c = session?.revisions.flatMap((r) => r.comments).find((x) => x.id === focusedCommentId);
       const text = c?.selection?.quotedText || c?.body || "";
       const key = dockContextKeyRef.current;
       if (key && text) window.dispatchEvent(new CustomEvent("redline:talk-context", { detail: { key, text } }));
@@ -7538,7 +7523,8 @@ function App() {
   // the block already settled and the reconcile has nothing to re-derive.
   const acceptAgentSuggestion = async (c: Comment) => {
     if (!session || !c.blockId) return;
-    planActionsRef.current?.acceptBlockSuggestions(c.blockId);
+    // One made on an earlier version has no marks in this document.
+    if (latestComments.includes(c)) planActionsRef.current?.acceptBlockSuggestions(c.blockId);
     try {
       await invoke("accept_agent_suggestion", {
         sessionId: session.sessionId,
@@ -8855,10 +8841,12 @@ function App() {
     </Suspense>
   ) : null;
 
-  // The rail's badges: the Discussion tab counts the answers waiting on you
-  // (amber), else the marks riding the next Send. Nothing else is counted
-  // here — a count for a tab that is not shown would mean polling for it.
-  const railWaiting = threadComments.filter((c) => c.status === "resolved").length;
+  // The rail's badges: the Discussion tab counts what waits on you in the
+  // version it shows (amber), else the marks riding the next Send. Nothing
+  // else is counted here — a count for a tab that is not shown would mean
+  // polling for it.
+  const railListed = useMemo(() => reviewScope(session, viewedVersionNumber).listed, [session, viewedVersionNumber]);
+  const railWaiting = railListed.filter(waitsOnYou).length;
   // A review pane's Discussion is its review threads, so it counts those;
   // only a plan's counts the plan's marks.
   const reviewThreadCount = codeReview.annotations.length + codeReview.questions.length;
@@ -9474,7 +9462,7 @@ function App() {
     label: activeAgentMode?.label ?? "Plan",
     kind: activeAgentMode?.kind ?? "plan",
     held: activeAgentSummary.held,
-    toReview: threadComments.filter((c) => c.status === "resolved").length,
+    toReview: reviewListed.filter(waitsOnYou).length,
   } : null);
   const activeAgentModel = useStableValue(session?.model ? { model: session.model, effort: session.effort ?? null } : null);
   // ── The plan's chrome: the bundles the Plan pane (components/plan) reads
@@ -9555,7 +9543,6 @@ function App() {
           onDismiss: () => setDetachDismissed(true),
         }
       : null,
-    onViewPrior: setViewedVersionNumber,
   };
   // The status bar's two chips that came down from the top bar (D26).
   const footerMemory = { onOpenMemory: () => selectSurface("memory"), onOpenInspector: () => setMemoryInspectorOpen(true) };
@@ -9679,7 +9666,7 @@ function App() {
             sessionId={pane.data.sessionId} version={pane.data.version}
             active={ctx.focused && ctx.active} body={planBody.props as PlanBodyProps}
             onAction={action => { wb.dispatch({ type: "focusPane", paneId: pane.id }); setActiveId(pane.data.sessionId); void loadSession(pane.data.sessionId); setPendingPlanAction({ sessionId: pane.data.sessionId, action }); }}
-            chrome={{ sessionId: activeId, session, latestVersion: latest?.versionNumber ?? null, comments: threadComments, viewing: planViewing, contents: planContents, footer: planFooter, notices: planNotices, planMenu, onShowTerminal: planShowTerminal }}
+            chrome={{ sessionId: activeId, session, latestVersion: latest?.versionNumber ?? null, viewing: planViewing, contents: planContents, footer: planFooter, notices: planNotices, planMenu, onShowTerminal: planShowTerminal }}
           />
         );
       case "file":
@@ -10244,7 +10231,7 @@ function App() {
             // The draft's threads: PromptDrafter portals its sidecar in.
             <div ref={setDrafterDiscussionSlot} className="flex flex-1 min-h-0 min-w-0 flex-col overflow-hidden" data-rail-drafter-discussion />
           ) : discussionContext === "plan" && (railKind === "plan" || railKind === "review") && session && planDiscussable ? (
-            // "Refinement": the plan's threads in four piles — Waiting on you,
+            // "Refinement": the plan's threads in piles — Waiting on you,
             // Your marks, With Claude, Resolved — each the classic comment
             // card with App's own handlers, under the composer, the revising
             // notice and the action-item chips.
@@ -10295,10 +10282,10 @@ function App() {
                     regular cards. Clicking a pill focuses + scrolls to the card
                     with the buttons. */}
                 {(() => {
-                  // The action chips: each answer waiting on you as an amber
-                  // pill (a click brings its card up, on the version it was
-                  // made on), and the marks riding the next Send.
-                  const actionItems = threadComments.filter(
+                  // The action chips: each answer listed below as an amber
+                  // pill (a click brings its card up), and the marks riding
+                  // the next Send.
+                  const actionItems = railListed.map((p) => p.comment).filter(
                     (c) => c.status === "resolved",
                   );
                   if (actionItems.length === 0 && !canSubmit) return null;
@@ -10310,24 +10297,14 @@ function App() {
                           type="button"
                           className="rl-fb-chip"
                           data-tone="waiting"
-                          onClick={() => {
-                            // Clean slate: the card may live on an earlier
-                            // version — navigate there before focusing it.
-                            const v = commentVersionById.get(c.id);
-                            if (v !== undefined) {
-                              setViewedVersionNumber(
-                                v === latest?.versionNumber ? null : v,
-                              );
-                            }
-                            focusComment(c.id);
-                          }}
+                          onClick={() => focusComment(c.id)}
                           title={`Jump to ${c.id} — Accept or Reopen the resolution`}
                         >
                           {c.type === "question" ? "Answer" : "Accept"} {c.id}
                         </button>
                       ))}
                       {canSubmit && (
-                        <button type="button" className="rl-fb-chip" onClick={() => void submitReview()} disabled={busy} title="Send your marks to the agent">
+                        <button type="button" className="rl-fb-chip" onClick={() => void submitReview()} disabled={busy || waiting} title="Send your marks to the agent">
                           Send {pendingComments.length} {pendingComments.length === 1 ? "mark" : "marks"}
                         </button>
                       )}
@@ -10336,62 +10313,18 @@ function App() {
                 })()}
                 </>
               }
-              empty={composing ? null : (() => {
-                // Clean slate: the new revision's pane starts empty. If the
-                // prior round's discussions live on an earlier version, point
-                // there instead of pretending nothing happened.
-                const prior = !isViewingHistorical
-                  ? [...threadRevisions]
-                      .reverse()
-                      .find(
-                        (r) =>
-                          r.versionNumber !== latest?.versionNumber &&
-                          r.comments.length > 0,
-                      )
-                  : undefined;
-                if (prior) {
-                  return (
-                    <div
-                      className="rounded-md border p-3"
-                      style={{
-                        borderColor: "var(--color-rule)",
-                        background: "var(--color-bg-elevated)",
-                        fontSize: "12px",
-                        color: "var(--color-ink-muted)",
-                        lineHeight: 1.5,
-                      }}
-                    >
-                      Comments and resolutions from v{prior.versionNumber} live
-                      on that version —{" "}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setViewedVersionNumber(prior.versionNumber)
-                        }
-                        style={{
-                          color: "var(--color-ink)",
-                          cursor: "pointer",
-                          textDecoration: "underline",
-                        }}
-                      >
-                        review them →
-                      </button>
-                    </div>
-                  );
-                }
-                return (
-                  <div
-                    className="italic"
-                    style={{
-                      fontSize: "12px",
-                      color: "var(--color-ink-muted)",
-                      lineHeight: 1.5,
-                    }}
-                  >
-                    Select text in the plan to add a comment.
-                  </div>
-                );
-              })()}
+              empty={composing ? null : (
+                <div
+                  className="italic"
+                  style={{
+                    fontSize: "12px",
+                    color: "var(--color-ink-muted)",
+                    lineHeight: 1.5,
+                  }}
+                >
+                  Select text in the plan to add a comment.
+                </div>
+              )}
               renderCard={(p) => (
               <CommentCard
                 key={`${session?.sessionId ?? ""}-${p.comment.id}`}
@@ -10404,12 +10337,7 @@ function App() {
                 autoDiscuss={autoDiscussCommentId === p.comment.id}
                 onAutoDiscussConsumed={clearAutoDiscuss}
                 onViewResearch={viewResearch}
-                onSelect={p.version === railShownVersion ? commentCallbacks.onSelect : (id: string) => {
-                  // A thread from an earlier round is read where it was
-                  // written: that version first, then the comment on it.
-                  setViewedVersionNumber(p.version === latest?.versionNumber ? null : p.version);
-                  focusComment(id);
-                }}
+                onSelect={commentCallbacks.onSelect}
                 onDelete={commentCallbacks.onDelete}
                 onUpdate={commentCallbacks.onUpdate}
                 onAccept={commentCallbacks.onAccept}

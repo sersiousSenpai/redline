@@ -976,6 +976,7 @@ mod tests {
             body: "I tightened the threat model in §A.".to_string(),
             appeared_in_version: 2,
             accepted_at: None,
+            in_place: false,
         });
         c.reopen_note = Some("Still missing the rate-limit case.".to_string());
 
@@ -1010,6 +1011,7 @@ mod tests {
             body: "Because of X.".to_string(),
             appeared_in_version: 2,
             accepted_at: None,
+            in_place: false,
         });
         let payload = serialize_revise_payload(&sections, &[c], "");
         assert!(payload.contains("REOPENED — your previous resolution was not accepted."));
@@ -1035,6 +1037,7 @@ mod tests {
             body: "Academic suits the content.".to_string(),
             appeared_in_version: 2,
             accepted_at: None,
+            in_place: false,
         });
         c.reopen_note = Some("Let's do modern.".to_string());
 
@@ -1191,6 +1194,7 @@ mod tests {
             body: "Tightened the intro as requested.".to_string(),
             appeared_in_version: 2,
             accepted_at: None,
+            in_place: false,
         });
         reopened_edit.reopen_note = Some("Still too wordy — go further.".to_string());
 
@@ -1225,6 +1229,7 @@ mod tests {
             body: "Either works; flag adds rollout safety.".to_string(),
             appeared_in_version: 2,
             accepted_at: None,
+            in_place: false,
         });
         decision.reopen_note = Some("Yes — ship it behind a flag.".to_string());
 
