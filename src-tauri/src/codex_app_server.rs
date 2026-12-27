@@ -471,7 +471,7 @@ pub async fn inspect_request(bin: &str, method: &str, params: Value) -> Result<V
 /// A second stdio app-server would own different threads, so cannot do this.
 pub async fn queue_plan_implementation(socket: Option<&str>, thread_id: &str, plan: &str, approval_id: &str) -> Result<(), String> {
     let socket = socket.filter(|s| !s.is_empty()).ok_or(
-        "This Codex terminal has no Redline approval connection. Update the Codex integration, close this old Codex terminal, then use Restore in Redline and approve again."
+        "This Codex terminal has no Redline approval connection. Update the Codex integration, close this old Codex terminal, then press Reattach and approve again."
     )?.to_owned();
     let (thread_id, plan, approval_id) = (thread_id.to_owned(), plan.to_owned(), approval_id.to_owned());
     tokio::task::spawn_blocking(move || {
@@ -483,7 +483,7 @@ fn queue_implementation_at(socket: &str, thread_id: &str, plan: &str, approval_i
     if !Path::new(socket).is_absolute() { return Err("Invalid Codex approval socket.".into()); }
     let deadline = Instant::now() + Duration::from_secs(8);
     let mut client = SocketClient::connect(socket, Duration::from_secs(8))
-        .map_err(|e| format!("Could not reach the Codex terminal: {e}. Restore this plan in Redline and approve again."))?;
+        .map_err(|e| format!("Could not reach the Codex terminal: {e}. Reattach this plan and approve again."))?;
     queue_implementation_with_rpc(thread_id, plan, approval_id, |method, params| {
         client.call(method, params, deadline).map_err(|error| match error {
             CallError::TimedOut => "Codex approval timed out; the review is still held. Try again.".to_string(),
@@ -516,15 +516,48 @@ pub enum LiveRestore {
 /// writer"), in a background terminal nobody is looking at. So the restore goes
 /// to the server that has the thread, as a second client: experiment (p).
 ///
-/// `arm` runs at the one point a restore is sure to be sent to an idle thread.
-pub fn restore_on_live_thread(thread_id: &str, prompt: &str, arm: impl FnOnce()) -> Result<LiveRestore, String> {
+/// `stop` ends a running turn first, as Esc in its TUI would, and waits for the
+/// thread to say so. `arm` runs at the one point a restore is sure to be sent
+/// to an idle thread.
+pub fn restore_on_live_thread(thread_id: &str, prompt: &str, stop: bool, arm: impl FnOnce()) -> Result<LiveRestore, String> {
     let Some((_, mut client)) = crate::convo::codex::find(thread_id, None) else {
         return Ok(LiveRestore::None);
     };
     let deadline = Instant::now() + Duration::from_secs(8);
-    restore_on_thread_with_rpc(thread_id, prompt, arm, |method, params| {
-        client.call(method, params, deadline).map_err(|e| e.to_string())
-    })
+    let mut call = |method: &str, params: Value| client.call(method, params, deadline).map_err(|e| e.to_string());
+    if stop {
+        stop_turn_with_rpc(thread_id, &mut call, || std::thread::sleep(Duration::from_millis(100)))?;
+    }
+    restore_on_thread_with_rpc(thread_id, prompt, arm, call)
+}
+
+fn is_working(thread: &Value) -> bool {
+    thread.pointer("/thread/status/type").and_then(Value::as_str) == Some("active")
+}
+
+/// Interrupt the thread's running turn, if it has one, and wait up to five
+/// seconds for it to end.
+fn stop_turn_with_rpc(
+    thread_id: &str,
+    mut request: impl FnMut(&str, Value) -> Result<Value, String>,
+    mut pause: impl FnMut(),
+) -> Result<(), String> {
+    let read = json!({"threadId":thread_id,"includeTurns":false});
+    if !is_working(&request("thread/read", read.clone())?) {
+        return Ok(());
+    }
+    let turns = request("thread/turns/list", json!({"threadId":thread_id,"limit":1,"sortDirection":"desc"}))?;
+    let running = turns.pointer("/data/0").filter(|turn| turn["status"] == "inProgress");
+    if let Some(turn) = running.and_then(|turn| turn["id"].as_str()) {
+        request("turn/interrupt", json!({"threadId":thread_id,"turnId":turn}))?;
+    }
+    for _ in 0..50 {
+        if !is_working(&request("thread/read", read.clone())?) {
+            return Ok(());
+        }
+        pause();
+    }
+    Err("Codex didn't stop. Press Esc in its terminal, then try again.".into())
 }
 
 fn restore_on_thread_with_rpc(
@@ -532,7 +565,7 @@ fn restore_on_thread_with_rpc(
     mut request: impl FnMut(&str, Value) -> Result<Value, String>,
 ) -> Result<LiveRestore, String> {
     let thread = request("thread/read", json!({"threadId":thread_id,"includeTurns":false}))?;
-    if thread.pointer("/thread/status/type").and_then(Value::as_str) == Some("active") {
+    if is_working(&thread) {
         return Ok(LiveRestore::Busy);
     }
     request("thread/settings/update", review_settings(thread_id, &thread)?)?;
@@ -983,6 +1016,34 @@ mod tests {
         // Refused: an error, for the command to take the arming back.
         let (outcome, _, _) = run("idle", true);
         assert_eq!(outcome, Err("refused".to_string()));
+    }
+
+    #[test]
+    fn a_running_turn_is_interrupted_by_its_id_and_waited_for() {
+        // `ends_after`: reads until the thread is idle again.
+        fn run(starts: &str, ends_after: usize) -> (Result<(), String>, Vec<String>) {
+            let (mut calls, mut reads) = (vec![], 0);
+            let outcome = stop_turn_with_rpc("thread-1", |method, params| {
+                calls.push(method.to_string());
+                match method {
+                    "thread/read" => {
+                        reads += 1;
+                        let status = if reads == 1 { starts } else if reads > ends_after { "idle" } else { "active" };
+                        Ok(json!({"thread":{"id":"thread-1","status":{"type":status}}}))
+                    }
+                    "thread/turns/list" => Ok(json!({"data":[{"id":"turn-9","status":"inProgress"}]})),
+                    "turn/interrupt" => { assert_eq!(params["turnId"], "turn-9"); Ok(json!({})) }
+                    _ => panic!("unexpected RPC: {method}"),
+                }
+            }, || {});
+            (outcome, calls)
+        }
+        assert_eq!(run("idle", 0), (Ok(()), vec!["thread/read".into()]), "it ended by itself first");
+        let (outcome, calls) = run("active", 3);
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(calls, ["thread/read", "thread/turns/list", "turn/interrupt", "thread/read", "thread/read", "thread/read"]);
+        // It never ends: an answer, not a wait without one.
+        assert!(run("active", usize::MAX).0.unwrap_err().contains("didn't stop"));
     }
 
     #[test]

@@ -1071,6 +1071,18 @@ class Run:
                   and not row[4].startswith(("/bin/zsh", "-zsh", "zsh"))]
         return mine, copies
 
+    def cli_file(self, pid, sid):
+        """What the CLI says of itself in ~/.claude/sessions/<pid>.json: the
+        facts Reattach confirms before it ends one (plan_cli.rs)."""
+        try:
+            row = json.loads((pathlib.Path.home() / ".claude" / "sessions" / f"{pid}.json").read_text())
+        except (OSError, ValueError) as e:
+            return {"error": type(e).__name__}
+        started = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True,
+                                 env=dict(os.environ, TZ="UTC", LC_ALL="C")).stdout.strip()
+        return {"status": row.get("status"), "kind": row.get("kind"), "same_session": row.get("sessionId") == sid,
+                "same_start": " ".join((row.get("procStart") or "").split()) == " ".join(started.split())}
+
     def session_reattach(self, how):
         r = self.results[f"REATTACH-{how.upper()}"] = {}
         calls = []
@@ -1096,6 +1108,9 @@ class Run:
             sid = (start or {}).get("payload", {}).get("session_id")
             shell.pump(1.5)
             self.ask_for_plan(shell, notes)
+            if self.daemon.wait(dm, lambda rec: rec["kind"] == "post" and rec["path"] == "/v1/plan", 150, shell.pump):
+                shell.pump(3)
+                r["cli_file_while_first_held"] = [self.cli_file(pid, sid) for pid in self.claudes(shell.pid)[0]]
             if not self.wait_expiry(shell, dm, r, 5):
                 r["screen"] = shell.snap("no-expiry")
                 return
@@ -1112,6 +1127,7 @@ class Run:
             # End that CLI: SIGTERM to its process alone, never the shell's.
             mine, copies = self.claudes(shell.pid)
             r["before"] = {"under_shell": len(mine), "copies": len(copies)}
+            r["cli_file"] = [self.cli_file(pid, sid) for pid in mine]
             mark, raw_mark, t0 = self.daemon.mark(), len(shell.raw), time.time()
             for pid in mine:
                 os.kill(pid, 15)

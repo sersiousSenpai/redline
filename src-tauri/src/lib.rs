@@ -104,6 +104,7 @@ mod parser;
 #[cfg(test)]
 mod perf_guard;
 mod pinned_fetch;
+mod plan_cli;
 mod plan_meter;
 mod polis_host;
 /// Where the Polis Memory crates' sources are (asked of `cargo metadata`);
@@ -8496,7 +8497,7 @@ fn codex_restore_live(
     session_id: String,
     prompt: String,
 ) -> Result<codex_app_server::LiveRestore, String> {
-    let outcome = codex_app_server::restore_on_live_thread(&session_id, &prompt, || {
+    let outcome = codex_app_server::restore_on_live_thread(&session_id, &prompt, stop.unwrap_or(false), || {
         store.arm_restore(&session_id)
     });
     if outcome.is_err() {
@@ -8583,6 +8584,8 @@ fn startup_cwd_from_transcript(path: &std::path::Path) -> Option<String> {
                 return Some(cwd.to_string());
             }
         }
+    // End a running turn first: the user was asked, and said so.
+    stop: Option<bool>,
     }
     None
 }
@@ -11433,6 +11436,9 @@ const OFF_MAIN_COMMANDS: &[&str] = &[
     "pty_submit",
     // The agent harnesses: the agents table in SQLite, and an installed
     // harness's link on disk.
+    // Waits for a CLI to exit.
+    "plan_cli_release",
+    "pty_at_shell",
     "harness_agent_create",
     "harness_agent_delete",
     "harness_agent_duplicate",
@@ -11858,6 +11864,8 @@ pub fn run() {
             browse::browse_unqueue,
             browse::browse_discard,
             browse_list::browse_list_get,
+            plan_cli::plan_cli_release,
+            plan_cli::pty_at_shell,
             browse_list::browse_list_start,
             browse_list::browse_list_add,
             browse_list::browse_list_update,
