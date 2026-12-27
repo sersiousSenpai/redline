@@ -254,7 +254,7 @@ import { useResizablePane } from "./hooks/useResizablePane";
 import { useAutoExitFullscreen } from "./hooks/useAutoExitFullscreen";
 import { PaneDivider } from "./components/PaneDivider";
 import { BoundaryFallback, ErrorBoundary } from "./components/ErrorBoundary";
-import { CHATS_CHANGED_EVENT, useFrontDoorConversation } from "./hooks/useFrontDoorConversation";
+import { CHATS_CHANGED_EVENT, newChatIn, useFrontDoorConversation } from "./hooks/useFrontDoorConversation";
 import { hasChildOverlay, MonochatIsland } from "./components/MonochatIsland";
 import { SurfaceChips } from "./components/SurfaceChips";
 import {
@@ -8383,7 +8383,7 @@ function App() {
   // spring: the sentence-shaped way in is the Front Door's.
   const startChat = useCallback(() => {
     setChatOpening(true);
-    const pending = chatCreation.current ?? invoke<Companion>("companion_create", { title: null, projectPath: tabProjectRef.current });
+    const pending = chatCreation.current ?? newChatIn(tabProjectRef.current);
     chatCreation.current = pending;
     void pending
       .then((chat) => {

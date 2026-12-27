@@ -299,6 +299,18 @@ describe("the repo by the title", () => {
     await act(async () => [...document.querySelectorAll<HTMLElement>("button")].find(b => /new chat/i.test(b.textContent ?? ""))!.click());
     expect(calls.find(c => c.cmd === "companion_create")?.args).toEqual({ title: null, projectPath: "/w/redline" });
   });
+
+  it("a new chat is in everyone's list before it opens, or its tab says No repo", async () => {
+    const order: string[] = [];
+    const changed = () => order.push("listed");
+    window.addEventListener("redline:chats-changed", changed);
+    answers.companion_create = { companionId: "c2", title: "Chat" };
+    await render({ ...handlers(), onSelectChat: () => order.push("opened") });
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-chat-toolbar] button")!.click());
+    await act(async () => [...document.querySelectorAll<HTMLElement>("button")].find(b => /new chat/i.test(b.textContent ?? ""))!.click());
+    window.removeEventListener("redline:chats-changed", changed);
+    expect(order).toEqual(["listed", "opened"]);
+  });
 });
 
 it("Delete… says the chat is gone only once it is", async () => {

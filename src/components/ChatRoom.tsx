@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
-import { CHATS_CHANGED_EVENT } from "../hooks/useFrontDoorConversation";
+import { CHATS_CHANGED_EVENT, newChatIn } from "../hooks/useFrontDoorConversation";
 import { dropListener } from "../lib/dropListener";
 import { ConversationSourceContext } from "./ContinueAs";
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
@@ -598,11 +598,13 @@ export function ChatRoom({
   };
   const newChat = useCallback(() => {
     // In this one's repo: a new chat beside it is about the same thing.
-    void invoke<Companion>("companion_create", { title: null, projectPath: project?.path ?? null })
+    void newChatIn(project?.path ?? null)
       .then((c) => {
         // It starts on the model this one was given.
         if (picked) localStorage.setItem(`rl.chatHarness.${c.companionId}`, JSON.stringify(pick));
         refreshChats();
+        // App's list has its repo before its tab opens on it.
+        window.dispatchEvent(new Event(CHATS_CHANGED_EVENT));
         onSelectChat(c.companionId);
       })
       .catch((e) => setNotice(String(e)));
