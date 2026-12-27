@@ -1991,6 +1991,14 @@ async fn read_companion(
                 let Some(turn::Control::Steer { message_id, ack }) = control else { continue; };
                 let Some(payload) = companion.turns.queued_payload(&companion_id, &message_id) else { let _ = ack.send(false); continue; };
                 if payload.mode != mode { let _ = ack.send(false); continue; }
+                // The chat's first file, given mid-reply: this child started
+                // without the folder and would be refused the read. A no here
+                // stops the reply and sends the message to a child that has it.
+                let folder = crate::fsbrowse::attachment_read_args(&app, &attachment_owner(&companion_id)).pop();
+                if folder.is_some_and(|dir| cold_retry.as_ref().is_some_and(|cold| !cold.args.contains(&dir))) {
+                    let _ = ack.send(false);
+                    continue;
+                }
                 if let Some(native) = &native {
                     steer_seq += 1;
                     if let (Some(request), Some(pipe)) = (native.steer(&steer_text(&payload), steer_seq), stdin.as_mut()) {

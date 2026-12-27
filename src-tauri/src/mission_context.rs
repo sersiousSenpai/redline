@@ -1840,13 +1840,44 @@ fn prepare_conversation_handoff(
 
 #[tauri::command]
 pub async fn conversation_prepare_handoff(
+    app: tauri::AppHandle,
     mission: tauri::State<'_, crate::mission::MissionState>,
     request: ConversationHandoffRequest,
 ) -> Result<Value, String> {
     let db = mission.db.clone();
-    tokio::task::spawn_blocking(move || prepare_conversation_handoff(&db, request))
+    let files = crate::fsbrowse::attachments_root(&app)?;
+    tokio::task::spawn_blocking(move || {
+        let prepared = prepare_conversation_handoff(&db, request)?;
+        if let Some(draft_id) = prepared["draftId"].as_str() {
+            keep_brief_files(&db, &files, draft_id);
+        }
+        Ok(prepared)
+    })
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// The files a new brief names, copied to the brief: deleting the chat they
+/// came from deletes that chat's copies. Only a brief nobody has opened yet:
+/// once the editor has it, `doc_json` is the document.
+fn keep_brief_files(db: &Database, root: &std::path::Path, draft_id: &str) {
+    let Ok(body) = db.lock_conn().query_row(
+        "SELECT doc_markdown FROM drafts WHERE draft_id = ?1 AND doc_json IS NULL",
+        params![draft_id],
+        |row| row.get::<_, String>(0),
+    ) else {
+        return;
+    };
+    let kept = crate::fsbrowse::adopt_in(root, &crate::fork::draft_attachment_owner(draft_id), &body);
+    if kept != body {
+        let saved = db.lock_conn().execute(
+            "UPDATE drafts SET doc_markdown = ?2 WHERE draft_id = ?1 AND doc_json IS NULL AND doc_markdown = ?3",
+            params![draft_id, kept, body],
+        );
+        if let Err(error) = saved {
+            tracing::warn!(%error, "could not point a brief at its own files");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2187,6 +2218,27 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("\"verified\": true"));
+    }
+    #[test]
+    fn a_brief_keeps_its_own_copy_of_the_chats_files() {
+        let db = db();
+        let root = std::env::temp_dir().join(format!("rl-brief-{}", uuid::Uuid::new_v4()));
+        let shot = root.join("chat-1/shot.png");
+        std::fs::create_dir_all(root.join("chat-1")).unwrap();
+        std::fs::write(&shot, b"x").unwrap();
+        let body = |id: &str| -> String { db.lock_conn().query_row("SELECT doc_markdown FROM drafts WHERE draft_id = ?1", params![id], |r| r.get(0)).unwrap() };
+        for (id, json) in [("d1", None), ("open", Some("{}"))] {
+            db.lock_conn().execute(
+                "INSERT INTO drafts(draft_id,title,doc_markdown,doc_json,created_at,updated_at) VALUES(?1,'Brief',?2,?3,1,1)",
+                params![id, format!("Match it.\n\nContext:\n- {}", shot.display()), json],
+            ).unwrap();
+            keep_brief_files(&db, &root, id);
+        }
+        let own = root.join("draft-d1/shot.png");
+        assert_eq!(body("d1"), format!("Match it.\n\nContext:\n- {}", own.display()));
+        assert!(own.exists());
+        assert!(body("open").contains("chat-1"), "the editor's document is its own");
+        let _ = std::fs::remove_dir_all(&root);
     }
     #[test]
     fn conversation_handoff_preserves_source_identity_without_creating_a_mission() {

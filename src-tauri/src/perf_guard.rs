@@ -123,6 +123,7 @@ mod tests {
         assert_off_main_command(src, "fsbrowse.rs", "save_text_file");
         assert_off_main_command(src, "fsbrowse.rs", "save_attachment");
         assert_off_main_command(src, "fsbrowse.rs", "import_attachment");
+        assert_off_main_command(src, "fsbrowse.rs", "adopt_attachments");
     }
 
     /// A tab's repo mark walks ancestors looking for `.git`, then reads and

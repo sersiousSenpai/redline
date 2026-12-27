@@ -42,7 +42,7 @@ import {
   type LandingPhase,
 } from "./lib/landing";
 import { FRONT_DOOR_TEXT_KEY, type LaunchDestination } from "./lib/frontDoor";
-import { forgetChat, readSharedDraft, writeSharedDraft } from "./hooks/useSharedDraft";
+import { forgetChat, giveBackToChat, readSharedDraft, writeSharedDraft } from "./hooks/useSharedDraft";
 import { arrivalFocus, arrivalMessage, isWritingKey, ownDoorLaunch, writingNow } from "./lib/planArrival";
 import { browserTarget, researchQuery, researchSearchUrl, researchSeed, ridesSubmit } from "./lib/planSearch";
 import { NEWTAB as NEWTAB_URL } from "./lib/browserTitle";
@@ -7221,7 +7221,7 @@ function App() {
       if (destination === "drafter") return;
       setChatReceipts(previous => previous[companionId]?.status === "done" && result?.ok && previous[companionId]?.launchId === result.launchId ? previous : ({ ...previous, [companionId]: result?.ok ? { kind: destination, status: "planning", instruction, terminalId: result.terminalId, launchId: result.launchId } : { kind: destination, status: "error", instruction, error: result && !result.ok ? result.reason : "The brief is saved; its existing launch is already claimed.", blocked: result && !result.ok ? result.blocked : undefined } }));
     } catch (error) {
-      if (destination === "drafter") { writeSharedDraft(`rl.chatDraft.${companionId}`, text => text || instruction); setToast(String(error), 6000); }
+      if (destination === "drafter") { giveBackToChat(companionId, instruction); setToast(String(error), 6000); }
       else setChatReceipts(previous => ({ ...previous, [companionId]: { kind: destination, status: "error", instruction, error: String(error) } }));
     }
   };
@@ -7263,17 +7263,18 @@ function App() {
     const draftTab = draftStart && activeTabOf(draftStart);
     const draftSource = draftStart?.panes[sourcePaneId ?? draftTab?.focusedPaneId ?? ""];
     const draftOrigin: WorkLaunchOrigin = { key: sourceKey, tabId: draftTab?.id ?? null, source: draftSource, chat: false };
-    let json: JSONContent;
-    try {
-      const { planMarkdownToDoc } = await import("./editor/markdown/parser");
-      json = planMarkdownToDoc(markdown).toJSON() as JSONContent;
-    } catch {
-      // Fall back to a single text block if the parser import/parse fails.
-      json = {
-        type: "doc",
-        content: [{ type: "paragraph", content: [{ type: "text", text: markdown }] }],
-      } as unknown as JSONContent;
-    }
+    const docOf = async (body: string): Promise<JSONContent> => {
+      try {
+        const { planMarkdownToDoc } = await import("./editor/markdown/parser");
+        return planMarkdownToDoc(body).toJSON() as JSONContent;
+      } catch {
+        // Fall back to a single text block if the parser import/parse fails.
+        return {
+          type: "doc",
+          content: [{ type: "paragraph", content: [{ type: "text", text: body }] }],
+        } as unknown as JSONContent;
+      }
+    };
     // No pre-set of `drafterProject` here: the pick belongs to a document, and
     // the document this mints doesn't exist yet. Setting it now would be the
     // same bleed one function up — the new row is created WITH the project, and
@@ -7284,7 +7285,9 @@ function App() {
       lastLaunchProject;
     try {
       const id = await newDraft(null, undefined, project);
-      await persistDraftDoc(id, markdown, json, project);
+      // Its files go with it: the door's are swept, and a chat's go with the chat.
+      const body = await invoke<string>("adopt_attachments", { owner: `draft-${id}`, text: markdown }).catch(() => markdown);
+      await persistDraftDoc(id, body, await docOf(body), project);
       const completion = mintedDraftAction(wb.getState(), draftOrigin, id, !!sourcePaneId);
       if (completion.action) wb.dispatch(completion.action);
       if (completion.foreground) {
@@ -7296,6 +7299,7 @@ function App() {
       // document in place so the content is at least on screen. Seed the
       // session cache too, so navigating away doesn't lose the brief.
       const forId = drafterDraftId ?? "";
+      const json = await docOf(markdown);
       drafterSessionCache.current.set(forId, {
         json,
         projectPath: project,

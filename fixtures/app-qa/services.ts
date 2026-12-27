@@ -674,6 +674,7 @@ const handlers: Record<string, Handler> = {
   companion_list: () =>
     (state.scenario?.chats ?? []).map((c) => ({ ...c, status: "active" })),
   companion_get_thread: () => [],
+  adopt_attachments: (args) => (args as { text: string }).text,
   companion_prewarm: () => null,
   companion_release: () => null,
   companion_get_project: () => null,

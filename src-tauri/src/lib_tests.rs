@@ -2165,7 +2165,11 @@ fn a_round_nobody_took_accepts_nothing_and_gives_its_marks_back() {
     assert!(!deliver_round(&store, tx, deny_response("revise"), "s1", SubmissionMode::Revise, &submitted, &answered));
     assert_eq!(with_status(&store, "resolved"), ["c-001".to_string()].into());
     assert!(with_status(&store, "accepted").is_empty());
-    assert_eq!(with_status(&store, "draft"), ["c-002".to_string()].into());
+    // Reopened again, not a draft: the next Send still says what it turned down.
+    assert_eq!(with_status(&store, "reopened"), ["c-002".to_string()].into());
+    let (_, marks, _) = store.drafts_and_reopens_for_payload("s1").unwrap();
+    let marks: Vec<_> = marks.iter().filter(|c| c.id == "c-002").collect();
+    assert_eq!((marks.len(), marks[0].reopen_note.as_deref()), (1, Some("Still off.")));
 }
 
 #[test]

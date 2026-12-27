@@ -312,7 +312,8 @@ describe("the composer's sentence stays out of App", () => {
       expect(room).not.toMatch(/FRONT_DOOR_TEXT_KEY|frontDoorAttachments|frontDoorBackend/);
     }
     const chat = readFileSync(join(process.cwd(), "src/components/ChatRoom.tsx"), "utf8");
-    for (const key of ["rl.chatDraft.", "rl.chatFiles.", "rl.chatHarness.", "rl.chatMode."]) expect(chat).toContain(`\`${key}\${companionId}\``);
+    for (const key of ["rl.chatDraft.", "rl.chatHarness.", "rl.chatMode."]) expect(chat).toContain(`\`${key}\${companionId}\``);
+    expect(chat).toContain("useSharedDraft(chatFilesKey(companionId))");
   });
 });
 

@@ -248,7 +248,7 @@ fn owner_dir(root: &Path, owner: &str) -> Result<std::path::PathBuf, String> {
     Ok(root.join(owner))
 }
 
-fn attachments_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+pub(crate) fn attachments_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     use tauri::Manager;
     Ok(app
         .path()
@@ -373,8 +373,57 @@ fn import_into(root: &Path, owner: &str, src_path: &str) -> Result<SavedAttachme
     let from_home = src.parent() == Some(root.join(HOME_OWNER).as_path());
     if !(from_home && fs::rename(src, &path).is_ok()) {
         fs::copy(src, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+        // The copy keeps the original's date, and the sweep reads it as how
+        // long the file has been here: an old picture would go at the next
+        // launch.
+        let _ = fs::File::open(&path).and_then(|file| file.set_modified(std::time::SystemTime::now()));
     }
     Ok(describe(&path, size))
+}
+
+/// `text` with every attachment it names copied to `owner`, and its new path
+/// in place of the old one. A message that becomes a draft or a page chat
+/// takes its files along, so they outlive the chat they came from and its
+/// agent can read them.
+#[tauri::command]
+pub fn adopt_attachments(app: tauri::AppHandle, owner: String, text: String) -> Result<String, String> {
+    Ok(adopt_in(&attachments_root(&app)?, &owner, &text))
+}
+
+pub(crate) fn adopt_in(root: &Path, owner: &str, text: &str) -> String {
+    let prefix = format!("{}/", root.display());
+    let mut moved = std::collections::HashMap::<String, String>::new();
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(&prefix) {
+        out.push_str(&rest[..at]);
+        let path_on = &rest[at..];
+        // A file's name may hold spaces and prose may follow it: the longest
+        // one that is really there.
+        let named = path_on[prefix.len()..].split_once('/').and_then(|(from, name_on)| {
+            let dir = owner_dir(root, from).ok()?;
+            let name = fs::read_dir(dir)
+                .ok()?
+                .flatten()
+                .filter_map(|file| file.file_name().into_string().ok())
+                .filter(|name| name_on.starts_with(name.as_str()))
+                .max_by_key(String::len)?;
+            Some(path_on[..prefix.len() + from.len() + 1 + name.len()].to_string())
+        });
+        // One already moved out of the front door's folder is not there now.
+        let known = moved.keys().filter(|old| path_on.starts_with(old.as_str())).cloned();
+        let old = known.chain(named).max_by_key(String::len);
+        let Some(old) = old else {
+            out.push_str(&prefix);
+            rest = &path_on[prefix.len()..];
+            continue;
+        };
+        let new = moved.entry(old.clone()).or_insert_with(|| import_into(root, owner, &old).map_or_else(|_| old.clone(), |saved| saved.path));
+        out.push_str(new);
+        rest = &path_on[old.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Remove an owner's whole attachment directory. Called when the session or
@@ -560,6 +609,46 @@ mod tests {
         assert_eq!(prune_unowned_in(&root, now + UNOWNED_MAX_AGE * 2), 3);
         assert!(!root.join("home").exists() && !root.join("agent-3").exists() && !root.join("review-r1").exists());
         assert!(root.join("chat-a/a.png").exists() && root.join("5a0e6b6e/a.png").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_old_picture_is_kept_as_long_as_a_new_one() {
+        let root = attachments_scratch("old");
+        let outside = attachments_scratch("old-source");
+        let photo = outside.join("photo.png");
+        fs::write(&photo, b"x").unwrap();
+        let now = std::time::SystemTime::now();
+        fs::File::open(&photo).unwrap().set_modified(now - UNOWNED_MAX_AGE * 5).unwrap();
+        let saved = import_into(&root, "home", &photo.to_string_lossy()).unwrap();
+        assert_eq!(prune_unowned_in(&root, now), 0);
+        assert!(Path::new(&saved.path).exists());
+        assert_eq!(prune_unowned_in(&root, now + UNOWNED_MAX_AGE * 2), 1);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn a_messages_files_follow_it_to_what_it_becomes() {
+        let root = attachments_scratch("adopt");
+        for (owner, name) in [("chat-a", "Shot at 8.00 PM.png"), ("chat-a", "Shot"), ("home", "held.png")] {
+            fs::create_dir_all(root.join(owner)).unwrap();
+            fs::write(root.join(owner).join(name), name).unwrap();
+        }
+        let at = |rest: &str| root.join(rest).display().to_string();
+        let text = format!(
+            "Match this.\n\nContext:\n- {shot}\n- {held}\n- {gone}\n- /etc/hosts\n\nAgain: {shot}, and {held}.",
+            shot = at("chat-a/Shot at 8.00 PM.png"), held = at("home/held.png"), gone = at("chat-a/gone.png"),
+        );
+        let adopted = adopt_in(&root, "draft-1", &text);
+        assert_eq!(adopted, text.replace(&at("chat-a/Shot at"), &at("draft-1/Shot at")).replace(&at("home/"), &at("draft-1/")));
+        assert_eq!(fs::read_dir(root.join("draft-1")).unwrap().count(), 2, "one copy each");
+        // The chat goes; what the draft names stays.
+        delete_attachments_in(&root, "chat-a");
+        assert!(root.join("draft-1/Shot at 8.00 PM.png").exists() && root.join("draft-1/held.png").exists());
+        assert_eq!(adopt_in(&root, "draft-1", &adopted), adopted, "already its own");
+        assert_eq!(adopt_in(&root, "../x", &adopted), adopted, "a bad owner changes nothing");
+        assert_eq!(adopt_in(&root, "draft-1", "no files"), "no files");
         let _ = fs::remove_dir_all(&root);
     }
 
