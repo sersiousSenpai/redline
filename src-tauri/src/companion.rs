@@ -1176,9 +1176,10 @@ struct ChatPlace {
 fn chat_place(repo: Option<String>, session: Option<String>, started_in: impl Fn(&str) -> Option<String>) -> Result<ChatPlace, String> {
     let started = session.as_deref().and_then(started_in);
     let Some(repo) = repo.filter(|repo| !repo.trim().is_empty()) else {
-        let cwd = started.filter(|dir| std::path::Path::new(dir).is_dir())
-            .or_else(|| std::env::var("HOME").ok())
-            .unwrap_or_else(|| "/".to_string());
+        let here = started.clone().filter(|dir| std::path::Path::new(dir).is_dir());
+        // That folder is gone: the conversation can't go on from home.
+        let session = session.filter(|_| started.is_none() || here.is_some());
+        let cwd = here.or_else(|| std::env::var("HOME").ok()).unwrap_or_else(|| "/".to_string());
         return Ok(ChatPlace { cwd, session });
     };
     if !std::path::Path::new(&repo).is_dir() {

@@ -1101,7 +1101,9 @@ fn a_chat_with_no_repo_never_borrows_one() {
     assert_eq!(place(None, None), ChatPlace { cwd: home.clone(), session: None });
     // One that was under way before chats kept a repo keeps its conversation.
     assert_eq!(place(Some("sid"), Some(atlas.clone())), ChatPlace { cwd: atlas.clone(), session: Some("sid".into()) });
-    assert_eq!(place(Some("sid"), Some(format!("{atlas}/gone"))).cwd, home);
+    // Its folder is gone: Claude can't pick that conversation up from home, so
+    // it is let go and the recap goes with the very next message.
+    assert_eq!(place(Some("sid"), Some(format!("{atlas}/gone"))), ChatPlace { cwd: home, session: None });
 }
 
 #[test]
