@@ -155,6 +155,42 @@ impl AttachState {
     }
 }
 
+/// Why a plan is no longer held: the words over its Reattach button, and
+/// whether its agent may be brought back without being asked. In memory: after
+/// a restart every hold that was open is `Restarted`, and an older one says
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DetachReason {
+    /// The wait reached the hook's own limit. Nothing went wrong, and nothing
+    /// restarts by itself.
+    Expired,
+    /// The agent let go of it: a crash, a closed terminal, Esc.
+    Lost,
+    /// Redline quit with the plan still held.
+    Restarted,
+    /// The approval was undone.
+    Undone,
+    /// The plan was archived, which ends its wait.
+    Archived,
+}
+
+/// One hold: when it began, and how long the hook would wait (both ms). Wall
+/// clock on purpose. A CLI's own timer may or may not run while a Mac sleeps,
+/// and either way the wait it gives up on is at least this long.
+#[derive(Debug, Clone, Copy)]
+struct Wait {
+    began: i64,
+    limit: i64,
+}
+
+impl Wait {
+    fn ran_out(&self, now: i64) -> bool {
+        // The CLI started counting before its request got here.
+        now - self.began >= self.limit - (self.limit / 10).min(30_000)
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewSession {
@@ -227,6 +263,8 @@ pub struct SessionSummary {
     /// Persisted attach state — `Detached` means the held POST died before a
     /// decision and the session needs a restore before submit/approve work.
     pub attach_state: AttachState,
+    /// Why it is `Detached`, when Redline saw it happen.
+    pub detach_reason: Option<DetachReason>,
     /// Last-activity timestamp — `list()` sorts by it, newest first.
     pub updated_at: i64,
     /// Build chip state (`building` | `landed`); `None` is "not built".
@@ -1207,6 +1245,9 @@ pub struct SessionStore {
     /// it across an app restart just means a restore labels as a normal new
     /// thread, which is acceptable and rare.
     pending_restores: Arc<Mutex<HashSet<SessionId>>>,
+    /// The hold each `Held` session is in, and why each `Detached` one isn't.
+    waits: Arc<Mutex<HashMap<SessionId, Wait>>>,
+    detach_reasons: Arc<Mutex<HashMap<SessionId, DetachReason>>>,
     /// Materialized `Revision::sections`, keyed by (session id, version).
     ///
     /// The store's own revisions carry empty `sections`; this is where a
@@ -1247,14 +1288,14 @@ impl SessionStore {
         // A held POST can never survive a process restart — any session
         // persisted as Held was orphaned when the previous instance died, so
         // it is detached now. Flip in memory and in one sweep on disk.
-        let mut any_flipped = false;
+        let mut reasons = HashMap::new();
         for s in map.values_mut() {
             if s.attach_state == AttachState::Held {
                 s.attach_state = AttachState::Detached;
-                any_flipped = true;
+                reasons.insert(s.session_id.clone(), DetachReason::Restarted);
             }
         }
-        if any_flipped {
+        if !reasons.is_empty() {
             if let Err(e) = db.detach_held_sessions() {
                 tracing::error!(error = %e, "failed to persist startup held→detached flip");
             }
@@ -1263,6 +1304,8 @@ impl SessionStore {
             inner: Arc::new(Mutex::new(map)),
             db,
             pending_restores: Arc::new(Mutex::new(HashSet::new())),
+            waits: Arc::new(Mutex::new(HashMap::new())),
+            detach_reasons: Arc::new(Mutex::new(reasons)),
             sections: Arc::new(Mutex::new(HashMap::new())),
             persist: Arc::new(Mutex::new(())),
         })
@@ -1378,6 +1421,56 @@ impl SessionStore {
     /// and on disk. Callable with just a session id so the detach drop-guard
     /// can persist without cloning a session.
     pub fn set_attach_state(&self, session_id: &str, state: AttachState) {
+        if state != AttachState::Held {
+            self.waits.lock().unwrap().remove(session_id);
+        }
+        self.detach_reasons.lock().unwrap().remove(session_id);
+        self.write_attach_state(session_id, state);
+    }
+
+    /// When the plan was archived, if it is.
+    pub fn archived_at(&self, session_id: &str) -> Option<i64> {
+        self.db.session_archived_at(session_id).ok().flatten()
+    }
+
+    /// A plan's hold began at `began` (unix ms), under a hook that waits
+    /// `limit_secs`. Kept until something answers it or it ends unanswered.
+    pub fn begin_wait(&self, session_id: &str, began: i64, limit_secs: u64) {
+        let limit = i64::try_from(limit_secs).unwrap_or(i64::MAX / 1000).saturating_mul(1000);
+        self.waits.lock().unwrap().insert(session_id.to_string(), Wait { began, limit });
+        self.db.enqueue_journal("plan_wait_began", Some("plan"), Some(session_id), None, None);
+    }
+
+    /// The plan is no longer held, and nobody answered it. Says why: the wait
+    /// ran out if it lasted as long as the hook allows, else `otherwise`. The
+    /// first word stands: a hold that expired under an Approve is still one
+    /// that expired.
+    pub fn detach(&self, session_id: &str, otherwise: DetachReason) -> DetachReason {
+        let now = now_millis();
+        let wait = self.waits.lock().unwrap().remove(session_id);
+        let already = {
+            let map = self.inner.lock().unwrap();
+            map.get(session_id).is_some_and(|s| s.attach_state == AttachState::Detached)
+        };
+        let reason = {
+            let mut reasons = self.detach_reasons.lock().unwrap();
+            let known = reasons.get(session_id).copied().filter(|_| already && otherwise == DetachReason::Lost);
+            let reason = known.unwrap_or(match wait {
+                Some(wait) if otherwise == DetachReason::Lost && wait.ran_out(now) => DetachReason::Expired,
+                _ => otherwise,
+            });
+            reasons.insert(session_id.to_string(), reason);
+            reason
+        };
+        if let Some(wait) = wait {
+            let detail = format!("{reason:?} after {} s", (now - wait.began) / 1000).to_lowercase();
+            self.db.enqueue_journal("plan_wait_ended", Some("plan"), Some(session_id), None, Some(&detail));
+        }
+        self.write_attach_state(session_id, AttachState::Detached);
+        reason
+    }
+
+    fn write_attach_state(&self, session_id: &str, state: AttachState) {
         let (mut map, _turn) = self.lock_to_write();
         let Some(session) = map.get_mut(session_id) else {
             return;
@@ -1491,11 +1584,6 @@ impl SessionStore {
         };
         session.revisions.push(revision.clone());
         session.updated_at = session.updated_at.max(now);
-        let carried = if restored {
-            Self::carry_open_comments_forward(session)
-        } else {
-            Vec::new()
-        };
         // The edit is made. The writes below hold the store's turn but not the
         // map, so a poll reading the store never waits on SQLite for them.
         drop(map);
@@ -1525,87 +1613,37 @@ impl SessionStore {
             None,
             Some(&format!("v{version_number}")),
         );
-        self.persist_carried(session_id, version_number, &carried);
         UpsertResult {
             version_number,
             is_new_session,
         }
     }
 
-    /// Re-present the session's latest revision as a new restored revision —
-    /// cloning its body and sections from the store rather than from a plan
-    /// Claude re-typed. This is the "Restore plan session" path: the daemon
-    /// already holds the authoritative plan, so a resumed `claude` only needs to
-    /// fire `ExitPlanMode` (the submitted body is ignored). Because the new
-    /// revision is a byte-exact clone, every anchor/block id resolves the same
-    /// and the open-comment carry-forward is correct by construction. Returns
-    /// `None` if the session has no revisions to restore.
-    pub fn restore_latest(&self, session_id: &str) -> Option<UpsertResult> {
-        let (mut map, _turn) = self.lock_to_write();
-        let session = map.get_mut(session_id)?;
-        let latest = session.revisions.last()?;
-        let version_number = (session.revisions.len() as u32) + 1;
-        // A byte-exact clone of the body means a byte-exact clone of the
-        // parse: seed the new version from the old one's cached tree rather
-        // than parsing the same markdown a second time.
-        let restored_sections = self.sections_for(session_id, latest);
-        self.seed_sections(session_id, version_number, (*restored_sections).clone());
-        let revision = Revision {
-            version_number,
-            received_at: now_millis(),
-            raw_plan_markdown: latest.raw_plan_markdown.clone(),
-            sections: Vec::new(),
-            comments: Vec::new(),
-            thread_start: false,
-            restored: true,
+    /// Hold the session's latest version again rather than a copy of it: the
+    /// same plan came back, by Reattach or because its agent sent it twice.
+    /// Every mark and answer is on it already. `reattached`: the agent it was
+    /// waiting on is gone, and a round sent to it with no answer went too, so
+    /// those marks are unsent again and ride the next Send. Returns the
+    /// version; `None` when the session has none.
+    pub fn hold_latest_again(&self, session_id: &str, reattached: bool) -> Option<u32> {
+        let (version, unanswered) = {
+            let mut map = self.inner.lock().unwrap();
+            let session = map.get_mut(session_id)?;
+            let version = session.revisions.last()?.version_number;
+            session.updated_at = now_millis();
+            let unanswered: Vec<String> = session
+                .revisions
+                .iter()
+                .flat_map(|r| r.comments.iter())
+                .filter(|c| reattached && matches!(c.status, CommentStatus::Submitted))
+                .map(|c| c.id.clone())
+                .collect();
+            (version, unanswered)
         };
-        if let Err(e) = self.db.insert_revision(session_id, &revision) {
-            tracing::error!(error = %e, "failed to persist restored revision");
+        if !unanswered.is_empty() {
+            self.unmark_submitted(session_id, &unanswered);
         }
-        session.updated_at = session.updated_at.max(revision.received_at);
-        session.revisions.push(revision);
-        let carried = Self::carry_open_comments_forward(session);
-        self.persist_carried(session_id, version_number, &carried);
-        Some(UpsertResult {
-            version_number,
-            is_new_session: false,
-        })
-    }
-
-    /// Carry the reviewer's open work onto the just-pushed (restored) revision
-    /// so the comment pane — which shows only the latest revision's comments —
-    /// doesn't hide it. A restored revision re-presents the identical body, so
-    /// every anchor/block id resolves the same. Settled comments stay put for
-    /// the history views; drafts/reopens were already included in submits via
-    /// the all-revisions flat-map, this makes them *visible* again. Moves them
-    /// in memory and returns their ids for `persist_carried`.
-    fn carry_open_comments_forward(session: &mut ReviewSession) -> Vec<String> {
-        let mut carried: Vec<Comment> = Vec::new();
-        let last_idx = session.revisions.len() - 1;
-        for revision in &mut session.revisions[..last_idx] {
-            let mut kept = Vec::with_capacity(revision.comments.len());
-            for c in revision.comments.drain(..) {
-                if matches!(c.status, CommentStatus::Draft | CommentStatus::Reopened) {
-                    carried.push(c);
-                } else {
-                    kept.push(c);
-                }
-            }
-            revision.comments = kept;
-        }
-        let ids = carried.iter().map(|c| c.id.clone()).collect();
-        session.revisions[last_idx].comments.extend(carried);
-        ids
-    }
-
-    /// The database half of `carry_open_comments_forward`: re-home the carried
-    /// comments' rows on the new revision.
-    fn persist_carried(&self, session_id: &str, version_number: u32, carried: &[String]) {
-        for id in carried {
-            if let Err(e) = self.db.set_comment_revision(session_id, id, version_number) {
-                note_comment_persist_failure(session_id, "carried-forward comment", &e);
-            }
-        }
+        Some(version)
     }
 
     pub fn list(&self) -> Vec<SessionSummary> {
@@ -1649,6 +1687,7 @@ impl SessionStore {
                     held: false,
                     held_terminal_id: None,
                     attach_state: s.attach_state,
+                    detach_reason: self.detach_reasons.lock().unwrap().get(&s.session_id).copied(),
                     updated_at: s.updated_at,
                     run_state: s.run_state.clone(),
                     backend: s.backend.clone(),
@@ -2764,25 +2803,66 @@ mod tests {
     }
 
     #[test]
-    fn a_restore_reuses_the_parse_of_the_body_it_clones() {
+    fn holding_a_plan_again_parses_nothing_and_adds_no_version() {
         let db = Arc::new(crate::db::Database::open_in_memory().unwrap());
         seed_history(&db, 1, 1);
         let store = reloaded(&db);
         store.get("hist-0").expect("session"); // materialize v1
 
         reset_parses();
-        store.restore_latest("hist-0").expect("restored");
+        assert_eq!(store.hold_latest_again("hist-0", true), Some(1));
         let session = store.get("hist-0").expect("session");
-        assert_eq!(
-            parses(),
-            0,
-            "a byte-exact clone of the body re-parsed the same markdown"
-        );
-        assert_eq!(session.revisions.len(), 2);
-        assert_eq!(
-            format!("{:?}", session.revisions[0].sections),
-            format!("{:?}", session.revisions[1].sections),
-        );
+        assert_eq!(parses(), 0);
+        assert_eq!(session.revisions.len(), 1);
+    }
+
+    #[test]
+    fn a_wait_says_whether_it_ran_out() {
+        let day = 43_200_000;
+        let wait = Wait { began: 0, limit: day };
+        assert!(!wait.ran_out(day - 60_000), "a crash a minute before the limit is a crash");
+        assert!(wait.ran_out(day - 5_000), "the CLI counts from before its request arrived");
+        assert!(wait.ran_out(3 * day), "a Mac that slept through it");
+        // The short limits a test uses keep a slack in proportion.
+        let short = Wait { began: 1_000, limit: 12_000 };
+        assert!(!short.ran_out(10_000));
+        assert!(short.ran_out(12_500));
+    }
+
+    #[test]
+    fn detaching_names_why_and_the_first_word_stands() {
+        let db = Arc::new(crate::db::Database::open_in_memory().unwrap());
+        let store = SessionStore::new(db.clone());
+        let md = "# Plan\n\nBody.\n";
+        for sid in ["old", "young", "answered"] {
+            store.upsert_plan(sid, "/tmp/p", md.to_string(), reparse_sections(md), true, false);
+            store.set_attach_state(sid, AttachState::Held);
+        }
+        let now = now_millis();
+        store.begin_wait("old", now - 43_200_000, 43_200);
+        store.begin_wait("young", now - 60_000, 43_200);
+        assert_eq!(store.detach("old", DetachReason::Lost), DetachReason::Expired);
+        assert_eq!(store.detach("young", DetachReason::Lost), DetachReason::Lost);
+        // Approve finds nobody a moment after the hold ran out.
+        assert_eq!(store.detach("old", DetachReason::Lost), DetachReason::Expired);
+        let reason = |sid: &str| store.list().into_iter().find(|s| s.session_id == sid).unwrap().detach_reason;
+        assert_eq!((reason("old"), reason("young"), reason("answered")), (Some(DetachReason::Expired), Some(DetachReason::Lost), None));
+
+        // An answered wait is over: a revising agent that dies hours later
+        // did not run out of anything.
+        store.begin_wait("answered", now - 43_200_000, 43_200);
+        store.set_attach_state("answered", AttachState::Idle);
+        assert_eq!(store.detach("answered", DetachReason::Lost), DetachReason::Lost);
+
+        // Held again, it has no reason; undoing an approval is its own.
+        store.set_attach_state("old", AttachState::Held);
+        assert_eq!(reason("old"), None);
+        assert_eq!(store.detach("old", DetachReason::Undone), DetachReason::Undone);
+
+        store.set_attach_state("young", AttachState::Held);
+        let reloaded = SessionStore::new(db);
+        let young = reloaded.list().into_iter().find(|s| s.session_id == "young").unwrap();
+        assert_eq!((young.attach_state, young.detach_reason), (AttachState::Detached, Some(DetachReason::Restarted)));
     }
 
     #[test]

@@ -1250,9 +1250,14 @@ impl Database {
         rows.collect()
     }
 
+    pub fn session_archived_at(&self, id: &str) -> rusqlite::Result<Option<i64>> {
+        let row = self.read_conn().query_row("SELECT archived_at FROM sessions WHERE session_id=?1", [id], |r| r.get(0)).optional()?;
+        Ok(row.flatten())
+    }
+
     pub fn archive_session(&self, id: &str, archived: bool) -> rusqlite::Result<bool> {
         Ok(self.lock_conn().execute(
-            "UPDATE sessions SET archived_at=?2 WHERE session_id=?1 AND (?2 IS NULL OR attach_state != 'held')",
+            "UPDATE sessions SET archived_at=?2 WHERE session_id=?1",
             params![id, archived.then(crate::state::now_millis)],
         )? > 0)
     }
@@ -2634,7 +2639,8 @@ impl Database {
     ) -> rusqlite::Result<()> {
         let conn = self.lock_conn();
         let tx = conn.unchecked_transaction()?;
-        tx.execute("UPDATE sessions SET archived_at=NULL WHERE session_id=?1", [session_id])?;
+        // `archived_at` is left alone: a plan put away stays put away, whatever
+        // its agent sends next.
         tx.execute(
             "INSERT INTO revisions (session_id, version_number, received_at, raw_plan_markdown, thread_start, restored)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -2861,7 +2867,8 @@ impl Database {
     }
 
     /// Journal rows strictly after `since_id`, oldest-first, capped at `limit` —
-    /// the Companion's "while you were away" delta.
+    /// the Companion's "while you were away" delta. Redline's own log of tabs
+    /// and holds is not something the user did, so it is left out.
     pub fn list_journal_since(
         &self,
         since_id: i64,
@@ -2870,7 +2877,9 @@ impl Database {
         let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT id, ts, kind, surface_kind, surface_id, label, detail
-             FROM context_journal WHERE id > ?1 ORDER BY id ASC LIMIT ?2",
+             FROM context_journal WHERE id > ?1
+               AND kind NOT IN ('tab_opened', 'tab_closed', 'plan_wait_began', 'plan_wait_ended')
+             ORDER BY id ASC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![since_id.max(0), limit.max(1)], |r| {
             Ok(JournalRow {
@@ -5661,23 +5670,6 @@ impl Database {
         conn.execute(
             "UPDATE sessions SET attach_state = 'detached' WHERE attach_state = 'held'",
             [],
-        )?;
-        Ok(())
-    }
-
-    /// Move a comment to another revision. `update_comment` deliberately never
-    /// touches `version_number`; carrying drafts onto a restored revision is
-    /// the one place that re-homes a comment.
-    pub fn set_comment_revision(
-        &self,
-        session_id: &str,
-        comment_id: &str,
-        version_number: u32,
-    ) -> rusqlite::Result<()> {
-        let conn = self.lock_conn();
-        conn.execute(
-            "UPDATE comments SET version_number = ?1 WHERE session_id = ?2 AND id = ?3",
-            params![version_number, session_id, comment_id],
         )?;
         Ok(())
     }

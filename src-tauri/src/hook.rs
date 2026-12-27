@@ -13,7 +13,7 @@ const HOOK_URL: &str = "http://127.0.0.1:7676/v1/plan";
 // minutes. Claude Code honors a large `timeout` (verified: 600 is honored well
 // past 120s; the documented 30s is a default, not a cap). 12h covers any real
 // desk session; if a hold genuinely ends, the UI offers "Restore plan session".
-const HOOK_TIMEOUT_SECS: u32 = 43_200;
+pub(crate) const HOOK_TIMEOUT_SECS: u32 = 43_200;
 
 /// Pre-authorizes the one loopback GET the redline skill's agent-in-doc flow
 /// runs to read a plan's block structure before posting a suggestion (SKILL.md
@@ -100,6 +100,12 @@ pub fn get_status_at(path: &std::path::Path) -> HookStatus {
 
 pub fn install() -> Result<HookStatus, String> {
     install_at(&settings_path())
+}
+
+/// How long the installed hook waits for a review, in seconds. What tells a
+/// hold that ran out from one whose agent died.
+pub(crate) fn installed_timeout() -> Option<u32> {
+    installed_timeout_at(&settings_path())
 }
 
 /// Read the `timeout` configured on the installed Redline ExitPlanMode hook,
