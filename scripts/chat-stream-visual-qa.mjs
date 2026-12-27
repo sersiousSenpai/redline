@@ -169,6 +169,7 @@ function measure(ask, first, last) {
     composerWidth: composer ? +composer.getBoundingClientRect().width.toFixed(1) : null,
     ask: question ? +question.getBoundingClientRect().top.toFixed(1) : null, first: line(first), last: line(last), boxes,
     statuses: [...scene.querySelectorAll("[role=status]")].map((e) => e.textContent.replace(/\s+/g, " ").trim().slice(0, 48)),
+    spinners: [...scene.querySelectorAll(".rl-spinner")].filter((e) => e.getClientRects().length).map((e) => !!e.closest("[role=status]")),
     workingWords: (scene.textContent.match(/working…|Thinking|Preparing your reply/g) ?? []).length,
     caret: scene.textContent.includes("▌"),
     queued: scene.innerText.includes("QA-QUEUED"),
@@ -225,7 +226,8 @@ function queueClearance(legacyWebKit) {
   let lowest = -Infinity;
   const walk = document.createTreeWalker(scroller, NodeFilter.SHOW_TEXT);
   for (let n; (n = walk.nextNode());) {
-    if (!n.data.trim()) continue;
+    // What a screen reader hears ("Replying") is a clipped pixel, not a line.
+    if (!n.data.trim() || n.parentElement.closest(".sr-only")) continue;
     const range = document.createRange(); range.selectNodeContents(n);
     for (const r of range.getClientRects()) if (r.height > 0) lowest = Math.max(lowest, r.bottom);
   }
@@ -414,16 +416,24 @@ async function runScene(scene) {
   // still counts as a box of its own.
   const tally = (s) => s.boxes.reduce((m, b) => m.set(b.key, [...(m.get(b.key) ?? []), b]), new Map());
   const rest = [idle, settled].map(tally);
+  // The spinner is the status itself, a ring drawn as a border (one-status
+  // and settled-quiet count it), not a box around anything.
+  const ring = "thread|span|rl-spinner||";
   const streamingOnly = new Map();
   for (const s of [sent, tool, mid, full]) {
     for (const [k, boxes] of tally(s)) {
+      if (k === ring) continue;
       const extra = boxes.length - Math.max(...rest.map((m) => m.get(k)?.length ?? 0));
       if (extra > (streamingOnly.get(k)?.extra ?? 0)) streamingOnly.set(k, { key: k, extra, seen: boxes.map(({ text, h, w }) => ({ text, h, w })) });
     }
   }
-  check(scene, "one-status", "shows one status line while the reply waits", sent.statuses.length === 1 && tool.statuses.length === 1 && sent.workingWords === 1, { sent: sent.statuses, tool: tool.statuses, workingWords: sent.workingWords });
+  // D28: waiting is the shared spinner alone ("Replying" is for a screen
+  // reader), and a tool's name takes its place. Talk names each stage in
+  // words instead.
+  const waiting = scene === "voice" ? { status: "Thinking…", spinners: "", words: 1 } : { status: "Replying", spinners: "true", words: 0 };
+  check(scene, "one-status", "shows one status while the reply waits, then the tool's name in its place", sent.statuses.join() === waiting.status && sent.spinners.join() === waiting.spinners && sent.workingWords === waiting.words && tool.statuses.length === 1 && tool.statuses[0] !== "" && tool.statuses[0] !== waiting.status && tool.spinners.length === 0, { sent: sent.statuses, tool: tool.statuses, spinners: [sent.spinners, tool.spinners], workingWords: sent.workingWords });
   check(scene, "no-caret", "streams with no caret glyph", !mid.caret && !full.caret, { mid: mid.caret, full: full.caret });
-  check(scene, "settled-quiet", "says nothing is running once the reply settles", settled.statuses.length === 0, settled.statuses);
+  check(scene, "settled-quiet", "says nothing is running once the reply settles", settled.statuses.length === 0 && settled.spinners.length === 0, [settled.statuses, settled.spinners]);
   check(scene, "viewport-send", "keeps the thread viewport at send and at the first tool", idle.scroller.clientHeight === sent.scroller.clientHeight && sent.scroller.clientHeight === tool.scroller.clientHeight, [idle, sent, tool].map((s) => s.scroller.clientHeight));
   check(scene, "viewport-settle", "keeps the thread viewport at settle", full.scroller.clientHeight === settled.scroller.clientHeight, [full.scroller.clientHeight, settled.scroller.clientHeight]);
   check(scene, "follow-streaming", "follows every streamed frame while parked", gaps.every((gap) => gap <= 2), { notPinned: gaps.filter((gap) => gap > 2).length, gaps });

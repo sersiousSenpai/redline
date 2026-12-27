@@ -99,8 +99,9 @@ export function ReviewThread({ reviewId, annotationId, kind = "annotation" }: Re
   const files = useChatFiles({ area: threadRef, keeper: { owner: `review-${reviewId}` }, add: box.add, send: () => send() });
 
   const send = () => {
+    if (streaming || files.hold()) return;
     const text = input.trim();
-    if (!text || streaming || files.hold()) return;
+    if (!text) return;
     setInput("");
     stick();
     turn.send(text);

@@ -49,7 +49,9 @@ export function startTabPointerDrag(event: PointerEvent, node: HTMLElement, opti
   const rects = nodes.map(tab => tab.getBoundingClientRect());
   const midpoints = rects.map(rect => start(rect) + size(rect) / 2);
   const from = nodes.indexOf(node), scrollLeft = offset();
-  const gap = rects.length > 1 ? start(rects[1]) - end(rects[0]) : 0;
+  // The space after each slot, not after each tab: a rule or a heading
+  // between two groups stays where it is while tabs slide past it.
+  const gaps = rects.slice(1).map((rect, i) => start(rect) - end(rects[i]));
   let moved = false, ended = false, to = from, tile: HTMLElement | null = null;
   let x = event.clientX, y = event.clientY, frame = 0, lastTime = 0;
   strip.classList.add("rb-tabs-dragging");
@@ -74,10 +76,10 @@ export function startTabPointerDrag(event: PointerEvent, node: HTMLElement, opti
     const order = nodes.map((_, i) => i);
     order.splice(from, 1); order.splice(to, 0, from);
     let left = start(rects[0]);
-    for (const index of order) {
+    order.forEach((index, slot) => {
       if (index !== from) nodes[index].style.setProperty(`--tab-drag-${axis}`, `${left - start(rects[index])}px`);
-      left += size(rects[index]) + gap;
-    }
+      left += size(rects[index]) + (gaps[slot] ?? 0);
+    });
     tile?.removeAttribute("data-tile-drop");
     // A slightly diagonal reorder is still a reorder. Tile assignment only
     // starts after deliberately leaving the strip and its generous margin.

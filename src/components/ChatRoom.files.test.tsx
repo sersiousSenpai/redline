@@ -10,7 +10,7 @@ const { turn, native, calls, saves } = vi.hoisted(() => ({
     send: vi.fn(), cancel: vi.fn(), unqueue: vi.fn(), meter: null, activity: [], meters: {} },
   native: new Set<(event: { payload: { type: string; paths?: string[]; position?: { x: number; y: number } } }) => void>(),
   calls: [] as { cmd: string; args: Record<string, string> }[],
-  saves: { hold: null as Promise<void> | null },
+  saves: { hold: null as Promise<void> | null, fail: null as string | null },
 }));
 vi.mock("../hooks/useAgentTurn", () => ({ useAgentTurn: () => turn }));
 vi.mock("../hooks/useStickToBottom", () => ({ useStickToBottom: () => ({ ref: { current: null }, onScroll: () => {}, stick: () => {} }) }));
@@ -21,7 +21,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (cmd: string, args: Record<string, string>) => {
     calls.push({ cmd, args });
     if (cmd === "import_attachment") return { path: `/data/${args.sessionId}/${args.srcPath.split("/").pop()}` };
-    if (cmd === "save_attachment") { await saves.hold; return { path: `/data/${args.sessionId}/${args.filename}` }; }
+    if (cmd === "save_attachment") { await saves.hold; if (saves.fail) throw saves.fail; return { path: `/data/${args.sessionId}/${args.filename}` }; }
     if (cmd === "read_file_base64") return { data: "AAAA" };
     return cmd === "companion_list" || cmd === "companion_graduations" || cmd === "companion_changes" ? [] : null;
   },
@@ -40,7 +40,7 @@ const original = document.elementsFromPoint;
 beforeEach(() => {
   localStorage.clear();
   calls.length = 0;
-  saves.hold = null;
+  saves.hold = saves.fail = null;
   Object.assign(turn, { messages: [], queue: [], status: "idle" });
   turn.send.mockReset();
   vi.spyOn(console, "debug").mockImplementation(() => {});
@@ -49,11 +49,13 @@ beforeEach(() => {
 });
 afterEach(async () => {
   document.elementsFromPoint = original;
-  await act(async () => { for (const id of ["c1", "c2"]) writeSharedDraft(`rl.chatDraft.${id}`, ""); root.unmount(); });
+  await act(async () => { for (const id of ["c1", "c2"]) for (const part of ["Draft", "Files"]) writeSharedDraft(`rl.chat${part}.${id}`, ""); root.unmount(); });
   host.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
 const room = (id: string) => <div key={id} data-side={id}><ChatRoom companionId={id} onSelectChat={() => {}} onDeleted={() => {}} onClose={() => {}}/></div>;
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 2)); });
+/** The code that keeps a file loads with the first one, however busy the machine is. */
+const kept = (paths: string[], id = "c1") => vi.waitFor(() => expect(held(id)).toEqual(paths));
 const render = async (...ids: string[]) => { await act(async () => root.render(<>{ids.map(room)}</>)); await settle(); };
 const drag = (type: string, over: () => Element[], paths?: string[]) => {
   document.elementsFromPoint = () => over();
@@ -81,6 +83,7 @@ describe("files in a chat", () => {
     expect(roomOf("c1").dataset.fileDropRoom).toBe("Drop to add to this chat");
     expect(roomOf("c2").classList.contains("is-drop-target")).toBe(false);
     await drag("drop", thread, [SHOT]);
+    await kept(["/data/chat-c1/Screenshot 1.png"]);
     await settle();
     expect(roomOf("c1").classList.contains("is-drop-target")).toBe(false);
     expect(calls.find((c) => c.cmd === "import_attachment")?.args).toEqual({ sessionId: "chat-c1", srcPath: SHOT });
@@ -88,8 +91,10 @@ describe("files in a chat", () => {
     expect(side("c1").querySelector<HTMLImageElement>("[data-chat-composer] img")!.src).toBe("data:image/png;base64,AAAA");
     // The other chat, open beside it, has none of it.
     expect(held("c2")).toEqual([]);
-    expect(JSON.parse(localStorage.getItem("rl.chatFiles.c1")!)).toEqual(["/data/chat-c1/Screenshot 1.png"]);
-    expect(JSON.parse(localStorage.getItem("rl.chatFiles.c2") ?? "[]")).toEqual([]);
+    // On disk by the time the app is gone.
+    window.dispatchEvent(new Event("pagehide"));
+    expect(JSON.parse(localStorage.getItem("rl.chatFiles.c1")!)).toBe("/data/chat-c1/Screenshot 1.png");
+    expect(JSON.parse(localStorage.getItem("rl.chatFiles.c2") ?? '""')).toBe("");
     await act(async () => side("c1").querySelector<HTMLButtonElement>('[aria-label="Remove Screenshot 1.png"]')!.click());
     expect(held()).toEqual([]);
   });
@@ -155,6 +160,48 @@ describe("files in a chat", () => {
     await vi.waitFor(() => expect(turn.send).toHaveBeenCalledTimes(1));
     expect(turn.send.mock.calls[0][0]).toBe("Why is this red?\n\nContext:\n- /data/chat-c1/image.png");
     expect(box().value).toBe("");
+  });
+
+  it("a picture that can't be saved keeps the waiting message in the box", async () => {
+    let done = () => {};
+    saves.hold = new Promise((resolve) => { done = resolve; });
+    saves.fail = "that file is larger than the 16 MB attachment limit";
+    await render("c1");
+    await act(async () => writeSharedDraft("rl.chatDraft.c1", "Make it look like this"));
+    await paste({ files: [new File(["x"], "huge.png", { type: "image/png" })] });
+    await enter();
+    await act(async () => done());
+    await settle();
+    expect(turn.send).not.toHaveBeenCalled();
+    expect(box().value).toBe("Make it look like this");
+    // The notice's own code loads with the first one.
+    await vi.waitFor(() => expect(side("c1").textContent).toContain("16 MB"));
+  });
+
+  it("⌥⏎ straight after ⌘V still steers the reply that is running", async () => {
+    Object.assign(turn, { status: "streaming", messages: [{ id: "u0", role: "user", body: "hi", status: "complete" }] });
+    let done = () => {};
+    saves.hold = new Promise((resolve) => { done = resolve; });
+    await render("c1");
+    await act(async () => writeSharedDraft("rl.chatDraft.c1", "Look here"));
+    await paste({ files: [new File(["x"], "image.png", { type: "image/png" })] });
+    await act(async () => void box().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", altKey: true, bubbles: true, cancelable: true })));
+    done();
+    await vi.waitFor(() => expect(turn.send).toHaveBeenCalledTimes(1));
+    expect(turn.send.mock.calls[0][1]).toMatchObject({ steer: true });
+  });
+
+  it("a picture still being saved when you open another chat is there when you come back", async () => {
+    let done = () => {};
+    saves.hold = new Promise((resolve) => { done = resolve; });
+    await render("c1");
+    await paste({ files: [new File(["x"], "image.png", { type: "image/png" })] });
+    await render("c2");
+    await act(async () => done());
+    await settle();
+    expect(held("c2")).toEqual([]);
+    await render("c1");
+    expect(held()).toEqual(["/data/chat-c1/image.png"]);
   });
 
   it("a queued message reads by its words or its file's name, and × gives both back", async () => {

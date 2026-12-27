@@ -25,12 +25,15 @@ it("presents four visual page counts and preserves a legacy one-page preference"
 });
 
 it("offers independent browsing preferences with plain labels", async () => {
-  const selections = vi.fn();
-  await act(async () => root.render(<BrowserPreferencesDialog selectionActions={true} onSelectionActions={selections} onClose={() => {}}/>));
+  const selections = vi.fn(), place = vi.fn();
+  await act(async () => root.render(<BrowserPreferencesDialog tabsAt="left" onTabsAt={place} selectionActions={true} onSelectionActions={selections} onClose={() => {}}/>));
   const checks = document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
   await act(async () => checks[0].click());
   expect(selections).toHaveBeenCalledWith(false);
   expect(checks).toHaveLength(1);
+  const sides = [...document.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Tabs"] button')];
+  expect(sides.map((side) => [side.textContent, side.getAttribute("aria-pressed")])).toEqual([["Left", "true"], ["Top", "false"]]);
+  await act(async () => sides[1].click()); expect(place).toHaveBeenCalledWith("top");
 });
 
 it("opens a saved page by its durable URL and closes the dialog", async () => {

@@ -29,6 +29,7 @@ import type { AnyPane } from "../model";
 import { Singleton } from "../singleton";
 import type { PaneContext } from "../WorkbenchStage";
 import { surfaceFallback } from "./fallback";
+import { useSeat } from "./seat";
 
 /** Tiptap/ProseMirror is heavy: the editor is its own chunk, warmed by the
  *  boot prefetch when a held plan is what boot lands on. */
@@ -309,6 +310,16 @@ export interface PlanContentsRailProps {
  *  the "☰ Contents" button. */
 export function PlanContentsRail(props: PlanContentsRailProps) {
   const { shown, tocOpen, setTocOpen, tocWide, setTocWide, tocRailW, tocDragging, setTocDragging, tocRailRef, tocBtnRef, docScrollerRef, displaySections } = props;
+  // Over the focused plan's scroller and the notices above it, which keep
+  // the room for it: that plan's header and footer, and the other panes of a
+  // split, stay clear. With the focus elsewhere no plan has the room, and it
+  // stands down.
+  useSeat(tocRailRef, () => docScrollerRef.current, (el, box) => {
+    const notices = docScrollerRef.current?.closest(".rl-plan-pane")?.querySelector<HTMLElement>(".rl-plan-notices");
+    el.style.top = `${box.top - (notices?.offsetHeight ?? 0)}px`;
+    el.style.bottom = `${box.bottom}px`;
+    el.style.left = `${box.left}px`;
+  });
   if (!shown) return null;
   return tocOpen ? (
     <div
