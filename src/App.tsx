@@ -1639,12 +1639,12 @@ function App() {
     const state = wb.getState();
     const set = state.sets[key];
     const tab = tabId ? set?.tabs[tabId] : null;
-    if (!set || !tab || set.order.length < 2 || isSplit(tab.root)) return false;
+    if (!set || !tab || isSplit(tab.root) || !set.order.some((id) => id !== tabId && !set.tabs[id].docked)) return false;
     const pane = set.panes[tab.focusedPaneId];
     if (pane?.kind !== "door" || !untouchedDoors.current.has(pane.id)) return false;
     if (readSharedDraft(pane.data.draftKey).trim()) return false;
     untouchedDoors.current.delete(pane.id);
-    wb.dispatch({ type: "closeTab", key, tabId: tab.id });
+    wb.dispatch({ type: "closeTab", key, tabId: tab.id, back: true });
     return true;
   }, []);
   // A door pane that has left the workbench (closed, converted, pruned)
@@ -2459,8 +2459,8 @@ function App() {
   // browser page has focus) closes from the inside out: a browser pane's
   // page first (BrowserPane closes it on the window event; its last page
   // closes the pane through `onClose`), else the focused pane of a split,
-  // else the tab. Never the window: ⌘⇧W is the window, and the reducer
-  // refills a set whose last tab closed, so Home always keeps a door.
+  // else the tab. Never the window: ⌘⇧W is the window, and the last tab
+  // closed goes Home, which always keeps a door.
   // ── Closing a terminal wall ──────────────────────────────────────────────
   // Every terminal's state and label, as the one TerminalTabs derives them:
   // the tab dots, the sidebar's terminal rows and this prompt read them.

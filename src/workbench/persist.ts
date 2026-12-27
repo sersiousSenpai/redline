@@ -173,7 +173,7 @@ function parseClosed(raw: unknown): ClosedTab | null {
   const tab = parseTab(raw.tab, panes);
   if (!tab) return null;
   const kept = new Set(paneIdsOf(tab.root));
-  return { tab, panes: list.filter((p) => kept.has(p.id)), index: typeof raw.index === "number" && Number.isInteger(raw.index) ? Math.max(0, raw.index) : 0 };
+  return { tab, panes: list.filter((p) => kept.has(p.id)), index: typeof raw.index === "number" && Number.isInteger(raw.index) ? Math.max(0, raw.index) : 0, ...(isSessionKey(raw.from) ? { from: raw.from } : {}) };
 }
 
 function parseSet(raw: unknown): TabSet | null {

@@ -41,7 +41,7 @@ import {
   type TabSet,
   type WorkbenchState,
 } from "./model";
-import { placePane, type PaneDropEdge } from "./movePane";
+import { neighbourTab, placePane, type PaneDropEdge } from "./movePane";
 import { normalizeWall, sameWall } from "./wall";
 import { attachWorkView } from "./attachWorkView";
 import { groupOf, joinSessionViews, mapSession, normalizeWorkTabs, revealSessionView, revealFocusedViews } from "./sessionLayout";
@@ -102,7 +102,10 @@ export type WorkbenchAction =
       /** Default true. */
       activate?: boolean;
     }
-  | { type: "closeTab"; key?: SessionKey; tabId: string }
+  /** The active tab closing hands the strip to its neighbour, the right one
+   *  first (`neighbourTab`). `back` is a cancel, not a close (an untouched ⌘T
+   *  door's Esc): it returns to the tab you came from. */
+  | { type: "closeTab"; key?: SessionKey; tabId: string; back?: boolean }
   | { type: "reopenClosed"; key?: SessionKey }
   | { type: "selectTab"; key?: SessionKey; tabId: string }
   /** Tab N (0-based); -1 or past the end selects the last tab (⌘9). */
@@ -539,7 +542,7 @@ function addTab(set: TabSet, init: PaneInit, ids: { tabId?: string; paneId?: str
   };
 }
 
-function removeTab(set: TabSet, tabId: string, remember: boolean): TabSet {
+function removeTab(set: TabSet, tabId: string, remember: boolean, back = false): TabSet {
   const tab = set.tabs[tabId];
   if (!tab) return set;
   const index = set.order.indexOf(tabId);
@@ -554,11 +557,10 @@ function removeTab(set: TabSet, tabId: string, remember: boolean): TabSet {
     if (pane) removed.push(pane);
     delete panes[id];
   }
+  // Closing a tab you are not on never moves the view.
   let activeTabId = set.activeTabId;
   if (activeTabId === tabId) {
-    // Back to the tab shown before this one, when it is still open; the
-    // neighbour only when nothing was.
-    activeTabId = (set.recent ?? []).find((id) => id !== tabId && order.includes(id)) ?? order[Math.min(index, order.length - 1)] ?? null;
+    activeTabId = (back && set.recent?.find((id) => order.includes(id) && !tabs[id]?.docked)) || neighbourTab(order, tabs, index);
   }
   return {
     ...set,
@@ -680,13 +682,19 @@ function markAgentFilled(set: TabSet, agent: string): TabSet {
   return { ...set, agentsFilled: [...filled, agent].slice(-AGENTS_FILLED_CAP) };
 }
 
+/** Whether the strip has nothing to show for `set` (the drawer's docked walls
+ *  are not in it). */
+function isBare(set: TabSet): boolean {
+  return !set.order.some((id) => !set.tabs[id]?.docked);
+}
+
 /** A set's default tabs, filled ONCE: when the set is created, and when a
  *  new agent terminal binds to it for the first time. Called on every
  *  session switch and every terminal-list change, so it must not undo the
  *  user: an agent the set has already given a tab (`agentsFilled`) gets no
- *  second one after they close it with ⌘W. A set that empties still refills
- *  (a set never shows nothing), and a launch, which IS its agent, refills
- *  with its Agent tab. */
+ *  second one after they close it with ⌘W, and a set whose tabs were all
+ *  closed is filled again only by opening it (`selectSession`), never from
+ *  the background (`ensureDefaults`). */
 function fillDefaults(
   state: WorkbenchState,
   key: SessionKey,
@@ -705,7 +713,7 @@ function fillDefaults(
   const agent = defaults?.agentTerminalId ?? (launchIdOf(key) ? (ownedPtys(state, key)[0] ?? null) : null);
   const sessionId = sessionIdOf(key);
   const filledBefore = agent !== null && (set.agentsFilled ?? []).includes(agent);
-  if (!set.order.some(id => !set.tabs[id]?.docked)) {
+  if (isBare(set)) {
     if (key === HOME_KEY) {
       set = addTab(set, { kind: "door", data: { draftKey: defaults?.draftKey ?? DEFAULT_DOOR_DRAFT_KEY } }, ids()).set;
     } else if (sessionId) {
@@ -740,14 +748,35 @@ function fillDefaults(
   return set === state.sets[key] ? next : putSet(next, key, set);
 }
 
-/** A set never shows nothing: Home grows a door back, a plan its Plan, a
- *  launch its Agent. */
-function refillEmpty(state: WorkbenchState): WorkbenchState {
+/** The stage never shows nothing, however the last tab of the strip went (a
+ *  close, a wall's last tile, a pane dragged out, a prune). Home grows a door
+ *  back. A session's or a launch's own set gives way to Home and stays bare
+ *  behind the strip: what you closed is not put back under you. Its ⌘⇧T
+ *  entry goes to Home with it, naming the set it returns to. */
+function settleBare(before: WorkbenchState, state: WorkbenchState): WorkbenchState {
   let next = state;
-  for (const k of Object.keys(state.sets) as SessionKey[]) {
-    if (state.sets[k]?.order.length === 0) next = fillDefaults(next, k, undefined, undefined, undefined);
+  const key = state.activeKey;
+  const set = state.sets[key];
+  const was = before.sets[key];
+  // A launch's set can be on screen before its agent has a tab: that one is
+  // waiting, not closed.
+  if (key !== HOME_KEY && set && isBare(set) && (sessionIdOf(key) || (was && !isBare(was)))) {
+    const home = state.sets[HOME_KEY] ?? emptyTabSet();
+    const last = set.closed[set.closed.length - 1];
+    const moved = last && last !== was?.closed[was.closed.length - 1] ? last : null;
+    next = {
+      ...state,
+      activeKey: HOME_KEY,
+      mru: mruFront(state.mru, HOME_KEY),
+      sets: {
+        ...state.sets,
+        [key]: moved ? { ...set, closed: set.closed.slice(0, -1) } : set,
+        [HOME_KEY]: moved ? { ...home, closed: closedPush(home.closed, { ...moved, from: key }) } : home,
+      },
+    };
   }
-  return next;
+  const home = next.sets[HOME_KEY];
+  return home && isBare(home) ? fillDefaults(next, HOME_KEY, undefined, undefined, undefined) : next;
 }
 
 /** Make `key` the owner of `ptyId` and show it there. One attachment per
@@ -769,7 +798,7 @@ function takeTerminal(state: WorkbenchState, key: SessionKey, ptyId: string, ids
     stowed: state.stowed.filter((p) => p !== ptyId),
   };
   const set = setOf(next, key) ?? emptyTabSet();
-  return refillEmpty(putSet(next, key, showOnWall(set, ptyId, ids)));
+  return putSet(next, key, showOnWall(set, ptyId, ids));
 }
 
 /** Data a kind can open with when none is given; undefined means the kind
@@ -852,7 +881,7 @@ function dropPanesWhere(set: TabSet, drop: (pane: AnyPane) => boolean): TabSet {
 
 export function reduce(state: WorkbenchState, action: WorkbenchAction): WorkbenchState {
   let next = reduceAction(state, action);
-  if (next !== state) next = dockAutomaticWalls(next);
+  if (next !== state) next = settleBare(state, dockAutomaticWalls(next));
   if (action.type === "revealTerminal") {
     const wall = Object.values(next.sets).flatMap(set => set ? Object.values(set.panes) : []).find(p => p.kind === "terminals" && p.data.tiles.includes(action.ptyId));
     const previous = state.sets[state.activeKey];
@@ -948,7 +977,10 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
         tab = tabHolding(set, action.paneId)!;
       }
       const tabs = { ...set.tabs, [tab.id]: { ...tab, docked: action.docked } };
-      next = { ...next, sets: { ...next.sets, [key]: { ...set, tabs, activeTabId: action.docked ? set.order.find(id => id !== tab!.id && !tabs[id]?.docked) ?? null : tab.id } } };
+      // Leaving the strip is a close to the strip: the neighbour takes its
+      // place, and docking a wall you are not on moves nothing.
+      const shown = !action.docked ? tab.id : set.activeTabId === tab.id ? neighbourTab(set.order, tabs, set.order.indexOf(tab.id)) : set.activeTabId;
+      next = { ...next, sets: { ...next.sets, [key]: { ...set, tabs, activeTabId: shown } } };
       if (!action.docked) {
         if (key !== state.activeKey) next = reduceAction(next, { type: "moveTab", from: key, to: state.activeKey, tabId: tab.id });
         return next;
@@ -969,8 +1001,16 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       return { ...next, activeKey: action.key, mru: mruFront(next.mru, action.key) };
     }
 
-    case "ensureDefaults":
+    case "ensureDefaults": {
+      const set = setOf(state, action.key);
+      const agent = action.defaults?.agentTerminalId;
+      // Emptied by the user (a plan's set always starts with its Plan, a
+      // launch's with its Agent): only the ownership is news.
+      if (set && isBare(set) && (sessionIdOf(action.key) || set.agentsFilled?.length)) {
+        return agent && state.owners[agent] !== action.key ? { ...state, owners: { ...state.owners, [agent]: action.key } } : state;
+      }
       return fillDefaults(state, action.key, action.defaults, action.tabIds, action.paneIds);
+    }
 
     case "rekeySession": {
       const { from, to } = action;
@@ -1076,7 +1116,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       const key = keyOf(state, action.key);
       const set = setOf(state, key);
       if (!set || !set.tabs[action.tabId]) return state;
-      return refillEmpty(putSet(state, key, removeTab(set, action.tabId, true)));
+      return putSet(state, key, removeTab(set, action.tabId, true, action.back));
     }
 
     case "reopenClosed": {
@@ -1084,6 +1124,14 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       const set = setOf(state, key);
       if (!set || set.closed.length === 0) return state;
       const raw = set.closed[set.closed.length - 1];
+      // The last tab of a set that gave way to Home (`settleBare`): back into
+      // that set, on screen again. One since gone leaves the tab here.
+      const { from, ...own } = raw;
+      const origin = from && from !== key ? state.sets[from] : null;
+      if (from && origin) {
+        const sets = { ...state.sets, [key]: { ...set, closed: set.closed.slice(0, -1) }, [from]: { ...origin, closed: closedPush(origin.closed, own) } };
+        return reduceAction({ ...state, activeKey: from, mru: mruFront(state.mru, from), sets }, { type: "reopenClosed", key: from });
+      }
       // A wall closed with "Keep running" comes back with the terminals it
       // kept that still are: alive and on no other wall since (`stowed`).
       // One that was put back elsewhere stays there (one tile per PTY); a
@@ -1211,7 +1259,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       const key = keyOf(state, action.key);
       const set = setOf(state, key);
       if (!set || !set.panes[action.paneId]) return state;
-      return refillEmpty(putSet(state, key, dropPane(set, action.paneId)));
+      return putSet(state, key, dropPane(set, action.paneId));
     }
 
     case "replacePreview": {
@@ -1320,7 +1368,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       };
       // Gone from its old set without a ⌘⇧T entry: it is still open.
       const left = removeTab(source, tabId, false);
-      return refillEmpty({ ...state, sets: { ...state.sets, [from]: left, [to]: moved } });
+      return { ...state, sets: { ...state.sets, [from]: left, [to]: moved } };
     }
 
     case "focusPane": {
@@ -1502,7 +1550,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
         });
         if (dropped !== set) next = putSet(next, k, dropped);
       }
-      return next === state ? state : refillEmpty(next);
+      return next === state ? state : next;
     }
 
     case "followAgent": {
@@ -1526,7 +1574,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
         set = markAgentFilled(set, action.terminalId);
         next = putSet(next, k, set);
       }
-      return next === state ? state : refillEmpty(next);
+      return next === state ? state : next;
     }
 
     case "revealTerminal": {
@@ -1545,7 +1593,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       if (!key || !set || !pane || pane.kind !== "terminals") return state;
       const data = normalizeWall(action.data);
       if (sameWall(pane.data, data)) return state;
-      if (data.tiles.length === 0) return refillEmpty(putSet(state, key, dropPane(set, pane.id, false)));
+      if (data.tiles.length === 0) return putSet(state, key, dropPane(set, pane.id, false));
       const added = data.tiles.filter((id) => !pane.data.tiles.includes(id));
       let next: WorkbenchState = state;
       if (added.length) {
@@ -1565,8 +1613,8 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       }
       const current = next.sets[key] ?? set;
       const holder = current.panes[pane.id];
-      if (!holder || holder.kind !== "terminals") return refillEmpty(next);
-      return refillEmpty(putSet(next, key, { ...current, panes: { ...current.panes, [pane.id]: { ...holder, data } } }));
+      if (!holder || holder.kind !== "terminals") return next;
+      return putSet(next, key, { ...current, panes: { ...current.panes, [pane.id]: { ...holder, data } } });
     }
 
     case "closeWall": {
@@ -1585,7 +1633,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
             owners: Object.fromEntries(Object.entries(state.owners).filter(([id]) => !tiles.includes(id))),
             stowed: state.stowed.filter((id) => !tiles.includes(id)),
           };
-      return refillEmpty(putSet(next, key, dropPane(set, pane.id, action.keep)));
+      return putSet(next, key, dropPane(set, pane.id, action.keep));
     }
 
     case "adoptTerminal":
@@ -1602,7 +1650,8 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
         if (sid) return live.has(sid);
         if (launchIdOf(key)) {
           // A launch is its agent terminal; without a live one it is stale.
-          return panesOfKind(set, "chat").some(({ pane }) => pane.data.source === "agent" && ptys.has(pane.data.terminalId));
+          // Its Agent tab closed is still a launch: the plan arrives in it.
+          return panesOfKind(set, "chat").some(({ pane }) => pane.data.source === "agent" && ptys.has(pane.data.terminalId)) || (isBare(set) && Object.entries(state.owners).some(([pty, owner]) => owner === key && ptys.has(pty)));
         }
         return true;
       };
@@ -1648,7 +1697,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       const activeKey = sets[state.activeKey] ? state.activeKey : HOME_KEY;
       if (activeKey !== state.activeKey) changed = true;
       if (!changed) return state;
-      return refillEmpty({ ...state, sets, owners, stowed, mru, activeKey });
+      return { ...state, sets, owners, stowed, mru, activeKey };
     }
   }
 }

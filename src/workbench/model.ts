@@ -211,6 +211,9 @@ export interface ClosedTab {
   tab: Tab;
   panes: AnyPane[];
   index: number;
+  /** The set it was the last tab of, when that is not the one remembering it:
+   *  closing it went Home, and ⌘⇧T goes back there. */
+  from?: SessionKey;
 }
 
 export const CLOSED_CAP = 10;
@@ -231,9 +234,9 @@ export interface TabSet {
    *  they reopen it (the sidebar row, `openSurface`). Absent = none yet. */
   agentsFilled?: string[];
   /** The tabs shown before the active one, most recent first (cap
-   *  `RECENT_TABS_CAP`): closing the active tab returns to the one you came
-   *  from — an untouched door's Esc lands back where ⌘T was pressed — not
-   *  to its neighbour in the strip. Absent = none yet. */
+   *  `RECENT_TABS_CAP`): an untouched door's Esc lands back where ⌘T was
+   *  pressed, and `activeSessionOf` reads the session the set was last about.
+   *  A close goes to the neighbour instead. Absent = none yet. */
   recent?: string[];
 }
 
