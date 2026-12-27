@@ -12,10 +12,14 @@
 
 import { useMemo, type ReactNode } from "react";
 
+import { useReattachView } from "../ResumePill";
+
 import { joinedSessionOf, type LiveSession } from "../../collab/liveSession";
 import { reviewScope } from "../../lib/reviewScope";
+import type { ReadinessItem } from "../../lib/readiness";
+import { resolveRestoreHarness, type RestoreHarness } from "../../lib/restoreHarness";
 import { latestDisplayVersion } from "../../lib/revisionVersions";
-import type { ReviewSession } from "../../types";
+import type { ReviewSession, SessionSummary } from "../../types";
 import { PlanNotices, hasNotices, type PlanNoticesProps } from "./PlanNotices";
 import { PlanPanelFooter, footerTally, type PlanPanelFooterProps } from "./PlanPanelFooter";
 import { PlanPanelHeader, type PlanMenuItem } from "./PlanPanelHeader";
@@ -35,8 +39,22 @@ export interface PlanMenuActions {
   live?: LiveSession | null;
 }
 
+/** Getting a plan's agent waiting on it again: the same handlers for every
+ *  plan pane, each naming its own plan. */
+export type ReattachActions = {
+  onReattach: (sessionId: string, stop?: boolean) => void;
+  /** The question is answered "no", or what was in the way is fixed. */
+  onClear: (sessionId: string) => void;
+  onCopyCommand: (sessionId: string) => void;
+  onHarness: (sessionId: string, harness: RestoreHarness) => void;
+  onFix: (item: ReadinessItem) => Promise<boolean>;
+};
+
 export interface PlanPaneProps {
   sessionId: string | null;
+  /** The plan's row: whether anyone is waiting on it, and why not. */
+  summary: SessionSummary | null;
+  reattach: ReattachActions;
   /** The loaded session: the footer's tally is read off it, and the menu
    *  acts on it. */
   session: ReviewSession | null;
@@ -44,10 +62,8 @@ export interface PlanPaneProps {
   viewing: VersionPillProps | null;
   contents: { open: boolean; onToggle: (() => void) | null };
   footer: Omit<PlanPanelFooterProps, "pose" | "review" | "detached">;
-  notices: Omit<PlanNoticesProps, "onShowTerminal">;
+  notices: Omit<PlanNoticesProps, "detached">;
   planMenu: PlanMenuActions;
-  /** Show the session's terminal, when it has one. */
-  onShowTerminal: (() => void) | null;
   /** The plan body: App's singleton slot. */
   children: ReactNode;
   viewChips?: ReactNode;
@@ -88,7 +104,25 @@ export default function PlanPane(p: PlanPaneProps) {
           { id: "move", label: "Move to repo…", detail: "The project it belongs to", onPick: () => p.planMenu.onMove(sessionId) },
         ]
       : liveItems;
-  const notices: PlanNoticesProps = { ...p.notices, onShowTerminal: p.onShowTerminal };
+  const view = useReattachView(sessionId);
+  const row = p.summary;
+  const gone = row && sessionId === row.sessionId && row.attachState === "detached" && row.status === "in_review" ? row : null;
+  const { reattach } = p;
+  const notices: PlanNoticesProps = {
+    ...p.notices,
+    detached: gone && {
+      reason: gone.detachReason ?? null,
+      decision: resolveRestoreHarness({ backend: gone.backend, choice: view?.harness }),
+      view,
+      onHarness: (harness) => reattach.onHarness(gone.sessionId, harness),
+      onFix: async (item) => {
+        const fixed = await reattach.onFix(item);
+        if (fixed) reattach.onClear(gone.sessionId);
+        return fixed;
+      },
+      onCopyCommand: () => reattach.onCopyCommand(gone.sessionId),
+    },
+  };
   return (
     <section className="rl-plan-pane" aria-label="Plan" data-plan-pane>
       {p.viewChips}
@@ -108,7 +142,7 @@ export default function PlanPane(p: PlanPaneProps) {
         pose="pane"
         {...p.footer}
         review={review}
-        detached={p.notices.detached ? (p.notices.detached.restoring ? "restoring" : "ended") : null}
+        detached={gone && { phase: view?.phase ?? null, onReattach: (stop) => reattach.onReattach(gone.sessionId, stop), onNotNow: () => reattach.onClear(gone.sessionId) }}
       />
     </section>
   );

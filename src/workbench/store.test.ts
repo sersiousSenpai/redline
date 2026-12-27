@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { emptyWorkbench } from "./model";
 import { reduce } from "./reducer";
-import { createWorkbenchStore } from "./store";
+import { byRedline, createWorkbenchStore, redlineCause } from "./store";
 
 describe("workbench store", () => {
   it("notifies on a change, keeps the same object for a no-op, and unsubscribes", () => {
@@ -47,5 +47,17 @@ describe("a lazily loaded reducer", () => {
     store.dispatch({ type: "selectTab", tabId: "m" });
     expect(store.getState().sets.home!.activeTabId).toBe("m");
     expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it("says what moved it, and whether Redline did: only for as long as it runs", () => {
+    const store = createWorkbenchStore(emptyWorkbench(), reduce);
+    const told: (string | null)[] = [];
+    store.subscribe(() => told.push(store.lastAction(), redlineCause()));
+    byRedline("its plan arrived", () => store.dispatch({ type: "openTab", pane: { kind: "memory", data: {} } }));
+    store.dispatch({ type: "selectTab", tabId: "nope" });
+    store.dispatch({ type: "openTab", pane: { kind: "servers", data: {} } });
+    expect(told).toEqual(["openTab", "its plan arrived", "openTab", null]);
+    expect(() => byRedline("x", () => { throw new Error("no"); })).toThrow();
+    expect(redlineCause()).toBeNull();
   });
 });

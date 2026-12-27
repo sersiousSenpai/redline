@@ -106,6 +106,17 @@ impl Request {
             && take_plan_approved(&self.session_id, &self.input, self.tool_use_id.as_deref())
     }
 
+    /// The CLI asking the same thing because its plan stopped being held: the
+    /// wait ran out, or the connection dropped (experiment (q)). The plan is
+    /// still in review here and shows Reattach, so there is no second way to
+    /// answer it, from a card that would skip the review.
+    fn is_lapsed_plan_exit(&self, store: &crate::state::SessionStore) -> bool {
+        self.kind == Kind::Permission && self.tool_name == "ExitPlanMode"
+            && store.get(&self.session_id).is_some_and(|s| {
+                s.status == crate::state::SessionStatus::InReview && s.attach_state != crate::state::AttachState::Idle
+            })
+    }
+
     fn hold(&self) -> Duration {
         let secs = match self.kind {
             Kind::Permission => PERMISSION_TIMEOUT_SECS,
@@ -390,6 +401,10 @@ pub(crate) async fn handle_ask(
         return Json(plan_approved_reply(request.suggestions.as_deref(), &request.input));
     }
     let app = app_state.app_handle.clone();
+    if request.is_lapsed_plan_exit(&app_state.store) {
+        crate::term_attention::plan_lapsed(&app, &terminal_id, &request.session_id);
+        return empty();
+    }
     let ask_id = uuid::Uuid::new_v4().to_string();
     let card = request.card(ask_id.clone());
     let Some(rx) = convo::open_ask(&app, &terminal_id, &request.session_id, card, request.tool_use_id.clone(), request.input.clone())
@@ -441,6 +456,25 @@ mod tests {
         );
         assert_eq!(p.tool_use_id, None, "a PermissionRequest names no tool call (S4)");
         assert!(p.ask.questions.is_none());
+    }
+
+    #[test]
+    fn a_plan_still_in_review_is_not_also_asked_about_on_a_card() {
+        use crate::state::{AttachState, SessionStatus, SessionStore};
+        let store = SessionStore::new(std::sync::Arc::new(crate::db::Database::open_in_memory().unwrap()));
+        store.upsert_plan("s1", "/tmp/p", "# Plan\n".into(), vec![], true, false);
+        let ask = |tool: &str, session: &str| {
+            Request::from_payload(&json!({"hook_event_name": "PermissionRequest", "tool_name": tool, "session_id": session, "tool_input": {"plan": "# Plan"}})).unwrap()
+        };
+        for (state, quiet) in [(AttachState::Detached, true), (AttachState::Held, true), (AttachState::Idle, false)] {
+            store.set_attach_state("s1", state);
+            assert_eq!(ask("ExitPlanMode", "s1").is_lapsed_plan_exit(&store), quiet, "{state:?}");
+        }
+        store.set_attach_state("s1", AttachState::Detached);
+        assert!(!ask("Bash", "s1").is_lapsed_plan_exit(&store), "its other asks still need you");
+        assert!(!ask("ExitPlanMode", "not-a-plan-here").is_lapsed_plan_exit(&store));
+        store.set_status("s1", SessionStatus::Approved);
+        assert!(!ask("ExitPlanMode", "s1").is_lapsed_plan_exit(&store));
     }
 
     #[test]

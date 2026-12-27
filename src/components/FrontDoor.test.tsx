@@ -1231,7 +1231,7 @@ describe("a chat composer's notices", () => {
     fix: { label: "Install integration", kind: "install-integration" },
   };
   const workbench = { cycleMode: () => {}, onSubmit: () => {}, canSend: false, placeholder: "", note: null, streaming: false, onStop: () => {}, area: { current: null }, keeper: { owner: "chat-1" } };
-  const settleLazy = async () => { for (let i = 0; i < 20 && !host.querySelector(".rl-composer-notices"); i++) await flush(); };
+  const settleLazy = async () => { for (const end = Date.now() + 3000; Date.now() < end && !host.querySelector(".rl-composer-notices");) await flush(); };
 
   it("draws one strip above the card: amber mark, short sentence, Install, ×, the explanation its tooltip", async () => {
     const onFix = vi.fn(() => Promise.resolve(true));

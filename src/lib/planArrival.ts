@@ -10,17 +10,18 @@ import type { DocumentKind } from "../workbench/model";
  *    (from the Front Door the plate turns into the plan); on a masked surface
  *    (browser, memory, runs) it becomes what you come back to, and the
  *    surface itself is left alone — the caller offers a Review instead.
- *  - `flash`: you are in the middle of something else — writing, reading
- *    another plan or a file, or looking back at an older version of this
- *    one. Nothing moves: the arrival marks its sidebar row (a pulse until
- *    it is opened) and says so in a brief notice with Open.
+ *    Only for a plan that has you there: a new one while you are still where
+ *    you launched it, or a new version of the one you are viewing.
+ *  - `flash`: everything else — you went somewhere else, you are writing, you
+ *    are reading another plan or a file, or looking back at an older version
+ *    of this one. Nothing moves and no tab opens: the arrival marks its
+ *    sidebar row (a pulse until it is opened) and says so in a brief notice
+ *    with Open.
  *  - `handoff`: it is the plan you launched with ⏎ from the door you are
  *    still in, and you have begun nothing new there since. That ⏎ was the
  *    gesture and this is what it asked for: the door hands off into the plan.
- *
- *  One rule replaces the old special cases. "A live dock conversation on
- *  another plan" was only ever a way of reading another plan. */
-export type ArrivalFocus = "focus" | "flash" | "handoff";
+ *  - `none`: the plan Redline already has, back unchanged. Nothing is news. */
+export type ArrivalFocus = "focus" | "flash" | "handoff" | "none";
 
 export interface ArrivalState {
   /** The session on screen, or null. */
@@ -40,13 +41,15 @@ export interface ArrivalState {
   ownDoorLaunch?: boolean;
   /** A sent set of marks is waiting for this revision. */
   awaited?: boolean;
-  /** The arriving plan belongs to the companion tab on screen. */
-  ownChatLaunch?: boolean;
+  /** A new plan, and you are still where it was launched (`stillAtLaunch`). */
+  here?: boolean;
+  /** The same plan again, held as the version it already is. */
+  unchanged?: boolean;
 }
 
 export function arrivalFocus(state: ArrivalState): ArrivalFocus {
+  if (state.unchanged) return "none";
   if (state.ownDoorLaunch) return "handoff";
-  if (state.ownChatLaunch) return state.writing ? "flash" : "focus";
   const onPlate = state.surface === "document";
   if (onPlate && state.plateMode === "file") return "flash";
   // A new version of the plan already selected is the answer waited for: it
@@ -56,7 +59,7 @@ export function arrivalFocus(state: ArrivalState): ArrivalFocus {
     if (state.writing && !(onPlate && state.plateMode === "plan")) return "flash";
     return onPlate && state.plateMode === "plan" && state.viewedVersion != null && !state.awaited ? "flash" : "focus";
   }
-  if (state.writing) return "flash";
+  if (!state.here || state.writing) return "flash";
   return onPlate && state.plateMode === "plan" ? "flash" : "focus";
 }
 

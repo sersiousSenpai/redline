@@ -1221,7 +1221,7 @@ function SessionRowBase({
           {session.attachState === "detached" && (
             <span
               className="rl-sb-pill"
-              title={detachedPillTitle(session.backend)}
+              title={detachedPillTitle(session.backend, session.detachReason)}
               style={{
                 color: "var(--color-warning, #b45309)",
                 border: "1px solid var(--color-warning, #b45309)",

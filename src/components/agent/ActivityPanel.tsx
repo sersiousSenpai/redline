@@ -30,7 +30,7 @@ export interface ActivityPanelProps {
   terminalId?: string | null;
   activity: ActivitySnapshot | null;
   status: WorkingStatus | null;
-  onShowTerminal: () => void;
+  onShowTerminal: (() => void) | null;
   projectPath?: string | null;
   inspect?: { from: number; to: number; nonce: number } | null;
 }
@@ -142,7 +142,7 @@ export function ActivityPanel(props: ActivityPanelProps) {
     {inspection.expanded && <div id={detailsId} className="rl-activity-details">
       <div className="rl-activity-toolbar"><label>Show <select value={inspection.selected} onChange={event => update({ selected: event.target.value, range: null })}>
         <option value="all">All activity</option>{agents.map(agent => <option key={agent.id} value={agent.id}>{agent.id === "main" ? "Main agent" : agent.task}</option>)}
-      </select></label><button type="button" onClick={props.onShowTerminal}>Open CLI</button><button type="button" onClick={close}>Close activity</button></div>
+      </select></label>{props.onShowTerminal && <button type="button" onClick={props.onShowTerminal}>Open CLI</button>}<button type="button" onClick={close}>Close activity</button></div>
       {inspection.range && <p>Work observed during this turn. <button type="button" onClick={() => update({ range: null })}>Show all turns</button></p>}
       {activity?.coverage === "partial" && <p>Partial activity coverage · only reported observations are shown.</p>}
       {selected.map(agent => <div key={agent.id} className="rl-activity-observation">

@@ -112,7 +112,7 @@ function AgentPane(p: AgentPaneProps) {
           layout="stage"
           hidden={!visible || showingCli}
           header={header}
-          onShowTerminal={showCli}
+          onShowTerminal={cliReady ? showCli : null}
         />
       </Suspense>
       {showingCli && <div ref={setCliBox} className="rl-agent-cli" aria-label="Terminal" />}
@@ -124,7 +124,7 @@ export default memo(AgentPane);
 
 function AgentHeader({ harness, sessionId, facts, view, cliAvailable, onView, onEarlier, onFork }: {
   harness: "claude" | "codex";
-  /** The plan session, whose "Resuming…" the header wears. */
+  /** The plan session, whose "Reattaching…" the header wears. */
   sessionId: string | null;
   facts: ConvoFacts;
   view: AgentView;
@@ -160,19 +160,15 @@ function AgentHeader({ harness, sessionId, facts, view, cliAvailable, onView, on
       {facts.held && <span className="rl-agent-head-status" role="status">{facts.held}</span>}
       <ResumePill sessionId={sessionId} className="rl-agent-head-resume" />
       <span className="rl-agent-head-spacer" />
-      <span className="rl-agent-head-seg" role="radiogroup" aria-label="Show the conversation or its terminal">
-        <button type="button" role="radio" aria-checked={view === "chat"} onClick={() => onView("chat")}>Chat</button>
-        <button
-          type="button"
-          role="radio"
-          aria-checked={view === "cli"}
-          disabled={!cliAvailable}
-          title={cliAvailable ? "The same session, in its terminal" : "This session isn't running in one of Redline's terminals"}
-          onClick={() => onView("cli")}
-        >
-          CLI
-        </button>
-      </span>
+      {/* The one way to the terminal, and only while there is one. */}
+      {cliAvailable && (
+        <span className="rl-agent-head-seg" role="radiogroup" aria-label="Show the conversation or its terminal">
+          <button type="button" role="radio" aria-checked={view === "chat"} onClick={() => onView("chat")}>Chat</button>
+          <button type="button" role="radio" aria-checked={view === "cli"} title="The same session, in its terminal" onClick={() => onView("cli")}>
+            CLI
+          </button>
+        </span>
+      )}
       <button type="button" className="rl-agent-head-btn" aria-label="Earlier messages" title={onEarlier ? "Earlier messages" : "Nothing earlier"} disabled={!onEarlier} onClick={onEarlier ?? undefined}>
         <History size={14} aria-hidden />
       </button>

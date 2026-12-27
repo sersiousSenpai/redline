@@ -2,19 +2,19 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Comment, ReviewSession } from "../../types";
+import type { Comment, ReviewSession, SessionSummary } from "../../types";
 import type { PlanPaneProps } from "../../components/plan/PlanPane";
 import type { PlanEditorActions } from "../../components/PlanEditor";
 import { PlanBody, type PlanBodyProps, loadPlanPane } from "./plan";
 
 const Chrome = lazy(loadPlanPane);
-export type PlanAction = "submit" | "approve" | "later" | "reopen" | "share" | "invite" | "restore" | "talk" | `build:${string}`;
+export type PlanAction = "submit" | "approve" | "later" | "reopen" | "share" | "invite" | "talk" | `build:${string}`;
 
 /** Each tile owns its data, editor and scroll position. Global review controls
  * are borrowed only while they are bound to this exact session. */
-export function ScopedPlan({ sessionId, version, active, body, chrome, onAction }: {
-  sessionId: string; version: number | null; active: boolean;
-  body: PlanBodyProps; chrome: Omit<PlanPaneProps, "children">;
+export function ScopedPlan({ sessionId, version, active, summary, body, chrome, onAction }: {
+  sessionId: string; version: number | null; active: boolean; summary: SessionSummary | null;
+  body: PlanBodyProps; chrome: Omit<PlanPaneProps, "children" | "summary">;
   onAction: (action: PlanAction) => void;
 }) {
   const [loaded, setLoaded] = useState<ReviewSession | null>(null);
@@ -63,16 +63,16 @@ export function ScopedPlan({ sessionId, version, active, body, chrome, onAction 
     updateComment: bound ? body.updateComment : async (commentId, update) => { try { await invoke("update_comment", { sessionId, commentId, update }); void reload(); return true; } catch (e) { setError(String(e)); return false; } },
     deleteComment: bound ? body.deleteComment : async commentId => { await invoke("delete_comment", { sessionId, commentId }); void reload(); },
   };
-  const localChrome: Omit<PlanPaneProps, "children"> = bound ? chrome : {
+  const localChrome: Omit<PlanPaneProps, "children" | "summary"> = bound ? chrome : {
     ...chrome, sessionId, session, latestVersion: latest?.versionNumber ?? null,
     viewing: historical && selected && latest ? { viewing: selected.versionNumber, latest: latest.versionNumber, receivedAt: selected.receivedAt, onGoToLatest: () => setViewed(null) } : null,
     contents: { open: false, onToggle: null },
-    notices: { askModeViolation: false, onDismissAskMode: () => {}, warning: null, onDismissWarning: () => setError(null), detached: null },
+    notices: { askModeViolation: false, onDismissAskMode: () => {}, warning: null, onDismissWarning: () => setError(null) },
     footer: { author: session?.backend === "codex" ? "Codex" : "Claude", canApprove: !!session, canSubmit: !!session, waiting: false, waitingAsk: false,
       onSubmit: () => onAction("submit"), onApprove: () => onAction("approve"), onApproveLater: () => onAction("later"),
       approval: session?.status === "approved" ? { version: latest?.versionNumber ?? 1, runState: null, building: false } : null,
       buildTargets: [{ id: "same", label: "Continue this session" }], onBuild: id => onAction(`build:${id}`), onReopen: () => onAction("reopen"), terminals: 0 },
-    planMenu: { ...chrome.planMenu, onShare: () => onAction("share"), onInvite: chrome.planMenu.onInvite ? () => onAction("invite") : null }, onShowTerminal: null,
+    planMenu: { ...chrome.planMenu, onShare: () => onAction("share"), onInvite: chrome.planMenu.onInvite ? () => onAction("invite") : null },
   };
-  return <Suspense fallback={null}><Chrome {...localChrome}>{error && !session && !joined ? <div role="alert">{error}<button onClick={() => void reload()}>Retry</button></div> : <PlanBody {...props} />}</Chrome></Suspense>;
+  return <Suspense fallback={null}><Chrome {...localChrome} summary={summary}>{error && !session && !joined ? <div role="alert">{error}<button onClick={() => void reload()}>Retry</button></div> : <PlanBody {...props} />}</Chrome></Suspense>;
 }

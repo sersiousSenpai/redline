@@ -1306,6 +1306,25 @@ pub(crate) mod libproc {
         bsd_info(pid).map(|info| info.pbi_ppid)
     }
 
+    /// When a process started, in unix seconds. `None` when it is gone, a
+    /// zombie nobody has reaped included.
+    pub fn started_at(pid: u32) -> Option<i64> {
+        const SZOMB: u32 = 5;
+        bsd_info(pid).filter(|info| info.pbi_status != SZOMB).map(|info| info.pbi_start_tvsec as i64)
+    }
+
+    /// A process's name, as `table` reads it.
+    pub fn name(pid: u32) -> Option<String> {
+        bsd_info(pid).map(|info| name_of(&info))
+    }
+
+    fn name_of(info: &libc::proc_bsdinfo) -> String {
+        match c_str(&info.pbi_name) {
+            n if n.is_empty() => c_str(&info.pbi_comm),
+            n => n,
+        }
+    }
+
     /// The process's current directory — `lsof -d cwd`'s answer.
     pub fn cwd(pid: u32) -> Option<String> {
         let mut info = MaybeUninit::<libc::proc_vnodepathinfo>::uninit();
@@ -1344,11 +1363,7 @@ pub(crate) mod libproc {
             .filter(|&pid| pid > 0)
             .filter_map(|pid| {
                 let info = bsd_info(pid as u32)?;
-                let name = match c_str(&info.pbi_name) {
-                    n if n.is_empty() => c_str(&info.pbi_comm),
-                    n => n,
-                };
-                Some((pid as u32, (info.pbi_ppid, name)))
+                Some((pid as u32, (info.pbi_ppid, name_of(&info))))
             })
             .collect()
     }
@@ -1358,6 +1373,12 @@ pub(crate) mod libproc {
 pub(crate) mod libproc {
     use std::collections::HashMap;
     pub fn ppid(_pid: u32) -> Option<u32> {
+        None
+    }
+    pub fn started_at(_pid: u32) -> Option<i64> {
+        None
+    }
+    pub fn name(_pid: u32) -> Option<String> {
         None
     }
     pub fn cwd(_pid: u32) -> Option<String> {
@@ -1371,7 +1392,7 @@ pub(crate) mod libproc {
 /// Climb the parent chain from `start_pid` until a registered shell pid is
 /// hit. Bounded: the real chain is short (claude → shell), and a pid that
 /// escapes to launchd (pid ≤ 1) was never ours.
-fn walk_to_terminal(
+pub(crate) fn walk_to_terminal(
     start_pid: u32,
     shells: &HashMap<u32, String>,
     mut parent_of: impl FnMut(u32) -> Option<u32>,

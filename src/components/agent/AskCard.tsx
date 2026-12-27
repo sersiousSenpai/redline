@@ -21,11 +21,13 @@ import { NoticeStrip } from "../plan/NoticeStrip";
 import { answerAsk } from "./convo/api";
 import type { AskAnswer, AskQuestion, ConvoAsk } from "./convo/types";
 import type { PermissionPrompt, ProceedPrompt } from "./convo/proceedPrompt";
+import type { ReattachView } from "../../lib/autoResume";
 
 export interface AskCardProps {
   ask: ConvoAsk;
-  /** The stage's terminal view, for "Answer in terminal". */
-  onShowTerminal: () => void;
+  /** The stage's terminal view, for "Answer in terminal"; null while there
+   *  is no live terminal, and then nothing here offers one. */
+  onShowTerminal: (() => void) | null;
 }
 
 export function AskCard({ ask, onShowTerminal }: AskCardProps) {
@@ -38,7 +40,7 @@ export function AskCard({ ask, onShowTerminal }: AskCardProps) {
     // failed must leave the question answerable.
     void answerAsk(ask.askId, answer).then(
       () => {
-        if (answer.kind === "terminal") onShowTerminal();
+        if (answer.kind === "terminal") onShowTerminal?.();
       },
       () => {
         setSending(null);
@@ -54,7 +56,7 @@ export function AskCard({ ask, onShowTerminal }: AskCardProps) {
     return (
       <NoticeStrip
         title="Ready to build this plan?"
-        detail={failed ? "That answer didn't go through — try again, or answer in the terminal." : null}
+        detail={failed ? `That answer didn't go through — try again${onShowTerminal ? ", or answer in the terminal" : ""}.` : null}
         tip={always && ask.rule ? `Yes, accept edits: ${ask.rule}` : undefined}
         attrs={{ "data-ask": "permission" }}
         label="Ready to build this plan?"
@@ -70,13 +72,15 @@ export function AskCard({ ask, onShowTerminal }: AskCardProps) {
         <button type="button" className="rl-plan-notice-btn" disabled={busy} onClick={() => send({ kind: "deny" })}>
           {sending === "deny" ? "Keeping…" : "Keep planning"}
         </button>
-        <button type="button" className="rl-plan-notice-btn" disabled={busy} onClick={() => send({ kind: "terminal" })}>
-          Answer in terminal
-        </button>
+        {onShowTerminal && (
+          <button type="button" className="rl-plan-notice-btn" disabled={busy} onClick={() => send({ kind: "terminal" })}>
+            Answer in terminal
+          </button>
+        )}
       </NoticeStrip>
     );
   }
-  const toTerminal = (
+  const toTerminal = onShowTerminal && (
     <button type="button" className="rl-ask-terminal" disabled={busy} onClick={() => send({ kind: "terminal" })}>
       Answer in terminal
     </button>
@@ -96,7 +100,7 @@ export function AskCard({ ask, onShowTerminal }: AskCardProps) {
       )}
       {failed && (
         <p className="rl-ask-note" role="alert">
-          That answer didn't go through. Try again, or answer in the terminal.
+          That answer didn't go through. Try again{onShowTerminal ? ", or answer in the terminal" : ""}.
         </p>
       )}
     </section>
@@ -151,12 +155,14 @@ function Permission({
  *  older hook install, a dialog the CLI raises by itself): the agent waits on
  *  it, so the conversation says so and offers the terminal — never a bare
  *  "Needs you" with nothing to answer. */
-export function TerminalAskCard({ harness, onShowTerminal }: { harness: string; onShowTerminal: () => void }) {
+export function TerminalAskCard({ harness, onShowTerminal }: { harness: string; onShowTerminal: (() => void) | null }) {
   return (
     <NoticeStrip title={`${harness} is asking in the terminal`} label="Question in the terminal" attrs={{ "data-ask": "terminal" }}>
-      <button type="button" className="rl-plan-notice-btn" data-primary="" onClick={onShowTerminal}>
-        Answer in terminal
-      </button>
+      {onShowTerminal && (
+        <button type="button" className="rl-plan-notice-btn" data-primary="" onClick={onShowTerminal}>
+          Answer in terminal
+        </button>
+      )}
     </NoticeStrip>
   );
 }
@@ -269,25 +275,47 @@ function Questions({
 
 /** The agent's CLI is gone from its terminal (killed, crashed, exited) — the
  *  Detached notice of a session past its review. A plan in review gets the
- *  plan's own Restore; one approved and building gets Retry, which resumes
- *  the same conversation to carry on the build (App's `buildApproved`). Never
- *  a bare "Needs you": a dead agent needs nothing it can say. */
-export function StoppedCard({ harness, building, onRetry, onShowTerminal }: {
+ *  plan's own Reattach, in the same words as its pane; one approved and
+ *  building gets Retry, which resumes the same conversation to carry on the
+ *  build (App's `buildApproved`). Never a bare "Needs you": a dead agent
+ *  needs nothing it can say. */
+export function StoppedCard({ harness, building, onRetry, reattach }: {
   harness: string;
   building: boolean;
   onRetry: (() => void) | null;
-  onShowTerminal: () => void;
+  /** A plan in review's way back, and where it stands. */
+  reattach: { view: ReattachView | null; onReattach: (stop?: boolean) => void; onNotNow: () => void } | null;
 }) {
   const [retrying, setRetrying] = useState(false);
-  const title = building ? `${harness} stopped before the build finished` : `${harness} stopped`;
+  const phase = reattach?.view?.phase ?? null;
+  const asking = phase === "asking";
+  const failed = phase === "failed";
+  const title = asking
+    ? `${harness} is working. Stop it and reattach?`
+    : failed ? "Couldn't reattach."
+    : building ? `${harness} stopped before the build finished` : `${harness} stopped`;
   return (
     <NoticeStrip
       title={title}
-      tip={building ? "Retry resumes the same conversation to carry on the build." : `${harness}'s process left its terminal.`}
+      detail={failed ? reattach?.view?.failure : null}
+      wrap={failed}
+      tip={building ? "Retry resumes the same conversation to carry on the build." : failed ? undefined : `${harness}'s process left its terminal.`}
+      mark={phase === "reattaching" ? "working" : "needs"}
       label={`${harness} stopped`}
       attrs={{ "data-ask": "stopped" }}
     >
-      {onRetry && (
+      {reattach ? (
+        <>
+          <button type="button" className="rl-plan-notice-btn" data-primary="" disabled={phase === "reattaching"} onClick={() => reattach.onReattach(asking)}>
+            {phase === "reattaching" ? "Reattaching…" : asking ? "Stop and reattach" : "Reattach"}
+          </button>
+          {asking && (
+            <button type="button" className="rl-plan-notice-btn" onClick={reattach.onNotNow}>
+              Cancel
+            </button>
+          )}
+        </>
+      ) : onRetry && (
         <button
           type="button"
           className="rl-plan-notice-btn"
@@ -301,9 +329,6 @@ export function StoppedCard({ harness, building, onRetry, onShowTerminal }: {
           {retrying ? "Resuming…" : "Retry"}
         </button>
       )}
-      <button type="button" className="rl-plan-notice-btn" onClick={onShowTerminal}>
-        Open terminal
-      </button>
     </NoticeStrip>
   );
 }
@@ -316,7 +341,7 @@ export function StoppedCard({ harness, building, onRetry, onShowTerminal }: {
 export function ProceedCard({ prompt, onChoose, onShowTerminal }: {
   prompt: ProceedPrompt;
   onChoose: (n: number) => Promise<void>;
-  onShowTerminal: () => void;
+  onShowTerminal: (() => void) | null;
 }) {
   const [sending, setSending] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -325,7 +350,7 @@ export function ProceedCard({ prompt, onChoose, onShowTerminal }: {
     setFailed(false);
     onChoose(n)
       .then(() => {
-        if (thenTerminal) onShowTerminal();
+        if (thenTerminal) onShowTerminal?.();
       })
       .catch(() => {
         setSending(null);
@@ -351,9 +376,11 @@ export function ProceedCard({ prompt, onChoose, onShowTerminal }: {
           {other.label}
         </button>
       )}
-      <button type="button" className="rl-plan-notice-btn" onClick={onShowTerminal}>
-        Answer in terminal
-      </button>
+      {onShowTerminal && (
+        <button type="button" className="rl-plan-notice-btn" onClick={onShowTerminal}>
+          Answer in terminal
+        </button>
+      )}
     </NoticeStrip>
   );
 }
@@ -367,7 +394,7 @@ export function PermissionPromptCard({ prompt, harness, onChoose, onShowTerminal
   prompt: PermissionPrompt;
   harness: string;
   onChoose: (n: number) => Promise<void>;
-  onShowTerminal: () => void;
+  onShowTerminal: (() => void) | null;
 }) {
   const [sending, setSending] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -376,7 +403,7 @@ export function PermissionPromptCard({ prompt, harness, onChoose, onShowTerminal
     setFailed(false);
     onChoose(n)
       .then(() => {
-        if (thenTerminal) onShowTerminal();
+        if (thenTerminal) onShowTerminal?.();
       })
       .catch(() => {
         setSending(null);
@@ -405,9 +432,11 @@ export function PermissionPromptCard({ prompt, harness, onChoose, onShowTerminal
           </button>
         ))}
         <span className="rl-ask-spacer" />
-        <button type="button" className="rl-ask-terminal" onClick={onShowTerminal}>
-          Answer in terminal
-        </button>
+        {onShowTerminal && (
+          <button type="button" className="rl-ask-terminal" onClick={onShowTerminal}>
+            Answer in terminal
+          </button>
+        )}
       </div>
       {failed && (
         <p className="rl-ask-note" role="alert">

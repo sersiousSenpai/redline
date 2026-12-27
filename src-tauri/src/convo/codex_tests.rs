@@ -391,11 +391,11 @@ fn codex_live_restore_probe() {
     let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} is set by the rig"));
     codex::SCAN_ROOT.with(|r| *r.borrow_mut() = PathBuf::from(codex::SOCKET_ROOT));
     let mut armed = false;
-    let outcome = restore_on_live_thread(&var("REDLINE_PROBE_THREAD"), &var("REDLINE_PROBE_PROMPT"), || armed = true);
+    let outcome = restore_on_live_thread(&var("REDLINE_PROBE_THREAD"), &var("REDLINE_PROBE_PROMPT"), false, || armed = true);
     assert_eq!(outcome, Ok(LiveRestore::Started));
     assert!(armed);
     // A thread no server has is the resume's: the path every other restore takes.
-    let nobody = restore_on_live_thread("00000000-0000-0000-0000-000000000000", "unused", || panic!("armed for nobody"));
+    let nobody = restore_on_live_thread("00000000-0000-0000-0000-000000000000", "unused", false, || panic!("armed for nobody"));
     assert_eq!(nobody, Ok(LiveRestore::None));
 }
 

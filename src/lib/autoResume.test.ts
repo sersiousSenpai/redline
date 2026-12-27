@@ -6,15 +6,13 @@ import {
   AUTO_RESUME_LIMIT,
   DEFER_MS,
   USER_STOP_WINDOW_MS,
-  autoNotice,
   nextDue,
   reduceAutoResume,
   restoreOutcome,
   resumePill,
   mergeStable,
-  resumePills,
-  resumePillText,
-  samePill,
+  reattachView,
+  resumeViews,
   shouldAutoResume,
   stillInterrupted,
   stoppedByUser,
@@ -29,6 +27,8 @@ const T0 = 1_700_000_000_000;
 const S = "s1";
 
 const facts = (over: Partial<InterruptFacts> = {}): InterruptFacts => ({
+  reason: "lost",
+  open: true,
   status: "in_review",
   archived: false,
   userStopped: false,
@@ -45,6 +45,7 @@ const run = (...events: AutoResumeEvent[]): AutoResumeState =>
   events.reduce<AutoResumeState>(reduceAutoResume, {});
 const attempt = (phase: RestoreAttempt["phase"], sessionId = S): RestoreAttempt => ({
   sessionId,
+  run: 1,
   terminalId: phase === "dispatching" ? null : "t2",
   startedAt: T0,
   phase,
@@ -52,8 +53,12 @@ const attempt = (phase: RestoreAttempt["phase"], sessionId = S): RestoreAttempt 
 });
 
 describe("what triggers an automatic resume", () => {
-  it("a plan in review whose agent was lost, and nothing else", () => {
+  it("an open plan in review whose agent was lost, and nothing else", () => {
     expect(shouldAutoResume(facts())).toBe(true);
+    // Its wait ran out, or something other than a crash let go of it.
+    for (const reason of ["expired", "restarted", "undone", "archived"] as const) expect(shouldAutoResume(facts({ reason }))).toBe(false);
+    // Not on screen in any tab: nobody is looking for it.
+    expect(shouldAutoResume(facts({ open: false }))).toBe(false);
     // Approved or closed: the reviewer is done with it.
     expect(shouldAutoResume(facts({ status: "approved" }))).toBe(false);
     expect(shouldAutoResume(facts({ status: "aborted" }))).toBe(false);
@@ -131,7 +136,7 @@ describe("the backoff: now, 10 s, 30 s, then stop", () => {
     expect(nextDue(st, T0 + 60_000)).toBeNull();
   });
 
-  it("a click's failure schedules nothing: Retry is already on screen", () => {
+  it("a press's failure schedules nothing: the button is already on screen", () => {
     const st = run(interrupted(), { type: "manual", sessionId: S }, { type: "failed", sessionId: S, at: T0 + 5 });
     expect(st[S]).toMatchObject({ attempts: 0, dueAt: null, inFlight: false, stopped: false });
   });
@@ -147,6 +152,11 @@ describe("the backoff: now, 10 s, 30 s, then stop", () => {
     let st = run(interrupted(), { type: "started", sessionId: S });
     st = reduceAutoResume(st, { type: "deferred", sessionId: S, at: T0 + 100 });
     expect(st[S]).toMatchObject({ attempts: 0, inFlight: false, dueAt: T0 + 100 + DEFER_MS });
+  });
+
+  it("a conversation still open spends nothing and is not tried again", () => {
+    const st = run(interrupted(), { type: "started", sessionId: S }, { type: "alive", sessionId: S });
+    expect(st[S]).toEqual({ attempts: 0, dueAt: null, inFlight: false, stopped: false });
   });
 
   it("a blocker stops it at once: retrying cannot fix a missing CLI", () => {
@@ -195,92 +205,80 @@ describe("the loop guard: three per session per app run", () => {
   });
 });
 
-describe("reading the restore machine's steps", () => {
-  it("a start, from nothing or from a failure (Retry)", () => {
-    expect(restoreOutcome(null, attempt("dispatching"))).toEqual({ sessionId: S, kind: "started" });
-    expect(restoreOutcome(attempt("failed"), attempt("dispatching"))).toEqual({ sessionId: S, kind: "started" });
-    expect(restoreOutcome(attempt("failed", "other"), attempt("dispatching"))).toEqual({ sessionId: S, kind: "started" });
+describe("reading an attempt's steps", () => {
+  it("a start, from nothing, a failure or a question", () => {
+    for (const prev of [undefined, attempt("failed"), attempt("asking")]) expect(restoreOutcome(prev, attempt("dispatching"))).toBe("started");
   });
 
   it("an end: back to nothing is success, to failed is failure", () => {
-    expect(restoreOutcome(attempt("waiting"), null)).toEqual({ sessionId: S, kind: "succeeded" });
-    expect(restoreOutcome(attempt("dispatching"), null)).toEqual({ sessionId: S, kind: "succeeded" });
-    expect(restoreOutcome(attempt("waiting"), attempt("failed"))).toEqual({ sessionId: S, kind: "failed" });
+    expect(restoreOutcome(attempt("waiting"), undefined)).toBe("succeeded");
+    expect(restoreOutcome(attempt("dispatching"), undefined)).toBe("succeeded");
+    expect(restoreOutcome(attempt("waiting"), attempt("failed"))).toBe("failed");
   });
 
-  it("a step within one attempt, or no step, is nothing", () => {
+  it("a step within one attempt, a question, a no, or no step, is nothing", () => {
     const a = attempt("waiting");
     expect(restoreOutcome(a, a)).toBeNull();
     expect(restoreOutcome(attempt("dispatching"), attempt("waiting"))).toBeNull();
-    expect(restoreOutcome(null, null)).toBeNull();
+    expect(restoreOutcome(attempt("dispatching"), attempt("asking"))).toBeNull();
+    expect(restoreOutcome(attempt("asking"), undefined)).toBeNull();
+    expect(restoreOutcome(attempt("failed"), undefined)).toBeNull();
+    expect(restoreOutcome(undefined, undefined)).toBeNull();
   });
 });
 
 describe("the pill, in the one status vocabulary", () => {
-  it("working (the Spinner) while an automatic resume runs, with its count", () => {
+  it("working (the Spinner) while an automatic one runs, with its count", () => {
     const st = run(interrupted(), { type: "started", sessionId: S });
-    const p = resumePill(st[S], attempt("waiting"), S)!;
-    expect(p).toEqual({ tone: "working", label: "Resuming…", attempt: 1, of: 3 });
-    expect(resumePillText(p)).toBe("Resuming… attempt 1 of 3");
+    expect(resumePill(st[S], attempt("waiting"))).toEqual({ tone: "working", label: "Reattaching…", attempt: 1, of: 3 });
   });
 
-  it("working while it waits out the backoff, naming the next try", () => {
+  it("working while it waits out the pause, naming the next try", () => {
     const st = run(interrupted(), { type: "started", sessionId: S }, { type: "failed", sessionId: S, at: T0 });
-    expect(resumePill(st[S], attempt("failed"), S)).toEqual({ tone: "working", label: "Resuming…", attempt: 2, of: 3 });
+    expect(resumePill(st[S], attempt("failed"))).toEqual({ tone: "working", label: "Reattaching…", attempt: 2, of: 3 });
   });
 
-  it("working, without a count, for a click's restore", () => {
-    expect(resumePill(undefined, attempt("dispatching"), S)).toEqual({ tone: "working", label: "Resuming…" });
+  it("working, without a count, for a press", () => {
+    expect(resumePill(undefined, attempt("dispatching"))).toEqual({ tone: "working", label: "Reattaching…" });
   });
 
   it("needs you (amber) once it failed with nothing scheduled", () => {
-    const gaveUp = { attempts: 3, dueAt: null, inFlight: false, stopped: true };
-    expect(resumePill(gaveUp, null, S)).toEqual({ tone: "needs", label: "Couldn't resume" });
-    expect(resumePill(undefined, attempt("failed"), S)).toEqual({ tone: "needs", label: "Couldn't resume" });
+    expect(resumePill({ attempts: 3, dueAt: null, inFlight: false, stopped: true }, attempt("failed"))).toEqual({ tone: "needs", label: "Couldn't reattach" });
+    expect(resumePill(undefined, attempt("failed"))).toEqual({ tone: "needs", label: "Couldn't reattach" });
   });
 
-  it("nothing for a session with nothing to say, or another session's attempt", () => {
-    expect(resumePill(undefined, null, S)).toBeNull();
-    expect(resumePill(undefined, attempt("waiting", "other"), S)).toBeNull();
-    expect(resumePill({ attempts: 1, dueAt: null, inFlight: false, stopped: false }, null, S)).toBeNull();
-  });
-
-  it("every session's pill at once, for the rows and the tab dots", () => {
-    const st = run(interrupted(T0, {}, "a"), interrupted(T0, {}, "b"), { type: "cancel", sessionId: "b" });
-    const pills = resumePills(st, attempt("failed", "c"));
-    expect([...pills.keys()].sort()).toEqual(["a", "c"]);
-    expect(pills.get("a")!.tone).toBe("working");
-    expect(pills.get("c")!.tone).toBe("needs");
-  });
-
-  it("compares by value, so an unchanged pill keeps its identity", () => {
-    expect(samePill({ tone: "working", label: "Resuming…", attempt: 1, of: 3 }, { tone: "working", label: "Resuming…", attempt: 1, of: 3 })).toBe(true);
-    expect(samePill({ tone: "working", label: "Resuming…", attempt: 1, of: 3 }, { tone: "working", label: "Resuming…", attempt: 2, of: 3 })).toBe(false);
-    expect(samePill(null, undefined)).toBe(false);
-    expect(samePill(null, null)).toBe(true);
-    const a: ResumePill = { tone: "working", label: "Resuming…" };
-    const prev = new Map<string, ResumePill>([["s", a]]);
-    expect(mergeStable(prev, new Map([["s", { ...a }]]), samePill)).toBe(prev);
-    const moved = mergeStable(prev, new Map<string, ResumePill>([["s", a], ["t", { tone: "needs", label: "Couldn't resume" }]]), samePill);
-    expect(moved).not.toBe(prev);
-    expect(moved.get("s")).toBe(a);
+  it("nothing for a session with nothing to say, or one only being asked about", () => {
+    expect(resumePill(undefined, undefined)).toBeNull();
+    expect(resumePill(undefined, attempt("asking"))).toBeNull();
+    // Scheduled for the first time, not started: not a word before it is sure.
+    expect(resumePill(run(interrupted())[S], undefined)).toBeNull();
   });
 });
 
-describe("what the Detached notice says", () => {
-  it("resuming, attempt N of 3, while one runs or the first is due now", () => {
-    expect(autoNotice(run(interrupted())[S])).toEqual({ phase: "resuming", attempt: 1, of: 3 });
-    expect(autoNotice(run(interrupted(), { type: "started", sessionId: S })[S])).toEqual({ phase: "resuming", attempt: 1, of: 3 });
-  });
-
-  it("scheduled, with the wait, between tries", () => {
+describe("what the plan's own pane says", () => {
+  it("reattaching, asking, or why it failed with what to fix and when it tries again", () => {
+    expect(reattachView(undefined, attempt("dispatching"), undefined)).toMatchObject({ phase: "reattaching", failure: null });
+    expect(reattachView(undefined, attempt("asking"), undefined)).toMatchObject({ phase: "asking" });
     const st = run(interrupted(), { type: "started", sessionId: S }, { type: "failed", sessionId: S, at: T0 });
-    expect(autoNotice(st[S])).toEqual({ phase: "scheduled", attempt: 2, of: 3, inSeconds: 10 });
+    expect(reattachView(st[S], attempt("failed"), undefined)).toMatchObject({ phase: "failed", failure: "boom", againIn: 10, blockers: [] });
+    expect(reattachView(undefined, attempt("failed"), undefined)).toMatchObject({ againIn: null });
   });
 
-  it("stopped once the tries ran out; nothing when the reviewer took over", () => {
-    expect(autoNotice({ attempts: 3, dueAt: null, inFlight: false, stopped: true })).toEqual({ phase: "stopped", attempts: 3 });
-    expect(autoNotice({ attempts: 1, dueAt: null, inFlight: false, stopped: false })).toBeNull();
-    expect(autoNotice(undefined)).toBeNull();
+  it("a conversation gone from disk, and a harness picked before any try", () => {
+    expect(reattachView(undefined, { ...attempt("waiting"), history: "missing" }, undefined)!.fresh).toBe(true);
+    expect(reattachView(undefined, undefined, "codex")).toMatchObject({ phase: null, harness: "codex" });
+    expect(reattachView(undefined, undefined, undefined)).toBeNull();
+  });
+
+  it("every session at once; an unchanged one keeps its object", () => {
+    const { pills, views } = resumeViews({}, { a: attempt("waiting", "a"), c: attempt("failed", "c") }, new Map([["d", "codex" as const]]));
+    expect([...pills.keys()].sort()).toEqual(["a", "c"]);
+    expect([...views.keys()].sort()).toEqual(["a", "c", "d"]);
+    const a: ResumePill = { tone: "working", label: "Reattaching…" };
+    const prev = new Map<string, ResumePill>([["s", a]]);
+    expect(mergeStable(prev, new Map([["s", { ...a }]]))).toBe(prev);
+    const moved = mergeStable(prev, new Map<string, ResumePill>([["s", a], ["t", { tone: "needs", label: "Couldn't reattach" }]]));
+    expect(moved).not.toBe(prev);
+    expect(moved.get("s")).toBe(a);
   });
 });

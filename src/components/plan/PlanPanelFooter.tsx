@@ -6,8 +6,8 @@
 //! you" in the top bar.
 //!
 //! On the left, one status line, first match wins:
-//! 1. the plan's CLI session ended (detached) — the notice above the plan
-//!    carries the restore; this says why the verbs are off, or its progress;
+//! 1. nobody is waiting on the plan (detached) — the marks it keeps, if any;
+//!    the strip above the plan says why;
 //! 2. the author is answering a Send — a press shows its terminal;
 //! 3. the plan is approved — "Building v4 · 1 terminal" while its agent builds
 //!    it, else its state (and PlanStateMenu, as classic wore it);
@@ -20,7 +20,10 @@
 //!
 //! On the right, the review's two verbs — "Send marks to Claude" and
 //! "🔨 Approve & build" (its ▾ keeps "build later" one click away) — or, once
-//! approved, "Reopen plan" and "Build ▾".
+//! approved, "Undo approval" and "Build ▾". While nobody is waiting on the plan
+//! those give their place to one button, Reattach, which can't be dismissed:
+//! nothing else could reach the agent. When the agent turns out to be working
+//! it asks, there, before stopping it.
 //!
 //! Every handler is App's own (submitReview, approvePlan, approvePlanLater,
 //! buildApproved, reopenApproved, setPlanState): this decides
@@ -31,6 +34,7 @@ import { ChevronDown, Hammer } from "lucide-react";
 
 import { ridesSubmit } from "../../lib/planSearch";
 import { waitsOnYou, type ReviewScope } from "../../lib/reviewScope";
+import type { ReattachView } from "../../lib/autoResume";
 import type { Comment } from "../../types";
 import type { ManualPlanState, PlanStateTarget } from "../PlanStateMenu";
 import { MenuSurface } from "../ui/MenuSurface";
@@ -84,9 +88,13 @@ export interface PlanPanelFooterProps {
   /** Terminals working on this plan — the faint "· 1 terminal". */
   terminals: number;
   onShowTerminal?: () => void;
-  /** The plan's CLI session ended (the notice above carries the restore),
-   *  or a restore is bringing it back. */
-  detached?: "ended" | "restoring" | null;
+  /** Nobody is waiting on the plan. */
+  detached?: {
+    phase: ReattachView["phase"];
+    /** `stop`: end the agent that is working, first. */
+    onReattach: (stop?: boolean) => void;
+    onNotNow: () => void;
+  } | null;
 }
 
 /** What the next Send carries, classic's tally, whether everything answered
@@ -121,7 +129,13 @@ export function PlanPanelFooter(p: PlanPanelFooterProps) {
       </span>
       <span className="rl-plan-foot-spacer" />
       <span className="rl-plan-foot-actions" data-tour="plan-verbs">
-        {p.approval ? <ApprovedActions {...p} approval={p.approval} /> : <ReviewActions {...p} />}
+        {p.detached ? (
+          <ReattachAction author={p.author} {...p.detached} />
+        ) : p.approval ? (
+          <ApprovedActions {...p} approval={p.approval} />
+        ) : (
+          <ReviewActions {...p} />
+        )}
       </span>
     </footer>
   );
@@ -132,19 +146,13 @@ function Spinner({ tone }: { tone: "plan" | "build" }) {
 }
 
 function Status(p: PlanPanelFooterProps) {
-  if (p.detached === "restoring")
-    return (
-      <span className="rl-plan-foot-line" role="status">
-        <Spinner tone="plan" />
-        Reopening this plan…
-      </span>
-    );
-  if (p.detached === "ended")
-    return (
-      <span className="rl-plan-foot-line" role="status">
-        {p.author}'s session for this plan ended. Restore it to send or approve.
-      </span>
-    );
+  if (p.detached) {
+    // Asking, the question has the line to itself.
+    const { marks } = footerTally(p.review, false);
+    return p.detached.phase !== "asking" && marks > 0 ? (
+      <span className="rl-plan-foot-line">{marks} mark{marks === 1 ? "" : "s"} kept</span>
+    ) : null;
+  }
   if (p.waiting) {
     const text = p.waitingAsk ? `${p.author} is answering your questions…` : `${p.author} is revising the plan…`;
     return (
@@ -213,6 +221,37 @@ function Status(p: PlanPanelFooterProps) {
   );
 }
 
+/** The one button of a plan nobody is waiting on, in the place of Send and
+ *  Approve. */
+function ReattachAction({ author, phase, onReattach, onNotNow }: NonNullable<PlanPanelFooterProps["detached"]> & { author: string }) {
+  if (phase === "asking")
+    return (
+      <span className="rl-plan-foot-confirm" role="group" aria-label="Confirm reattach">
+        <span role="status">{author} is working. Stop it and reattach?</span>
+        <button type="button" className="rl-plan-btn rl-plan-btn--primary" onClick={() => onReattach(true)}>
+          Stop and reattach
+        </button>
+        <button type="button" className="rl-plan-btn rl-plan-btn--quiet" onClick={onNotNow}>
+          Cancel
+        </button>
+      </span>
+    );
+  const running = phase === "reattaching";
+  return (
+    <button
+      type="button"
+      className="rl-plan-btn rl-plan-btn--primary"
+      onClick={() => onReattach()}
+      disabled={running}
+      aria-live="polite"
+      title={running ? `The plan comes back when ${author} answers` : `Get ${author} waiting on this plan again, with your marks as they are`}
+    >
+      {running && <Spinner tone="plan" />}
+      {running ? "Reattaching…" : "Reattach"}
+    </button>
+  );
+}
+
 function ReviewActions(p: PlanPanelFooterProps) {
   const { marks, askOnly, tally } = footerTally(p.review, p.waiting);
   const caption = marks === 0 ? "Mark something in the plan first" : `${tally} — ${askOnly ? "asks questions only" : "requests a revision"}`;
@@ -253,9 +292,9 @@ function ApprovedActions(p: PlanPanelFooterProps & { approval: PlanFooterApprova
   return (
     <>
       {p.onReopen && (confirming ? (
-        <span className="rl-plan-foot-confirm" role="group" aria-label="Confirm reopen">
+        <span className="rl-plan-foot-confirm" role="group" aria-label="Confirm undo">
           <span className="rl-plan-foot-faint">The agent may already have made changes.</span>
-          <button type="button" className="rl-plan-btn" onClick={() => { setConfirming(false); p.onReopen?.(); }}>Reopen anyway</button>
+          <button type="button" className="rl-plan-btn" onClick={() => { setConfirming(false); p.onReopen?.(); }}>Undo anyway</button>
           <button type="button" className="rl-plan-btn rl-plan-btn--quiet" onClick={() => setConfirming(false)}>Cancel</button>
         </span>
       ) : (
@@ -263,9 +302,9 @@ function ApprovedActions(p: PlanPanelFooterProps & { approval: PlanFooterApprova
           type="button"
           className="rl-plan-btn"
           onClick={() => (built ? setConfirming(true) : p.onReopen?.())}
-          title="Rescind the approval and bring the plan back into review, with its comments"
+          title="Take the approval back and bring the plan into review, with its comments"
         >
-          Reopen plan
+          Undo approval
         </button>
       ))}
       {!built && p.buildTargets.length > 0 && p.onBuild && (

@@ -12,8 +12,8 @@ const HOOK_URL: &str = "http://127.0.0.1:7676/v1/plan";
 // so we hold it like a plan-mode terminal that waits for you — not for 10
 // minutes. Claude Code honors a large `timeout` (verified: 600 is honored well
 // past 120s; the documented 30s is a default, not a cap). 12h covers any real
-// desk session; if a hold genuinely ends, the UI offers "Restore plan session".
-const HOOK_TIMEOUT_SECS: u32 = 43_200;
+// desk session; if a hold genuinely ends, the UI offers Reattach.
+pub(crate) const HOOK_TIMEOUT_SECS: u32 = 43_200;
 
 /// Pre-authorizes the one loopback GET the redline skill's agent-in-doc flow
 /// runs to read a plan's block structure before posting a suggestion (SKILL.md
@@ -100,6 +100,12 @@ pub fn get_status_at(path: &std::path::Path) -> HookStatus {
 
 pub fn install() -> Result<HookStatus, String> {
     install_at(&settings_path())
+}
+
+/// How long the installed hook waits for a review, in seconds. What tells a
+/// hold that ran out from one whose agent died.
+pub(crate) fn installed_timeout() -> Option<u32> {
+    installed_timeout_at(&settings_path())
 }
 
 /// Read the `timeout` configured on the installed Redline ExitPlanMode hook,
@@ -466,7 +472,7 @@ pub const CAPTURE_AGENT_HEADER: &str = "X-Redline-Agent";
 /// value as "skip this, it's machine text", which is fail-safe: forging it can
 /// only cause a prompt to be dropped from your own lake, never to be read. The
 /// three restore variables (`restore_context::ENV_*`) ride the resumed
-/// `claude`'s environment on a "Restore plan session", and are how the route
+/// `claude`'s environment on a Reattach, and are how the route
 /// recognises the compact restore trigger.
 ///
 /// Stdout is the reason the command is no longer a fire-and-forget `>/dev/null`.

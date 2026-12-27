@@ -104,6 +104,7 @@ mod parser;
 #[cfg(test)]
 mod perf_guard;
 mod pinned_fetch;
+mod plan_cli;
 mod plan_meter;
 mod polis_host;
 /// Where the Polis Memory crates' sources are (asked of `cargo metadata`);
@@ -186,8 +187,8 @@ use crate::db::Database;
 use crate::hook::HookStatus;
 use crate::skill::SkillStatus;
 use crate::state::{
-    now_millis, AttachState, Comment, InterceptionMode, NewCommentRequest, ReviewSession,
-    SessionStatus, SessionStore, SessionSummary, SubmissionMode,
+    now_millis, AttachState, Comment, CommentStatus, DetachReason, InterceptionMode, NewCommentRequest,
+    ReviewSession, SessionStatus, SessionStore, SessionSummary, SubmissionMode,
     UpdateCommentRequest,
 };
 
@@ -201,7 +202,7 @@ const DEFAULT_COLLAB_SIGNALING: &str = "ws://127.0.0.1:4444";
 /// Seconds the Ambient decision window stays open before auto-approving.
 const AMBIENT_WINDOW_SECS: u64 = 20;
 
-/// Marker a resumed `claude` writes into its plan file on "Restore plan session"
+/// Marker a resumed `claude` writes into its plan file on Reattach
 /// (see `src/lib/resumeCommand.ts`). The daemon already holds the authoritative
 /// plan, so on restore it re-presents its own latest revision and ignores the
 /// submitted body — this sentinel both triggers that path and guards against a
@@ -549,6 +550,14 @@ impl PendingResponses {
             .get(session_id)
             .is_some_and(|e| e.token == token)
     }
+    /// `owns`, and the request behind it is still open.
+    fn listening(&self, session_id: &str, token: u64) -> bool {
+        self.map
+            .lock()
+            .unwrap()
+            .get(session_id)
+            .is_some_and(|e| e.token == token && !e.tx.is_closed())
+    }
     fn set_codex_socket(&self, session_id: &str, token: u64, socket: Option<String>) {
         if let Some(entry) = self
             .map
@@ -755,18 +764,21 @@ impl Drop for DetachGuard {
                 session_id = %self.session_id,
                 "held POST detached before a decision — releasing orphan and notifying UI"
             );
-            // Persist BEFORE emitting: the event listener refreshes summaries,
-            // which must already observe the detached state.
-            self.store
-                .set_attach_state(&self.session_id, AttachState::Detached);
-            let _ = self.app_handle.emit(
-                "session-detached",
-                SessionEvent {
-                    session_id: self.session_id.clone(),
-                },
-            );
+            announce_detached(&self.app_handle, &self.store, &self.session_id);
         }
     }
+}
+
+/// Record a plan as detached and tell the UI why: its wait ran out, or its
+/// agent let go. Only the second may bring the agent back by itself
+/// (`src/lib/useAutoResume.ts`). Persisted BEFORE emitting: the listener
+/// refreshes summaries, which must already observe the detached state.
+fn announce_detached(app: &AppHandle, store: &SessionStore, session_id: &str) {
+    let reason = store.detach(session_id, DetachReason::Lost);
+    let _ = app.emit(
+        "session-detached",
+        SessionDetachedEvent { session_id: session_id.to_string(), reason },
+    );
 }
 
 /// The "your feedback had nowhere to go" error, naming the harness that
@@ -775,7 +787,7 @@ impl Drop for DetachGuard {
 /// A Codex reviewer told "the Claude Code session ended" is being pointed at a
 /// process they never started; the sentence stops describing a recoverable
 /// state and starts reading as a bug in Redline. The recovery is identical for
-/// both — Restore, then submit again — so only the name changes.
+/// both — Reattach, then submit again — so only the name changes.
 ///
 /// The phrase "no longer waiting" is load-bearing: `isDetachError` in
 /// `src/App.tsx` matches on it to raise the detached banner, so both arms keep
@@ -788,9 +800,9 @@ fn detached_delivery_error(backend: &str) -> String {
         _ => ("Claude", "the Claude Code session"),
     };
     format!(
-        "{who} is no longer waiting for this plan — {what} ended or the hold \
-         timed out. Use \"Restore plan session\" to resume it, then submit your \
-         review again."
+        "{who} is no longer waiting for this plan — {what} ended or the wait \
+         ran out. Nothing was sent and your marks are kept. Reattach, then try \
+         again."
     )
 }
 
@@ -800,8 +812,8 @@ fn detached_delivery_error(backend: &str) -> String {
 /// land in "sender gone, attach_state not Detached" through a timing gap (e.g.
 /// a connection that closed without cancelling the held future). Without this,
 /// the UI keeps showing a healthy-looking in-review plan whose Approve / Submit
-/// buttons silently no-op and whose detached banner + Restore affordance never
-/// appear. Mirror the `submit_review` send-failure path: persist Detached, tell
+/// buttons silently no-op and whose Reattach button never
+/// appears. Mirror the `submit_review` send-failure path: persist Detached, tell
 /// the UI, refresh the tray. Called right before returning the "no plan is
 /// waiting" error so the frontend's `isDetachError` recovery (refresh summaries
 /// → derived `detached`) has real state to pick up. The keeper bus's
@@ -809,17 +821,20 @@ fn detached_delivery_error(backend: &str) -> String {
 /// conservative cadence), so the inconsistency reconciles even when no user
 /// action trips over it.
 fn mark_session_detached(app: &AppHandle, store: &SessionStore, session_id: &str) {
-    store.set_attach_state(session_id, AttachState::Detached);
     // The claude process behind this session is gone (or unverifiable); drop its
     // stale pid so a later, unrelated process can't be mistaken for it.
     app.state::<LastClaudePid>().clear(session_id);
-    let _ = app.emit(
-        "session-detached",
-        SessionEvent {
-            session_id: session_id.to_string(),
-        },
-    );
+    announce_detached(app, store, session_id);
     refresh_tray(app, store);
+}
+
+/// A Send or an approval reached nobody: the agent let go first, so nothing
+/// was sent, approved or accepted. The session is Detached, the UI is told, and
+/// the caller returns this to the person who pressed the button.
+fn nobody_listening(app: &AppHandle, store: &SessionStore, session_id: &str) -> String {
+    mark_session_detached(app, store, session_id);
+    let _ = app.emit("comments-changed", SessionEvent { session_id: session_id.to_string() });
+    detached_delivery_error(&store.backend_of(session_id))
 }
 
 /// Does a plan session's agent exiting (the PTY it ran in is gone) reconcile
@@ -1628,9 +1643,21 @@ struct PlanReceivedEvent {
     /// the change is processed as a normal Revise revision.
     #[serde(skip_serializing_if = "Option::is_none")]
     ask_mode_violated: Option<bool>,
-    /// This plan is a "Restore plan session" re-presentation (identical body,
-    /// no version semantics) — the UI nudges about carried-over drafts.
+    /// This plan came back by Reattach.
     restored: bool,
+    /// The plan Redline already had, held again: no new version, so nothing to
+    /// open. True for every `restored` plan, and for one its agent sent twice.
+    unchanged: bool,
+    /// The dock terminal the plan came from, if it came from one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    terminal_id: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct SessionDetachedEvent {
+    session_id: String,
+    reason: DetachReason,
 }
 
 #[derive(Serialize, Clone)]
@@ -1902,7 +1929,21 @@ async fn handle_antigravity_stop(
     }
 }
 
+/// Whether an agent has sent the latest version again, unasked: the same
+/// markdown, block sidecars and line wrapping aside, with no round out that it
+/// would be the answer to. Stricter than `plan_text_signature`, which can't see
+/// a changed link: a plan that differs at all is a new version.
+fn resends_latest(store: &SessionStore, session_id: &str, plan: &str) -> bool {
+    fn words(md: &str) -> Vec<String> {
+        parser::strip_sidecar_lines(md).split_whitespace().map(str::to_string).collect()
+    }
+    let Some(session) = store.get(session_id) else { return false };
+    let answering = session.revisions.iter().flat_map(|r| &r.comments).any(|c| matches!(c.status, CommentStatus::Submitted));
+    !answering && session.revisions.last().is_some_and(|r| words(&r.raw_plan_markdown) == words(plan))
+}
+
 async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value) -> HookResponse {
+    let arrived = now_millis();
     let session_id = payload
         .get("session_id")
         .and_then(|v| v.as_str())
@@ -2042,8 +2083,8 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
     // Claude returned the plan body unchanged.
     let ask_round_trip = expected_mode == Some(SubmissionMode::Ask) && same_as_prev;
 
-    // One-shot restore: the reviewer re-presented an already-reviewed plan via
-    // "Restore plan session". The daemon already holds the authoritative plan,
+    // One-shot restore: the reviewer brought an already-reviewed plan back with
+    // Reattach. The daemon already holds the authoritative plan,
     // so restore re-presents its own latest revision and ignores the submitted
     // body (a resumed `claude` need only fire ExitPlanMode). Triggered by the
     // armed flag (always consumed, strictly one-shot) or the restore sentinel
@@ -2103,7 +2144,16 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
     // what happens when a new, unrelated plan reuses the same terminal session.
     let answers_feedback = !resolution_result.resolutions.is_empty()
         || app_state.store.has_outstanding_review(&session_id);
-    let thread_start = !ask_round_trip && (!session_existed || !answers_feedback);
+    // The plan Redline already has, back again: by Reattach, or word for word
+    // from its agent with nothing sent that it could be answering. The latest
+    // version is held again, whatever is written on it, instead of a copy.
+    let unchanged = !ask_round_trip
+        && session_existed
+        && (restored
+            || (same_as_prev
+                && resolution_result.resolutions.is_empty()
+                && resends_latest(&app_state.store, &session_id, &plan_markdown)));
+    let thread_start = !ask_round_trip && !unchanged && (!session_existed || !answers_feedback);
 
     // Attach resolutions. For an Ask round-trip the resolution belongs to
     // the *current* latest revision (no version bump); otherwise it
@@ -2135,10 +2185,12 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
     };
 
     // Skip upsert_plan for an Ask round-trip — the latest revision is the
-    // same plan, just with resolutions attached. Likewise for a restore: the
-    // submitted body is the placeholder, so re-present the latest revision the
-    // daemon already holds (cloned into a new `restored` revision) rather than
-    // parsing what Claude sent.
+    // same plan, just with resolutions attached. Likewise for an unchanged
+    // plan: a restore's body is the placeholder and a repeat's is a copy, so
+    // the latest version the daemon already has is held again.
+    let held_again = unchanged
+        .then(|| app_state.store.hold_latest_again(&session_id, restored))
+        .flatten();
     let (version_number, is_new_session) = if ask_round_trip {
         let latest = app_state
             .store
@@ -2146,10 +2198,7 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
             .and_then(|s| s.revisions.last().map(|r| r.version_number))
             .unwrap_or(1);
         (latest, false)
-    } else if let Some(upsert) = restored
-        .then(|| app_state.store.restore_latest(&session_id))
-        .flatten()
-    {
+    } else if let Some(version) = held_again {
         // The held plan is the daemon's, on disk too: the plan file the CLI
         // will build from goes back from the restore marker to the plan
         // being re-presented, so an approval never builds from the marker.
@@ -2161,7 +2210,7 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
                 tracing::info!(session_id = %session_id, "restore: wrote the re-presented plan back over the marker");
             }
         }
-        (upsert.version_number, upsert.is_new_session)
+        (version, false)
     } else {
         if restore_requested && !session_existed {
             tracing::warn!(
@@ -2175,7 +2224,7 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
             plan_markdown,
             sections,
             thread_start,
-            restored,
+            false,
         );
         (upsert.version_number, upsert.is_new_session)
     };
@@ -2251,7 +2300,9 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
     // when the POST came from an external terminal (or resolution fails) —
     // then no dock tab shows the "plan intercepted" strip, by design. The
     // lsof/ps shell-outs block, so hop off the async runtime for them.
-    let (held_terminal_id, claude_proc) = {
+    // The same hop reads how long the hook will wait.
+    let from_claude = payload.get("redline_provider").is_none();
+    let (held_terminal_id, claude_proc, wait_limit) = {
         let pty_state: pty::PtyState = (*app_state.app_handle.state::<pty::PtyState>()).clone();
         let peer_port = peer.port();
         tokio::task::spawn_blocking(move || {
@@ -2259,11 +2310,12 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
             // Snapshot the process identity now (off-runtime), so the revise
             // watchdog can later tell "Claude busy/blocked" from "Claude gone".
             let proc = pid.and_then(|p| current_comm(p).map(|comm| ClaudeProc { pid: p, comm }));
-            (terminal, proc)
+            let limit = from_claude.then(hook::installed_timeout).flatten().unwrap_or(hook::HOOK_TIMEOUT_SECS);
+            (terminal, proc, limit)
         })
         .await
         .ok()
-        .unwrap_or((None, None))
+        .unwrap_or((None, None, hook::HOOK_TIMEOUT_SECS))
     };
     if let Some(proc) = claude_proc {
         app_state
@@ -2276,6 +2328,7 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
     // the listener's summary refresh already sees Held (clearing any stale
     // Detached from a prior orphan).
     settle_inbound_plan_state(&app_state.store, &session_id);
+    app_state.store.begin_wait(&session_id, arrived, u64::from(wait_limit));
     let event = PlanReceivedEvent {
         launch_id: launch.as_ref().map(|claim| claim.launch_id.clone()),
         session_id: session_id.clone(),
@@ -2289,6 +2342,8 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
         mode: event_mode,
         ask_mode_violated,
         restored,
+        unchanged,
+        terminal_id: held_terminal_id.clone(),
     };
     if let Err(e) = app_state.app_handle.emit("plan-received", event) {
         tracing::warn!(error = %e, "failed to emit plan-received");
@@ -2330,6 +2385,12 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
         session_id: session_id.clone(),
         token,
     };
+
+    // Archived while this plan was on its way in, before there was a hold for
+    // the archive to end.
+    if app_state.store.archived_at(&session_id).is_some_and(|at| at >= arrived) {
+        end_archived_wait(&app_state.store, &app_state.pending, &session_id);
+    }
 
     let cancelled_msg = "User cancelled the review and does not want to proceed with this plan.";
 
@@ -6434,15 +6495,41 @@ fn list_sessions(
     sessions
 }
 
+/// What an archived plan's waiting agent is told: enough to stop, and nothing
+/// to do.
+const ARCHIVED_STAND_DOWN: &str = "The user archived this plan in Redline. Do NOT implement it, do \
+     not revise it, and do not call ExitPlanMode again. Acknowledge briefly and end your turn.";
+
+/// Put a plan away, or bring it back. Putting it away ends the wait of an agent
+/// still held on it; its marks and answers stay as they are. The row is
+/// written first: a plan arriving meanwhile either has its hold here to end,
+/// or reads the row and ends it itself (`handle_plan_core`).
+fn archive_session_inner(store: &SessionStore, pending: &PendingResponses, session_id: &str, archived: bool) -> Result<(), String> {
+    if !store.database().archive_session(session_id, archived).map_err(|e| e.to_string())? {
+        return Err("Session not found.".into());
+    }
+    if archived {
+        end_archived_wait(store, pending, session_id);
+    }
+    Ok(())
+}
+
+fn end_archived_wait(store: &SessionStore, pending: &PendingResponses, session_id: &str) {
+    if let Some(tx) = pending.take(session_id) {
+        let _ = tx.send(deny_response(ARCHIVED_STAND_DOWN));
+    }
+    // A plan still in review has no agent now, held or revising: brought back
+    // out of the archive, it shows Reattach.
+    if store.get(session_id).is_some_and(|s| s.status == SessionStatus::InReview) {
+        store.detach(session_id, DetachReason::Archived);
+    }
+}
+
 #[tauri::command]
 fn archive_session(app: AppHandle, store: tauri::State<'_, SessionStore>, pending: tauri::State<'_, PendingResponses>, session_id: String, archived: bool) -> Result<(), String> {
-    if archived && pending.has(&session_id) {
-        return Err("This session is waiting for review. Continue or approve it before archiving.".into());
-    }
-    if !store.database().archive_session(&session_id, archived).map_err(|e| e.to_string())? {
-        return Err("Session is missing or still held for review.".into());
-    }
+    archive_session_inner(&store, &pending, &session_id, archived)?;
     let _ = app.emit("session-status-changed", SessionEvent { session_id });
+    refresh_tray(&app, &store);
     Ok(())
 }
 
@@ -7416,17 +7503,10 @@ async fn submit_review(
         // the reviewer hit submit, and neither the drop-guard nor the startup
         // sweep reconciled it. Roll the submit back (submitted → draft so the
         // feedback isn't stranded) and persist Detached + notify, so the UI
-        // shows the detached banner and Restore button instead of a dead
+        // shows the Reattach button instead of a dead
         // in-review screen with no-op buttons.
         store.unmark_submitted(&session_id, &submitted);
-        mark_session_detached(&app, &store, &session_id);
-        let _ = app.emit(
-            "comments-changed",
-            SessionEvent {
-                session_id: session_id.clone(),
-            },
-        );
-        return Err(detached_delivery_error(&store.backend_of(&session_id)));
+        return Err(nobody_listening(&app, &store, &session_id));
     };
     // Ordering invariant: set expected_mode BEFORE unblocking the hook.
     // Claude can't possibly send the next ExitPlanMode POST before this
@@ -7454,27 +7534,13 @@ async fn submit_review(
     if !deliver_round(&store, tx, deny_response(reason), &session_id, mode, &submitted, &answered) {
         expected_modes.take(&session_id);
         pending_feedback.clear(&session_id);
-        // Detachment discovered at decision time — we held the sender, so the
-        // drop-guard can't fire for it anymore. Persist and announce it here.
-        store.set_attach_state(&session_id, AttachState::Detached);
-        let _ = app.emit(
-            "session-detached",
-            SessionEvent {
-                session_id: session_id.clone(),
-            },
-        );
-        let _ = app.emit(
-            "comments-changed",
-            SessionEvent {
-                session_id: session_id.clone(),
-            },
-        );
-        refresh_tray(&app, &store);
         tracing::warn!(
             session_id = %session_id,
             "submit_review delivery failed — held POST no longer listening; rolled back"
         );
-        return Err(detached_delivery_error(&store.backend_of(&session_id)));
+        // Detachment discovered at decision time — we held the sender, so the
+        // drop-guard can't fire for it anymore. Persist and announce it here.
+        return Err(nobody_listening(&app, &store, &session_id));
     }
     store.set_attach_state(&session_id, AttachState::Idle);
 
@@ -7539,7 +7605,7 @@ async fn approve_plan(
         None => None,
     };
     if let Some(ticket) = ticket.as_ref().filter(|t| {
-        pending.owns(&session_id, t.token) && session.backend.as_deref() == Some("codex")
+        pending.listening(&session_id, t.token) && session.backend.as_deref() == Some("codex")
     }) {
         // Do this while Stop is still held, and propagate errors to the Approve
         // button. Never mark a plan approved when Codex cannot start building.
@@ -7551,24 +7617,15 @@ async fn approve_plan(
         )
         .await?;
     }
-    let Some(tx) = ticket
+    let tx = ticket
         .as_ref()
-        .and_then(|t| pending.take_if_owned(&session_id, t.token))
-    else {
-        // The held POST is gone but this session wasn't reconciled to Detached
-        // (drop-guard/sweep gap). Persist it now so the UI surfaces the detached
-        // banner + Restore button instead of leaving Approve a silent no-op.
-        mark_session_detached(&app, &store, &session_id);
-        return Err("no plan is currently waiting for review on this session".to_string());
-    };
-    // Approving short-circuits any in-flight Ask round-trip — no follow-up
-    // plan will arrive to consume the mode, so drop it here to avoid leaks.
-    let _ = expected_modes.take(&session_id);
-    let accepted = approve_by_hand(&store, &session_id);
+        .and_then(|t| pending.take_if_owned(&session_id, t.token));
     // The CLI asks its own "proceed?" after the hook's allow; Approve answers
     // that too (asks.rs), so Approve & build never ends in the native prompt.
-    let _ = tx.send(approval_response("Reviewer approved via Redline."));
-    store.set_attach_state(&session_id, AttachState::Idle);
+    let answer = approval_response("Reviewer approved via Redline.");
+    let Some(accepted) = deliver_approval(&store, tx, answer, &expected_modes, &session_id) else {
+        return Err(nobody_listening(&app, &store, &session_id));
+    };
     tracing::info!(session_id = %session_id, "approve_plan fired");
     // "Approve & build": the same agent is building now. Recording it is what
     // keeps an approved-and-building plan from reading as "approved · not
@@ -7622,6 +7679,30 @@ const BUILD_LATER_STAND_DOWN: &str = "✅ Plan approved in Redline — the build
      call ExitPlanMode again. Acknowledge briefly and end your turn; the user will start \
      the build from Redline.";
 
+/// Answer the agent held on a plan the reviewer approved, and approve it once
+/// that answer is taken: never the other way round, or a hold that ended a
+/// moment earlier leaves a plan approved, its answers accepted and its build on
+/// record, with nobody building it. Returns how many answers it accepted;
+/// `None` when nobody was there (no sender, or a dead one), with nothing
+/// changed. The CLI's own "proceed?" that may follow the answer is settled by
+/// `asks::note_plan_approved` on the response's way out, not by the status.
+fn deliver_approval(
+    store: &SessionStore,
+    tx: Option<oneshot::Sender<HookResponse>>,
+    answer: HookResponse,
+    expected_modes: &ExpectedModes,
+    session_id: &str,
+) -> Option<usize> {
+    tx?.send(answer).ok()?;
+    // Approving short-circuits any in-flight Ask round-trip — no follow-up
+    // plan will arrive to consume the mode, so drop it here to avoid leaks.
+    let _ = expected_modes.take(session_id);
+    // Records the Approval in the ledger, whichever way it was approved.
+    let accepted = approve_by_hand(store, session_id);
+    store.set_attach_state(session_id, AttachState::Idle);
+    Some(accepted)
+}
+
 /// The state-machine core of `approve_plan_later`: approve, deny with the
 /// build-later stand-down, leave `run_state` NULL (that NULL is what "approved
 /// · not built" IS). For Codex it never queues the implementation, because
@@ -7631,20 +7712,12 @@ fn approve_plan_later_inner(
     pending: &PendingResponses,
     expected_modes: &ExpectedModes,
     session_id: &str,
-) -> Result<usize, String> {
-    let Some(tx) = pending.take(session_id) else {
-        return Err("no plan is currently waiting for review on this session".to_string());
-    };
-    let _ = expected_modes.take(session_id);
-    // Records the Approval in the ledger, exactly as a plain Approve does.
-    let accepted = approve_by_hand(store, session_id);
-    let _ = tx.send(deny_response(BUILD_LATER_STAND_DOWN));
-    store.set_attach_state(session_id, AttachState::Idle);
-    Ok(accepted)
+) -> Option<usize> {
+    deliver_approval(store, pending.take(session_id), deny_response(BUILD_LATER_STAND_DOWN), expected_modes, session_id)
 }
 
 /// "Approve, build later": the plan is approved and waits in Redline, with
-/// Build (same agent or a hand-off) and Reopen on its footer.
+/// Build (same agent or a hand-off) and Undo approval on its footer.
 #[tauri::command]
 fn approve_plan_later(
     app: AppHandle,
@@ -7653,12 +7726,8 @@ fn approve_plan_later(
     expected_modes: tauri::State<'_, ExpectedModes>,
     session_id: String,
 ) -> Result<(), String> {
-    let accepted = match approve_plan_later_inner(&store, &pending, &expected_modes, &session_id) {
-        Ok(accepted) => accepted,
-        Err(e) => {
-            mark_session_detached(&app, &store, &session_id);
-            return Err(e);
-        }
+    let Some(accepted) = approve_plan_later_inner(&store, &pending, &expected_modes, &session_id) else {
+        return Err(nobody_listening(&app, &store, &session_id));
     };
     announce_accepted(&app, &session_id, accepted);
     tracing::info!(session_id = %session_id, "approve_plan_later fired");
@@ -7790,9 +7859,9 @@ fn unapprove_plan_inner(store: &SessionStore, session_id: &str) -> Result<(), St
     // side-effect-free by construction.
     store.set_status(session_id, SessionStatus::InReview);
     // Never fake Held: `list_sessions` overrides attach state from the live
-    // sender map, and no POST is held. Detached is honest — it lights the
-    // banner + Restore button, the only real path back to a live session.
-    store.set_attach_state(session_id, AttachState::Detached);
+    // sender map, and no POST is held. Detached is honest — it shows
+    // Reattach, the only real path back to a live session.
+    store.detach(session_id, DetachReason::Undone);
     let _ = db.append_journal(
         "approval_rescinded",
         Some("session"),
@@ -7836,7 +7905,7 @@ fn set_plan_state_inner(store: &SessionStore, pending: &PendingResponses, sessio
         if session.status == SessionStatus::Approved { unapprove_plan_inner(store, session_id)?; }
         else { store.set_status(session_id, SessionStatus::InReview); }
         store.clear_run_state(session_id);
-        store.set_attach_state(session_id, AttachState::Detached);
+        store.detach(session_id, DetachReason::Undone);
     } else {
         accepted = approve_by_hand(store, session_id);
         store.clear_run_state(session_id);
@@ -7907,6 +7976,26 @@ fn record_handoff_event(
             None,
         )
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Redline's log of plan tabs: each one opened or closed, by whom, and through
+/// what (`src/lib/tabLog.ts`). When a plan opens itself, this says why:
+/// `SELECT ts, kind, surface_id, label, detail FROM context_journal
+///  WHERE kind LIKE 'tab_%' OR kind LIKE 'plan_wait_%' ORDER BY id DESC`.
+#[tauri::command]
+fn record_tab_event(
+    store: tauri::State<'_, SessionStore>,
+    session_id: String,
+    opened: bool,
+    by: String,
+    detail: String,
+) -> Result<(), String> {
+    if !matches!(by.as_str(), "you" | "redline") {
+        return Err(format!("unknown tab actor: {by}"));
+    }
+    let kind = if opened { "tab_opened" } else { "tab_closed" };
+    store.database().enqueue_journal(kind, Some("plan"), Some(&session_id), Some(&by), Some(&detail));
     Ok(())
 }
 
@@ -8471,7 +8560,7 @@ fn claim_review(claims: tauri::State<'_, ClaimFlags>, session_id: String) -> boo
 }
 
 /// Arm a one-shot restore for a session. Called when the reviewer clicks
-/// "Restore plan session" (or copies the command for their own terminal) so the
+/// Reattach (or copies the command for their own terminal) so the
 /// next inbound plan that re-presents the identical body is tagged as a restore
 /// ("vN restored") rather than a fresh version. See `SessionStore::arm_restore`.
 ///
@@ -8480,10 +8569,22 @@ fn claim_review(claims: tauri::State<'_, ClaimFlags>, session_id: String) -> boo
 /// to the hidden protocol and keeps it out of the lake. Two one-shots for one
 /// click, consumed by the two different events a restore produces (the prompt
 /// going in, the plan coming back).
+///
+/// `armed: false` takes both back: a Reattach that failed must not leave the
+/// next real plan from this session to be read as its answer.
 #[tauri::command]
-fn arm_restore(store: tauri::State<'_, SessionStore>, session_id: String) {
-    store.arm_restore(&session_id);
-    restore_context::arm(&session_id);
+fn arm_restore(store: tauri::State<'_, SessionStore>, session_id: String, armed: Option<bool>) {
+    set_restore_armed(&store, &session_id, armed.unwrap_or(true));
+}
+
+fn set_restore_armed(store: &SessionStore, session_id: &str, armed: bool) {
+    if armed {
+        store.arm_restore(session_id);
+        restore_context::arm(session_id);
+    } else {
+        store.take_restore(session_id);
+        restore_context::claim(session_id);
+    }
 }
 
 /// Restore a Codex plan through the server still holding its thread, if one is.
@@ -8495,8 +8596,10 @@ fn codex_restore_live(
     store: tauri::State<'_, SessionStore>,
     session_id: String,
     prompt: String,
+    // End a running turn first: the user was asked, and said so.
+    stop: Option<bool>,
 ) -> Result<codex_app_server::LiveRestore, String> {
-    let outcome = codex_app_server::restore_on_live_thread(&session_id, &prompt, || {
+    let outcome = codex_app_server::restore_on_live_thread(&session_id, &prompt, stop.unwrap_or(false), || {
         store.arm_restore(&session_id)
     });
     if outcome.is_err() {
@@ -8660,7 +8763,7 @@ fn unprime_plan_file(plan_file: &str, body: &str) -> bool {
     std::fs::write(path, body).is_ok()
 }
 
-/// Everything a "Restore plan session" needs to know, resolved against the
+/// Everything a Reattach needs to know, resolved against the
 /// transcripts on disk: where the conversation can be resumed from, whether it
 /// exists at all, and whether its plan file has been primed with the restore
 /// marker (which lets the caller ask for a one-tool-call handshake).
@@ -11345,6 +11448,9 @@ const OFF_MAIN_COMMANDS: &[&str] = &[
     "prepare_restore",
     // Scans the launcher's sockets and waits on a Codex server's answers.
     "codex_restore_live",
+    // Waits for a CLI to exit.
+    "plan_cli_release",
+    "pty_at_shell",
     "term_attention_snapshot",
     "thread_meters",
     // The memory surfaces (the gear's dot, inspector, Health, Catalog, Cosmos, Ask) and the
@@ -11723,6 +11829,7 @@ pub fn run() {
             unapprove_plan,
             set_plan_state,
             set_session_project,
+            record_tab_event,
             record_handoff_event,
             accept_resolution,
             reopen_resolution,
@@ -11770,6 +11877,8 @@ pub fn run() {
             bootstrap_state,
             claim_review,
             arm_restore,
+            plan_cli::plan_cli_release,
+            plan_cli::pty_at_shell,
             codex_restore_live,
             report_agent_exit,
             prepare_restore,

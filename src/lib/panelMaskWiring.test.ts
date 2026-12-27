@@ -17,8 +17,8 @@ describe("panel mask wiring", () => {
     const arrival = app.slice(app.indexOf('const planUnlisten ='), app.indexOf('const bindFailedUnlisten ='));
     // A chat becoming its own plan keeps the originating conversation visible.
     // Unrelated plan arrivals still cannot change the reader's rail state.
-    const graduation = arrival.slice(arrival.indexOf('const ownChatLaunch ='), arrival.indexOf('// A new version of the plan already selected'));
-    expect(graduation).toContain('=== "focus" && ownChatLaunch');
+    const graduation = arrival.slice(arrival.indexOf('const ownChatLaunch ='), arrival.indexOf('// A new version of a plan is news'));
+    expect(graduation).toContain('if (ownChatLaunch && !writing) {');
     // How long it stays open, and that nothing is saved for plans:
     // workbench/useRailOpen.test.
     expect(arrival.replace(graduation, "")).not.toMatch(/setPaneCollapsed|revealPane|openPane|togglePane|setPanelBreaks/);

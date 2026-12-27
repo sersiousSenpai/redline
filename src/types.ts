@@ -229,9 +229,12 @@ export interface UpdateCommentRequest {
   selection?: CommentSelection;
 }
 
+/** Why a plan's agent is no longer waiting. */
+export type DetachReason = "expired" | "lost" | "restarted" | "undone" | "archived";
+
 /** Whether Claude Code is wired to this review right now. "held" = a hook
  *  POST is blocked waiting; "detached" = the held POST died before a decision
- *  (timeout, terminal closed, app restart) and the session needs a restore;
+ *  (timeout, terminal closed, app restart) and the session needs a Reattach;
  *  "idle" = nothing held, nothing unresolved. Persisted backend-side so
  *  detachment survives restarts and background sessions. */
 export type AttachState = "idle" | "held" | "detached";
@@ -259,7 +262,7 @@ export interface RevisionSummary {
   receivedAt: number;
   threadStart: boolean;
   /** True when this row is a *restore* of an already-reviewed plan (same body,
-   *  re-presented via "Restore plan session"). Labeled "vN restored" and
+   *  re-presented via Reattach). Labeled "vN restored" and
    *  skipped when numbering subsequent genuine revisions. */
   restored: boolean;
 }
@@ -288,8 +291,10 @@ export interface SessionSummary {
    *  in-terminal "plan intercepted" strip to that tab. Null while not held or
    *  when the plan was intercepted from a terminal outside the dock. */
   heldTerminalId?: string | null;
-  /** Persisted attach state; "detached" needs a restore before submit/approve. */
+  /** Persisted attach state; "detached" needs a Reattach before submit/approve. */
   attachState: AttachState;
+  /** Why, while detached and known. */
+  detachReason?: DetachReason | null;
   /** An approved plan's build state: `building` (Build handed it to an
    *  agent in a terminal) or `landed` (marked Completed); null for a plain
    *  Approve. Older rows may hold a value from the cut run feature, which
@@ -490,9 +495,12 @@ export interface PlanReceivedEvent {
   /** Present (true) only when the user submitted an Ask batch but Claude
    *  returned a modified plan body anyway. Surface a warning banner. */
   askModeViolated?: boolean;
-  /** This plan is a "Restore plan session" re-presentation (identical body) —
-   *  drafts from before the detach were carried onto it; nudge the reviewer. */
+  /** Reattach brought this plan back. */
   restored: boolean;
+  /** Its text is the version Redline already had, held again: no new one. */
+  unchanged?: boolean;
+  /** The terminal its agent runs in, when it is one of Redline's. */
+  terminalId?: string | null;
 }
 
 export type InterceptionMode = "active" | "ambient" | "paused";

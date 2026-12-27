@@ -939,11 +939,21 @@ pub(crate) fn foreground_snapshot(state: &PtyState) -> Vec<(String, Option<u32>,
 /// `(client_pid, terminal_id)` for the process holding the hook connection
 /// from `peer_port`, over the shells of both backends.
 pub fn client_pid_and_terminal_for_port(state: &PtyState, peer_port: u16) -> (Option<u32>, Option<String>) {
+    pty_local::client_pid_for_port(peer_port, &shells(state))
+}
+
+/// The terminal a process runs in, by its ancestry. `None` for another app's.
+pub(crate) fn terminal_of_pid(state: &PtyState, pid: u32) -> Option<String> {
+    pty_local::walk_to_terminal(pid, &shells(state), pty_local::libproc::ppid)
+}
+
+/// Every live shell's pid → its terminal id, over both backends.
+fn shells(state: &PtyState) -> HashMap<u32, String> {
     let mut shells = pty_local::shell_pid_to_terminal(&state.local);
     for client in state.helpers.clients() {
         shells.extend(client.terms().into_iter().filter_map(|t| t.pid.map(|pid| (pid, t.id))));
     }
-    pty_local::client_pid_for_port(peer_port, &shells)
+    shells
 }
 
 #[cfg(test)]

@@ -17,6 +17,7 @@
 
 import type { CombineSource } from "../types";
 import type { ProjectOption } from "../components/ProjectPicker";
+import type { WorkLaunchOrigin } from "../workbench/workLaunch";
 import { guessProjectForPlan } from "./guessProject";
 import type { ExtensionToolchain, ReadinessItem } from "./readiness";
 import { blockingItems, chatBlockingItems, runBlockingItems } from "./readiness";
@@ -226,6 +227,9 @@ export interface PendingLaunch {
    *  shows its card only when this matches the document on screen. */
   draftId: string | null;
   restore: LaunchRestore;
+  /** Where it was launched from, kept until its plan arrives: the plan opens
+   *  only for someone still there. Null for a launch sent to the background. */
+  from?: WorkLaunchOrigin | null;
   /** The lineage write failed — the plan is coming but nothing recorded what
    *  was asked. Surfaced, never swallowed. */
   lineageError?: string;

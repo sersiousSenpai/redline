@@ -388,10 +388,10 @@ fn detached_delivery_error_names_the_right_harness() {
 
     // The banner trigger. `isDetachError` (src/App.tsx) substring-matches
     // this; losing it on either arm leaves the reviewer with a dead
-    // in-review screen and no Restore button.
+    // in-review screen and no Reattach button.
     for backend in ["codex", "claude-code"] {
         assert!(detached_delivery_error(backend).contains("no longer waiting"));
-        assert!(detached_delivery_error(backend).contains("Restore plan session"));
+        assert!(detached_delivery_error(backend).contains("Reattach"));
     }
 }
 
@@ -988,6 +988,24 @@ fn restore_handshake_matches_only_sentinel_only_bodies() {
 }
 
 #[test]
+fn a_failed_reattach_takes_its_arming_back() {
+    let store = make_store();
+    let sid = "disarm-both-sides";
+    set_restore_armed(&store, sid, true);
+    set_restore_armed(&store, sid, false);
+    // The next real plan and the next prompt are the session's own.
+    assert!(!store.take_restore(sid));
+    assert!(!restore_context::claim(sid));
+
+    // Pressed again, it arms both; taking one back that never was is nothing.
+    set_restore_armed(&store, sid, true);
+    assert!(store.take_restore(sid));
+    assert!(restore_context::claim(sid));
+    set_restore_armed(&store, sid, false);
+    assert!(!store.take_restore(sid));
+}
+
+#[test]
 fn rekey_gate_accepts_provider_ids_but_rejects_path_like_input() {
     assert!(valid_session_id("57b38664-9fa4-4b71-a5a2-fe88f70ac1b9"));
     assert!(valid_session_id("thr_0199a213-81c0-7800-8aa1-bbab2a035a53"));
@@ -1270,12 +1288,132 @@ fn approve_plan_later_errs_without_held_sender_and_stand_down_is_calm() {
     let store = make_store();
     let md = "# Plan\n\nBody.\n";
     store.upsert_plan("s1", "/tmp/d", md.to_string(), reparse_sections(md), true, false);
-    assert!(approve_plan_later_inner(&store, &PendingResponses::new(), &ExpectedModes::new(), "s1").is_err());
+    assert!(approve_plan_later_inner(&store, &PendingResponses::new(), &ExpectedModes::new(), "s1").is_none());
     assert_eq!(store.get("s1").unwrap().status, SessionStatus::InReview);
     assert!(BUILD_LATER_STAND_DOWN.starts_with("✅"));
     for needle in ["Do NOT implement", "do not call ExitPlanMode", "from Redline"] {
         assert!(BUILD_LATER_STAND_DOWN.contains(needle), "{needle}");
     }
+}
+
+/// What an approval that reached nobody may have changed: nothing.
+fn assert_nothing_approved(store: &SessionStore, expected_modes: &ExpectedModes) {
+    let session = store.get("s1").unwrap();
+    assert_eq!(session.status, SessionStatus::InReview);
+    assert_eq!(session.attach_state, AttachState::Held, "the caller settles it, and says so");
+    assert!(with_status(store, "accepted").is_empty(), "no answer was accepted");
+    assert_eq!(with_status(store, "resolved"), ["c-001".to_string()].into(), "still to read");
+    let db = store.database();
+    assert!(db.latest_decision_seq("s1", "approval").unwrap().is_none(), "nothing in the ledger");
+    assert_eq!(db.get_run_state("s1"), None, "no build");
+    assert_eq!(expected_modes.take("s1"), Some(SubmissionMode::Ask), "a round still out stays expected");
+}
+
+/// The hold ended a moment after Approve & build took its sender.
+#[test]
+fn approve_and_build_changes_nothing_when_nobody_is_listening() {
+    for sender_taken in [true, false] {
+        let (store, _, _) = answered_round();
+        store.set_attach_state("s1", AttachState::Held);
+        let expected_modes = ExpectedModes::new();
+        expected_modes.set("s1", SubmissionMode::Ask);
+        let (tx, rx) = oneshot::channel();
+        drop(rx);
+        let tx = sender_taken.then_some(tx);
+        assert_eq!(deliver_approval(&store, tx, approval_response("Go."), &expected_modes, "s1"), None);
+        assert_nothing_approved(&store, &expected_modes);
+        // What `nobody_listening` does next: detached, with a reason to show.
+        assert_eq!(store.detach("s1", DetachReason::Lost), DetachReason::Lost);
+        assert_eq!(store.get("s1").unwrap().attach_state, AttachState::Detached);
+    }
+    // The same call with somebody there approves, once the answer is taken.
+    let (store, _, _) = answered_round();
+    let (tx, rx) = oneshot::channel();
+    assert_eq!(deliver_approval(&store, Some(tx), approval_response("Go."), &ExpectedModes::new(), "s1"), Some(1));
+    assert!(rx.blocking_recv().unwrap().build_approval);
+    assert_eq!(store.get("s1").unwrap().status, SessionStatus::Approved);
+}
+
+/// The same for Approve, build later.
+#[test]
+fn approve_later_changes_nothing_when_nobody_is_listening() {
+    let (store, _, _) = answered_round();
+    store.set_attach_state("s1", AttachState::Held);
+    let (pending, expected_modes) = (PendingResponses::new(), ExpectedModes::new());
+    expected_modes.set("s1", SubmissionMode::Ask);
+    let (rx, _token) = pending.register("s1", None).unwrap();
+    drop(rx);
+    assert_eq!(approve_plan_later_inner(&store, &pending, &expected_modes, "s1"), None);
+    assert_nothing_approved(&store, &expected_modes);
+}
+
+/// Codex is told to build before its held Stop is answered, so that call is
+/// only made while the Stop is still there.
+#[test]
+fn a_hold_that_ended_is_not_listening() {
+    let pending = PendingResponses::new();
+    let (rx, token) = pending.register("s1", None).unwrap();
+    assert!(pending.listening("s1", token) && !pending.listening("s1", token + 1));
+    drop(rx);
+    assert!(pending.owns("s1", token), "its entry outlives it for a moment");
+    assert!(!pending.listening("s1", token));
+}
+
+#[test]
+fn archiving_a_held_plan_ends_the_wait_and_keeps_what_was_written() {
+    let (store, _, _) = answered_round();
+    store.set_attach_state("s1", AttachState::Held);
+    let pending = PendingResponses::new();
+    let (rx, _token) = pending.register("s1", None).unwrap();
+    archive_session_inner(&store, &pending, "s1", true).unwrap();
+
+    let told = rx.blocking_recv().expect("the agent is let go").hook_specific_output;
+    assert_eq!(told.permission_decision, "deny");
+    assert_eq!(told.permission_decision_reason, ARCHIVED_STAND_DOWN);
+    assert!(!pending.has("s1"));
+    let row = store.list().remove(0);
+    assert!(row.archived_at.is_some());
+    assert_eq!((row.attach_state, row.detach_reason), (AttachState::Detached, Some(DetachReason::Archived)));
+    assert_eq!(with_status(&store, "resolved"), ["c-001".to_string()].into(), "the answer is still to read");
+
+    // Its agent, in a terminal Redline can't end, sends a version anyway.
+    store.upsert_plan("s1", "/tmp/d", "# Again\n".into(), vec![], false, false);
+    assert!(store.list().remove(0).archived_at.is_some());
+
+    archive_session_inner(&store, &pending, "s1", false).unwrap();
+    assert!(store.list().remove(0).archived_at.is_none());
+    assert!(archive_session_inner(&store, &pending, "nope", true).is_err());
+}
+
+#[test]
+fn archiving_leaves_an_approved_plans_build_alone() {
+    let store = make_store();
+    let md = "# Plan\n\nBody.\n";
+    store.upsert_plan("s1", "/tmp/d", md.to_string(), reparse_sections(md), true, false);
+    approve_by_hand(&store, "s1");
+    archive_session_inner(&store, &PendingResponses::new(), "s1", true).unwrap();
+    let row = store.list().remove(0);
+    assert_eq!((row.attach_state, row.detach_reason), (AttachState::Idle, None));
+}
+
+#[test]
+fn only_the_same_plan_sent_unasked_is_a_repeat() {
+    let store = make_store();
+    let md = "# Plan\n\n## A\n\nSee [the notes](https://example.com/a) for why.\n";
+    let (sections, stamped) = parser::parse_plan_with_sidecars(md);
+    store.upsert_plan("s1", "/tmp/d", stamped.clone(), sections, true, false);
+    let repeat = |md: &str| resends_latest(&store, "s1", &parser::parse_plan_with_sidecars(md).1);
+    assert!(repeat(md), "fresh block ids are not a change");
+    assert!(repeat(&md.replace(" for why", "\nfor why")), "nor is a wrapped line");
+    assert!(!repeat(&md.replace("Plan", "Plan B")));
+    assert!(!repeat(&md.replace("example.com/a", "example.com/b")), "a link the text signature can't see");
+    assert!(!resends_latest(&store, "nobody", md));
+
+    // With a round out, the same plan back is the agent's reply to it.
+    store.add_comment("s1", serde_json::from_value(json!({"type": "feedback", "anchorId": "A", "body": "why?"})).unwrap()).unwrap();
+    assert!(repeat(md), "a mark not sent yet was not answered");
+    store.mark_submitted("s1");
+    assert!(!repeat(md));
 }
 
 #[test]
@@ -2220,7 +2358,7 @@ fn an_approval_by_hand_accepts_every_answer_and_an_automatic_one_accepts_none() 
     let (store, _, _) = answered_round();
     let pending = PendingResponses::new();
     let (_rx, _token) = pending.register("s1", None).unwrap();
-    assert_eq!(approve_plan_later_inner(&store, &pending, &ExpectedModes::new(), "s1"), Ok(1));
+    assert_eq!(approve_plan_later_inner(&store, &pending, &ExpectedModes::new(), "s1"), Some(1));
     assert_eq!(with_status(&store, "accepted"), ["c-001".to_string()].into());
 
     // The Ambient window running out sets the status and nothing else.

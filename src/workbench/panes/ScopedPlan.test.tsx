@@ -20,9 +20,9 @@ it("loads two different plans and binds comment writes to the pane that received
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   const body = { activeId: null } as PlanBodyProps;
-  const chrome = { session: null, planMenu: {} } as Omit<PlanPaneProps, "children">;
+  const chrome = { session: null, planMenu: {} } as Omit<PlanPaneProps, "children" | "summary">;
   try {
-    await act(async () => root.render(<><ScopedPlan sessionId="first" version={null} active={false} body={body} chrome={chrome} onAction={() => {}} /><ScopedPlan sessionId="second" version={null} active={false} body={body} chrome={chrome} onAction={() => {}} /></>));
+    await act(async () => root.render(<><ScopedPlan sessionId="first" summary={null} version={null} active={false} body={body} chrome={chrome} onAction={() => {}} /><ScopedPlan sessionId="second" summary={null} version={null} active={false} body={body} chrome={chrome} onAction={() => {}} /></>));
     expect(host.textContent).toContain("Content first"); expect(host.textContent).toContain("Content second");
     await act(async () => { await calls.bodies.get("first")!.updateComment("comment-1", { body: "first edit" }); });
     await act(async () => { await calls.bodies.get("second")!.deleteComment("comment-2"); });
@@ -38,9 +38,9 @@ it("keeps a joined collaboration editor attached to its own pane when focus move
   const joinedRoom = { config: { sessionId: "remote" } } as PlanBodyProps["joinedRoom"];
   const collaboratorCollab = {} as PlanBodyProps["collaboratorCollab"];
   const body = { activeId: "another-plan", joinedRoom, collaboratorCollab, joinedActive: false } as PlanBodyProps;
-  const chrome = { session: null, planMenu: {} } as Omit<PlanPaneProps, "children">;
+  const chrome = { session: null, planMenu: {} } as Omit<PlanPaneProps, "children" | "summary">;
   try {
-    await act(async () => root.render(<ScopedPlan sessionId="remote" version={null} active={false} body={body} chrome={chrome} onAction={() => {}} />));
+    await act(async () => root.render(<ScopedPlan sessionId="remote" summary={null} version={null} active={false} body={body} chrome={chrome} onAction={() => {}} />));
     expect(calls.bodies.get("remote")).toMatchObject({ joinedRoom, collaboratorCollab, joinedActive: true });
     expect(calls.invoke).not.toHaveBeenCalledWith("get_session", { id: "remote" });
   } finally { await act(async () => root.unmount()); host.remove(); }

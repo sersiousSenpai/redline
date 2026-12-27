@@ -69,6 +69,9 @@ const EXCERPT_CHARS: usize = 240;
 const TRANSCRIPT_WAIT: Duration = Duration::from_secs(2);
 const TRANSCRIPT_POLL: Duration = Duration::from_millis(100);
 const TRANSCRIPT_TAIL_BYTES: u64 = 256 * 1024;
+/// The CLI's notice about a permission prompt comes 6-8 s after the prompt
+/// (measured).
+const LAPSED_NOTICE_MS: i64 = 15_000;
 
 /// What a terminal's agent needs from you. The kind names line up with the
 /// frontend's terminal states (`needs-you`, `your-turn`, `working`); `idle`
@@ -115,6 +118,17 @@ impl TermAttentionState {
 
     fn current(&self, terminal_id: &str) -> Option<Attention> {
         self.map().get(terminal_id).map(|entry| entry.attention.clone())
+    }
+
+    /// Whether this is the CLI's notice about the plan prompt `plan_lapsed`
+    /// quieted: the first permission notice (it names no tool), seconds after.
+    fn is_lapsed_plan_notice(&self, terminal_id: &str, payload: &Value, now: i64) -> bool {
+        text_field(payload, "notification_type") == Some("permission_prompt")
+            && self.map().get(terminal_id).is_some_and(|entry| {
+                entry.attention == Attention::Idle
+                    && now - entry.at < LAPSED_NOTICE_MS
+                    && entry.session_id.as_deref() == text_field(payload, "session_id")
+            })
     }
 
     fn record(&self, entry: TermAttention) {
@@ -303,7 +317,7 @@ pub(crate) fn transcript_target(path: &str, projects: &Path) -> Option<PathBuf> 
         .then(|| parent.join(name))
 }
 
-fn read_tail(path: &Path) -> Option<String> {
+pub(crate) fn read_tail(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
     let start = len.saturating_sub(TRANSCRIPT_TAIL_BYTES);
@@ -354,6 +368,10 @@ fn apply(app: &AppHandle, terminal_id: &str, attention: Attention, session_id: O
 
 /// A Claude Code attention hook's payload (`/v1/term/event`).
 pub fn observe_claude(app: &AppHandle, terminal_id: &str, payload: &Value) {
+    let now = crate::ledger::now_millis();
+    if app.try_state::<TermAttentionState>().is_some_and(|state| state.is_lapsed_plan_notice(terminal_id, payload, now)) {
+        return;
+    }
     let current = app
         .try_state::<TermAttentionState>()
         .and_then(|state| state.current(terminal_id));
@@ -380,6 +398,12 @@ pub fn observe_claude(app: &AppHandle, terminal_id: &str, payload: &Value) {
             }
         });
     }
+}
+
+/// A plan's hold ended with nobody answering it, and its CLI is back at a
+/// prompt of its own. Nothing there needs you: the plan has Reattach.
+pub(crate) fn plan_lapsed(app: &AppHandle, terminal_id: &str, session_id: &str) {
+    apply(app, terminal_id, Attention::Idle, Some(session_id));
 }
 
 /// A Codex Stop that carried no plan: the turn is over and it is your move.
@@ -590,6 +614,21 @@ mod tests {
     const NOTIFICATION_FIXTURE: &str = r#"{"session_id":"8d0c4f61-6c1e-4a59-9a4e-2f6a1d0c9b11","transcript_path":"/Users/u/.claude/projects/-tmp-proj/8d0c4f61-6c1e-4a59-9a4e-2f6a1d0c9b11.jsonl","cwd":"/tmp/proj","prompt_id":"3f1e","scratchpad_dir":"/tmp/s","hook_event_name":"Notification","message":"Claude needs your permission","notification_type":"permission_prompt"}"#;
     /// Captured the same way: the end of a turn.
     const STOP_FIXTURE: &str = r#"{"session_id":"8d0c4f61-6c1e-4a59-9a4e-2f6a1d0c9b11","transcript_path":"/Users/u/.claude/projects/-tmp-proj/8d0c4f61-6c1e-4a59-9a4e-2f6a1d0c9b11.jsonl","cwd":"/tmp/proj","prompt_id":"3f1e","permission_mode":"auto","effort":{"level":"medium"},"hook_event_name":"Stop","stop_hook_active":false,"last_assistant_message":"You prefer red.","background_tasks":[],"session_crons":[],"scratchpad_dir":"/tmp/s"}"#;
+
+    #[test]
+    fn the_notice_about_a_lapsed_plan_prompt_is_not_a_need() {
+        let state = TermAttentionState::default();
+        let payload: Value = serde_json::from_str(NOTIFICATION_FIXTURE).unwrap();
+        let session = payload["session_id"].as_str().map(str::to_string);
+        let set = |attention: Attention| state.record(TermAttention { terminal_id: "t1".into(), attention, session_id: session.clone(), at: 1_000 });
+        set(Attention::Idle);
+        assert!(state.is_lapsed_plan_notice("t1", &payload, 7_800));
+        assert!(!state.is_lapsed_plan_notice("t2", &payload, 7_800));
+        assert!(!state.is_lapsed_plan_notice("t1", &payload, 60_000), "a later one is about something else");
+        // The person typed into it since: whatever it asks now is theirs.
+        set(Attention::Working);
+        assert!(!state.is_lapsed_plan_notice("t1", &payload, 7_800));
+    }
 
     #[test]
     fn measured_payloads_map_to_needs_you_and_your_turn() {

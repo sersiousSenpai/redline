@@ -198,8 +198,8 @@ export interface FrontDoorProps {
   onCancelPending: () => void;
   /** Go watch it: reveal the terminal dock and bring the tile this plan is
    *  running in forward. The pill is the only thing left on this surface that
-   *  knows which terminal that is. */
-  onRevealPending: () => void;
+   *  knows which terminal that is. Null while that terminal isn't live. */
+  onRevealPending: (() => void) | null;
   /** Create a project folder; resolves its absolute path, or null on
    *  failure (the error is surfaced by App as a toast). `kind: "extension"`
    *  additionally seeds the extension-pack scaffold and registers the type;
@@ -1224,19 +1224,20 @@ function FrontDoorView(props: FrontDoorProps) {
           <button
             type="button"
             className="rl-fd-flight-open"
-            onClick={onRevealPending}
+            onClick={onRevealPending ?? undefined}
+            disabled={!onRevealPending}
             // No `title` of its own, deliberately: a tooltip here would mask
             // the wrapper's, and the wrapper's is the prompt — the one thing
             // you might actually want to check. The visible label already
             // says where the click goes.
-            aria-label="Show the terminal this plan is running in"
+            aria-label={onRevealPending ? "Show the terminal this plan is running in" : undefined}
           >
             <WorkingIndicator
               compact
               label="Planning"
               startedAt={pending.startedAt}
             />
-            <span className="rl-fd-detail">in the terminal ↓</span>
+            {onRevealPending && <span className="rl-fd-detail">in the terminal ↓</span>}
           </button>
           <button
             type="button"

@@ -47,8 +47,8 @@ export interface AgentPaneViewProps {
   ctx: PaneContext;
   facts: AgentSessionFacts;
   launches: readonly FlowLaunch[];
-  /** The terminals the layer has reported live; null until it has. */
-  liveTermIds: readonly string[] | null;
+  /** Its terminal is live; null until the layer has reported. */
+  terminalLive: boolean | null;
   termState: AgentPaneProps["termState"];
   /** The plan is a tab of this set and on screen. */
   planOpen: boolean;
@@ -61,29 +61,32 @@ export interface AgentPaneViewProps {
     onOpenPlan: AgentPaneProps["onOpenPlan"];
     onTalk: AgentPaneProps["onTalk"];
     onRetryBuild?: () => void;
-    onRetryReview?: () => void;
+    onResume?: () => void;
     onRetryLaunch?: (terminalId: string) => void;
+    reattach?: AgentPaneProps["reattach"];
   };
 }
 
-/** The Stopped strip's Retry: every stopped strip has one (LAST2). A launch
- *  stopped before its plan types its command again; a plan's own agent
- *  resumes its build, or, in review, takes the plan's Restore. Null for an
- *  agent tab that is not the session's (nothing of its own to retry). */
-export function stoppedRetry({ launch, own, building, terminalId, handlers }: {
+/** The Stopped strip's Retry: every stopped strip has a way on (LAST2). A
+ *  launch stopped before its plan types its command again; a plan's own
+ *  agent resumes its build, or just the conversation. Null for a plan in
+ *  review, whose way back is its Reattach, and for an agent tab that is not
+ *  the session's (nothing of its own to retry). */
+export function stoppedRetry({ launch, own, inReview, building, terminalId, handlers }: {
   launch: Pick<FlowLaunch, "stopped"> | null;
   own: boolean;
+  inReview: boolean;
   building: boolean;
   terminalId: string;
-  handlers: Pick<AgentPaneViewProps["handlers"], "onRetryBuild" | "onRetryReview" | "onRetryLaunch">;
+  handlers: Pick<AgentPaneViewProps["handlers"], "onRetryBuild" | "onResume" | "onRetryLaunch">;
 }): (() => void) | null {
   const relaunch = handlers.onRetryLaunch;
   if (launch?.stopped && relaunch) return () => relaunch(terminalId);
-  if (!own) return null;
-  return (building ? handlers.onRetryBuild : handlers.onRetryReview) ?? null;
+  if (!own || inReview) return null;
+  return (building ? handlers.onRetryBuild : handlers.onResume) ?? null;
 }
 
-export function AgentPaneView({ data, ctx, facts, launches, liveTermIds, termState, planOpen, talking, onCliView, onViewChange, viewChips, handlers }: AgentPaneViewProps) {
+export function AgentPaneView({ data, ctx, facts, launches, terminalLive, termState, planOpen, talking, onCliView, onViewChange, viewChips, handlers }: AgentPaneViewProps) {
   const agentTerminal = data.terminalId;
   const agentSession = data.sessionId;
   const launch = launches.find((l) => l.terminalId === agentTerminal) ?? null;
@@ -91,7 +94,8 @@ export function AgentPaneView({ data, ctx, facts, launches, liveTermIds, termSta
   const ownSummary = own ? facts.summary : null;
   const harness: "claude" | "codex" = launch?.harness ?? ((own ? facts.backend : ownSummary?.backend) === "codex" ? "codex" : "claude");
   const projectPath = launch?.projectPath ?? (own ? facts.projectPath : null);
-  const onRetry = stoppedRetry({ launch, own, building: facts.planState?.kind === "build", terminalId: agentTerminal, handlers });
+  const inReview = ownSummary?.status === "in_review" && !launch?.stopped;
+  const onRetry = stoppedRetry({ launch, own, inReview, building: facts.planState?.kind === "build", terminalId: agentTerminal, handlers });
   return (
     <Suspense fallback={null}>
       <AgentPane
@@ -100,7 +104,8 @@ export function AgentPaneView({ data, ctx, facts, launches, liveTermIds, termSta
         sessionId={agentSession}
         harness={harness}
         visible={ctx.visible}
-        cliAvailable={!liveTermIds || liveTermIds.includes(agentTerminal)}
+        // A CLI view left up holds its place until the layer has reported.
+        cliAvailable={terminalLive ?? data.view === "cli"}
         onCliView={onCliView}
         view={data.view ?? "chat"}
         onViewChange={onViewChange}
@@ -119,6 +124,7 @@ export function AgentPaneView({ data, ctx, facts, launches, liveTermIds, termSta
         onTalk={handlers.onTalk}
         planState={own ? facts.planState : null}
         onRetry={onRetry}
+        reattach={inReview ? handlers.reattach ?? null : null}
         fallbackModel={own ? facts.fallbackModel : null}
         fallbackMode={ownSummary?.status === "in_review" ? "plan" : null}
       />

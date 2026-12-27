@@ -82,7 +82,8 @@ export type WorkbenchAction =
   | { type: "collapseView"; tabId?: string; paneId?: string; key?: SessionKey }
   | { type: "setAgentView"; paneId: string; view: "chat" | "cli"; key?: SessionKey }
   | { type: "extractTerminal"; terminalId: string; title?: string }
-  | { type: "linkConversation"; companionId: string; sessionId: string }
+  /** `quiet`: nobody is in the chat to see its plan open. */
+  | { type: "linkConversation"; companionId: string; sessionId: string; quiet?: boolean }
   | { type: "promoteTerminal"; terminalId: string }
   | { type: "demoteAgent"; paneId: string }
   | { type: "placePane"; paneId: string; targetId: string; edge: PaneDropEdge }
@@ -90,7 +91,9 @@ export type WorkbenchAction =
   | { type: "dockPane"; paneId: string; docked: boolean }
   | { type: "sessionView"; session: string; paneId?: string }
   | { type: "selectSession"; key: SessionKey; defaults?: DefaultsContext }
-  | { type: "rekeySession"; from: SessionKey; to: SessionKey; planTabId?: string; activate?: boolean }
+  /** `quiet`: nobody is there to see the plan arrive, so its Agent tabs
+   *  learn their session and no Plan tab opens beside them. */
+  | { type: "rekeySession"; from: SessionKey; to: SessionKey; planTabId?: string; activate?: boolean; quiet?: boolean }
   | {
       type: "openTab";
       key?: SessionKey;
@@ -951,7 +954,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
         const chat = Object.values(set.panes).find(p => p.kind === "chat" && p.data.source === "companion" && p.data.companionId === action.companionId);
         if (!chat || chat.kind !== "chat") continue;
         next = putSet(next, key, { ...set, panes: { ...set.panes, [chat.id]: { ...chat, data: { ...chat.data, sessionId: action.sessionId } } } });
-        if (!Object.values(set.panes).some(p => p.kind === "plan" && p.data.sessionId === action.sessionId)) next = reduceAction(next, { type: "openTab", key, pane: { kind: "plan", data: { sessionId: action.sessionId, version: null } }, activate: false });
+        if (!action.quiet && !Object.values(set.panes).some(p => p.kind === "plan" && p.data.sessionId === action.sessionId)) next = reduceAction(next, { type: "openTab", key, pane: { kind: "plan", data: { sessionId: action.sessionId, version: null } }, activate: false });
       }
       return joinSessionViews(next);
     }
@@ -1094,7 +1097,7 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
           }
           if (!changed) continue;
           let updated: TabSet = { ...other, panes };
-          if (!Object.values(updated.panes).some((pane) => pane.kind === "plan" && pane.data.sessionId === sessionId)) {
+          if (!action.quiet && !Object.values(updated.panes).some((pane) => pane.kind === "plan" && pane.data.sessionId === sessionId)) {
             const at = agentTabIndex(updated, sessionId);
             const looking = action.activate !== false && k === state.activeKey && at >= 0 && updated.order[at] === updated.activeTabId;
             updated = addTab(updated, { kind: "plan", data: { sessionId, version: null } }, {}, at >= 0 ? at : undefined, looking).set;

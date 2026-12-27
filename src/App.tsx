@@ -65,31 +65,14 @@ import {
   type ProjectChoice,
 } from "./lib/launch";
 import {
-  providerRestoreBlockers,
   deriveReadiness,
   type PreflightStatus,
   type ReadinessInput,
   type ReadinessItem,
   HOOK_SILENCE_MS,
 } from "./lib/readiness";
-import {
-  detachedBannerCopy,
-  resolveRestoreHarness,
-  restoreCopiedNote,
-  restoreStartedNote,
-  type RestoreHarness,
-  type RestorePrep,
-} from "./lib/restoreHarness";
-import {
-  canStartRestore,
-  reduceRestore,
-  restoreDeadlineIn,
-  restoreView,
-  type RestoreAttempt,
-  type RestoreEvent,
-} from "./lib/restoreAttempt";
-import { useAutoResume, type AutoStart } from "./lib/useAutoResume";
-import { useAutoNotice, useResumePills } from "./components/ResumePill";
+import { useReattach } from "./lib/useReattach";
+import { useResumePills } from "./components/ResumePill";
 // The OS notifications and the Dock badge: renders nothing, and nothing in
 // it is on the boot path.
 const AttentionAlerts = lazy(() => import("./components/AttentionAlerts").then(m => ({ default: m.AttentionAlerts })));
@@ -287,7 +270,6 @@ const TombScreen = lazy(() => import("./components/TombScreen").then((m) => ({ d
 // (lib/stageDock).
 import { attentionKinds, reduceLaunches, sidebarActivity, sidebarLaunches, terminalRowKeys, useSessionTerminals, type FlowLaunch, type LaunchEvent, type LaunchProc } from "./lib/sessionTerminals";
 import type { LivePty } from "./lib/terminalWorkspace";
-import { agentLiveness } from "./lib/stillRunning";
 // The comment composer opens on a gesture — a selection's menu — so it rides
 // its own chunk (about 9.5 kB off the boot path), warmed the moment a
 // selection shows that menu.
@@ -298,7 +280,7 @@ import { FlashOverlay } from "./components/FlashOverlay";
 // loaded on the first ⌘K.
 const CommandPalette = lazy(() => import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })));
 import { playInterceptBeep, DEFAULT_SOUND } from "./audio/beep";
-import { buildResumeBuildCommand, buildResumeCommand, codexRestorePrompt, handoffPrompt } from "./lib/resumeCommand";
+import { buildResumeBuildCommand, handoffPrompt } from "./lib/resumeCommand";
 import type { CommandDeps } from "./lib/commands";
 import { isCloseKey, isCloseWindowKey, isDockKey, isNeedsYouKey, isNewPlanKey, isNewTabKey, isPaletteKey, isQuickOpenKey, isRailToggleKey, isReopenTabKey, isSidebarToggleKey, isSnapBackKey, isZoomPaneKey, splitKeyOf, tabCycleKeyOf, tabIndexKeyOf, isSplitAnywhereKey } from "./lib/keymap";
 import { loadDictation } from "./lib/dictationComposer";
@@ -366,11 +348,11 @@ import { beginMeasure, endMeasure } from "./workbench/perf";
 // The workbench (W1): the centre as per-session tab sets of typed panes.
 // `store`, `persist` and the `view` selectors are the boot-path pieces
 // beyond perf: App reads what the active tab shows straight off the state.
-import { createWorkbenchStore, useWorkbench } from "./workbench/store";
+import { byRedline, createWorkbenchStore, useWorkbench } from "./workbench/store";
 import { useRailOpen } from "./workbench/useRailOpen";
 import { bootToHome, migrateToWorkbenchOnce, persistWorkbench, readWorkbench, retireLegacyKeys } from "./workbench/persist";
 import { useDraftPaneSync } from "./workbench/useDraftPaneSync";
-import { captureWorkLaunchOrigin, launchedWorkAction, mintedDraftAction, type WorkLaunchOrigin } from "./workbench/workLaunch";
+import { captureWorkLaunchOrigin, launchedWorkAction, mintedDraftAction, stillAtLaunch, type WorkLaunchOrigin } from "./workbench/workLaunch";
 import { activePanes, doorLands, findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectDrawerCovers, selectFocusedDoorDestination, selectFocusedDoorProject, focusedPane, selectLayoutKey, selectStageView, selectTabCompanion, selectVisibleCompanion, shownPanes, tileOf } from "./workbench/view";
 import { needsYouTerminals, terminalStatus, wallStatus } from "./workbench/status";
 import type { NeedReason } from "./lib/sessionGroups";
@@ -402,6 +384,7 @@ import type { PlanAction } from "./workbench/panes/ScopedPlan";
 const DraftPreview = lazy(() => import("./workbench/panes/DraftPreview"));
 const ScopedPlan = lazy(() => import("./workbench/panes/ScopedPlan").then(m => ({ default: m.ScopedPlan })));
 import type { PlanBodyProps } from "./workbench/panes/plan";
+import type { ReattachActions } from "./components/plan/PlanPane";
 function loadPlanEditor() { return import("./components/PlanEditor"); }
 function loadPlanPane() { return import("./components/plan/PlanPane"); }
 const PlanBody = lazy(() => import("./workbench/panes/plan").then(m => ({ default: m.PlanBody })));
@@ -483,6 +466,7 @@ import { useModelCatalogs } from "./hooks/useModelCatalogs";
 import {
   agentLabelFor,
   defaultChoice as defaultBackendChoice,
+  parseBackend,
   parseChoice as parseBackendChoice,
   type Backend,
   type BackendChoice,
@@ -875,11 +859,6 @@ function App() {
   // launch awaits `"ready"`, and only `"failed"` raises the banner.
   const [daemonState, setDaemonState] = useState<DaemonState>("starting");
   const daemonBound = daemonState !== "failed";
-  // The detached banner's manual dismiss. The detached state itself is
-  // derived from the active session's persisted `attachState` (see below) so
-  // it survives app restarts and background-session detaches; this flag only
-  // hides the banner until the next session switch / plan arrival.
-  const [detachDismissed, setDetachDismissed] = useState<boolean>(false);
   // Most toasts are a bare confirmation string. A few report something the app
   // deliberately declined to do for you and must carry the way to do it, so the
   // state accepts the richer spec too.
@@ -2294,12 +2273,6 @@ function App() {
     });
     return () => void p.then(dropListener);
   }, [openHeldReview]);
-  // Sessions whose approval was rescinded (unapprove_plan) this app session —
-  // their restore prompt carries the "your stand-down is void" sentence so a
-  // resumed claude doesn't obey a stale build-later stand-down in its context.
-  const [rescindedIds, setRescindedIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
   // Document zoom (content font-scale, not webview zoom). Persisted; clamped
   // 0.8–1.6. Driven by the in-pane control and Cmd +/-/0 shortcuts.
   const [docZoom, setDocZoom] = usePersistedState("redline.docZoom", 1);
@@ -2797,6 +2770,9 @@ function App() {
   // Live terminal ids. Null until the dock first reports — an absent report
   // must never read as "the terminal is gone".
   const [liveTermIds, setLiveTermIds] = useState<string[] | null>(null);
+  /** A terminal there is something to open: its own row, button or switch
+   *  shows only then. One whose shell ended keeps its tile and nothing else. */
+  const terminalLive = (id: string | null | undefined) => !!id && !!liveTermIds?.includes(id) && !termStatuses.get(id)?.ended;
   // Its spinners, from the CLIs' own hooks.
   const { working: hookWorking, needs: hookNeeds } = useMemo(
     () => sidebarActivity(sessionTerminals, terminalAttention, flowLaunches),
@@ -2842,7 +2818,7 @@ function App() {
   // Pages in the browser that could not load (BrowserPane reports the count).
   const [browserNeeds, setBrowserNeeds] = useState(0);
   const activeLaunchId = wbLaunchId ? flowLaunches.find((l) => l.launchId === wbLaunchId)?.terminalId ?? null : null;
-  // Each session's "Resuming…" (lib/autoResumeController publishes it).
+  // Each session's "Reattaching…" (lib/reattachController publishes it).
   const resumePillsNow = useResumePills();
   // What the tab strip says about a pane beyond its kind: a plan's own
   // title and version, and its status in the shared vocabulary (the
@@ -2867,7 +2843,7 @@ function App() {
     const summary = summaries.find((x) => x.sessionId === pane.data.sessionId);
     const key = `plan:${pane.data.sessionId}`;
     const version = summary?.revisions.length ? latestDisplayVersion(summary.revisions, summary.latestVersion) : null;
-    // A resume running reads as work and a failed one as needing you, ahead
+    // A reattach running reads as work and a failed one as needing you, ahead
     // of what the dead terminal last said (lib/autoResume's `resumePill`).
     const resume = resumePillsNow.get(pane.data.sessionId);
     return {
@@ -3244,8 +3220,15 @@ function App() {
   // Resume (a tile's ▾, on an agent terminal whose CLI is no longer
   // running): the same conversation in a fresh terminal, bound to the
   // session before the CLI starts, as a restore is, and shown.
+  const reattachRef = useRef<ReturnType<typeof useReattach> | null>(null);
   const resumeCliSession = async (sessionId: string, projectPath: string | null) => {
     if (!/^[\w.-]+$/.test(sessionId)) return;
+    // It may have been picked up in another terminal since.
+    const free = await reattachRef.current?.((c) => c.free(sessionId));
+    if (!free?.ok) {
+      if (free) setToast(free.why, 8000);
+      return;
+    }
     const id = await openTerminal(projectPath);
     if (!id) {
       setToast("Couldn't open a terminal to resume in", 6000);
@@ -4232,8 +4215,11 @@ function App() {
       await invoke("archive_session", { sessionId: id, archived });
       await refreshSummaries();
       // Archived, it leaves the strip it was a tab of (D29); its own set
-      // goes the way it always went.
-      if (archived) wb.dispatch({ type: "dropSessionPanes", sessionIds: [id] });
+      // goes the way it always went. Its wait is over, so its terminal ends.
+      if (archived) {
+        byRedline("it was archived", () => wb.dispatch({ type: "dropSessionPanes", sessionIds: [id] }));
+        void reattachRef.current?.((c) => c.archived(id));
+      }
       if (archived && id === activeId && wb.getState().activeKey === planKey(id)) { setActiveId(null); setSession(null); }
     } catch (error) { setToast(String(error), 6000); }
   }
@@ -4248,15 +4234,13 @@ function App() {
       console.error("delete_session failed", err);
       return;
     }
-    const list = await refreshSummaries();
+    await refreshSummaries();
     // Its tabs in other sets close (D29). Standing in its own set, the
-    // stage goes Home and the next session opens there, as a tab.
-    wb.dispatch({ type: "dropSessionPanes", sessionIds: [id] });
+    // stage goes Home; no other plan opens in its place.
+    byRedline("it was deleted", () => wb.dispatch({ type: "dropSessionPanes", sessionIds: [id] }));
     if (id === activeId && wb.getState().activeKey === planKey(id)) {
-      const next = list[0]?.sessionId ?? null;
       setActiveId(null);
-      if (next) setActiveId(next);
-      else setSession(null);
+      setSession(null);
     }
     // Sweep the session's crash-recovery Y.Docs from IndexedDB. Dynamic
     // import: the yjs graph stays in the lazy PlanEditor chunk. Runs after
@@ -4350,18 +4334,15 @@ function App() {
       // read. Opening Redline is nearly always "I want to build something",
       // and the plans are one click away in the sidebar either way.
       //
-      // One carve-out: a session still HELD is Claude literally paused mid-
-      // run waiting on your verdict. Burying that behind a prompt box would
-      // leave an agent blocked with nothing on screen saying so, so a held
-      // plan still claims the plate. The backend picks it from the same list
-      // it returned, so the routing target is always in the list it routes
-      // within.
-      // A reload keeps the set it was on (`wbReload`): no held plan and no
-      // landing moves it; its own session loads.
-      const held = wbReload ? sessionIdOf(wb.getState().activeKey) : boot?.heldSessionId ?? null;
-      if (!wbReload) setActiveId(held);
-      await loadSession(held);
-      if (held) markOnce("rl:session-ready");
+      // A plan that arrived while the window was still coming up doesn't
+      // open itself either: its row is marked, and "need you" counts it.
+      // A reload keeps the set it was on (`wbReload`): no landing moves it;
+      // its own session loads.
+      const own = wbReload ? sessionIdOf(wb.getState().activeKey) : null;
+      if (!wbReload) setActiveId(null);
+      if (!wbReload && boot?.heldSessionId) setUnseenPlanIds(new Set([boot.heldSessionId]));
+      await loadSession(own);
+      if (own) markOnce("rl:session-ready");
       // Landing: "last" (default) keeps the persisted surface — today's
       // behavior. A fixed or per-project landing overrides it; a landing on
       // a disabled surface falls back to the document. Inside a harness the
@@ -4434,14 +4415,6 @@ function App() {
       const arrivingLaunch = payload.launchId ? launchedPlansRef.current.get(payload.launchId) ?? null : null;
       if (payload.launchId) launchedPlansRef.current.delete(payload.launchId);
       const graduated = isGraduation(arrivingLaunch, payload);
-      // A restore landed. Completed off the EVENT, not off a session-id match:
-      // `restored` is set only for a re-presentation the daemon rebound to a
-      // plan it was holding, and there is at most one restore in flight
-      // app-wide — so the attempt closes even when claude came back under a
-      // rekeyed live session id and the sentinel is what tied the two together.
-      setRestoreAttempt((a) =>
-        reduceRestore(a, { type: "plan-received", restored: payload.restored }),
-      );
       // Attention cue: a plan was just intercepted. Fire on *every* intercept,
       // regardless of which session it targets or whether we're focused.
       if (flashEnabledRef.current) {
@@ -4456,35 +4429,21 @@ function App() {
         next.delete(payload.sessionId);
         return next;
       });
-      if (payload.sessionId === activeId) {
-        // A fresh plan means Claude is waiting again — re-arm the banner for
-        // any future detach (the derived state clears via attachState=held).
-        setDetachDismissed(false);
-      }
-      void refreshSummaries().then((list) => {
-        // Restore landed: drafts from before the detach were carried onto the
-        // re-presented revision. Nudge — the user's next move is theirs.
-        if (payload.restored) {
-          const pending =
-            list.find((s) => s.sessionId === payload.sessionId)
-              ?.pendingCount ?? 0;
-          if (pending > 0) {
-            setToast(
-              `${pending} pending comment${pending === 1 ? "" : "s"} carried over — Send to ${
-                resolveRestoreHarness({
-                  backend: list.find((s) => s.sessionId === payload.sessionId)
-                    ?.backend,
-                }).label
-              } when ready`,
-            );
-          }
-        }
-        // Where a new plan lands is one rule (`arrivalFocus`): it takes focus
-        // unless you are in the middle of something else — writing, or
-        // reading another plan, a file or an older version of this one.
-        // (A new version of the plan already selected lands in place.)
+      void refreshSummaries().then((list) => byRedline("its plan arrived", () => {
+        // Where a plan lands is one rule (`arrivalFocus`): it comes on screen
+        // for someone still where they launched it, in place for someone
+        // viewing it, and for everyone else it is a notice and a mark on its
+        // row — no tab opens. Read off the workbench as it is NOW: its tab
+        // may have been closed since the event.
         // Taking focus never opens the discussion pane or dock, nor the door
         // or its card, and never closes them: they stay as the user left them.
+        const wbNow = wb.getState();
+        const view = selectStageView(wbNow);
+        const viewing = payload.sessionId === view.activeId;
+        // A new version is not a new plan: closed, it stays closed.
+        const isNew = payload.isNewSession || payload.threadStart;
+        const here = isNew && stillAtLaunch(wbNow, { origin: arrivingLaunch?.from, launchId: payload.launchId, terminalId: payload.terminalId ?? arrivingLaunch?.terminalId });
+        const mark = () => setUnseenPlanIds((prev) => (prev.has(payload.sessionId) ? prev : new Set(prev).add(payload.sessionId)));
         const focusIntercepted = () => {
           setActiveId(payload.sessionId);
           // Land on the clean latest. Someone parked on an older version
@@ -4515,17 +4474,16 @@ function App() {
         // quietly, the plan's set gets its Plan tab without being selected
         // (D1's "elsewhere"), and the row's pulse carries the news.
         const launchDoor = !!payload.launchId && doorLaunchTabRef.current?.launchId === payload.launchId ? doorLaunchTabRef.current : null;
-        const wbNow = wb.getState();
         // The launch's own set (its Agent tab, and the door it came through):
         // it becomes the plan's set, the door its Plan tab (D1: selected
-        // when the user is on it, inserted quietly when not).
+        // when the user is on it). With nobody there, no other set gets one.
         const launchSetKey = payload.launchId ? launchKey(payload.launchId) : null;
         const launchSet = launchSetKey && wbNow.sets[launchSetKey] ? launchSetKey : null;
         const ownLaunch = !!launchSet && wbNow.activeKey === launchSet;
         const ownDoorTab = !!launchDoor && launchDoor.key === wbNow.activeKey && wbNow.sets[launchDoor.key]?.activeTabId === launchDoor.tabId;
         if (launchSet) {
           doorLaunchTabRef.current = null;
-          wb.dispatch({ type: "rekeySession", from: launchSet, to: planKey(payload.sessionId), activate: !writingNow(document.activeElement, typedAtRef.current, Date.now()) });
+          wb.dispatch({ type: "rekeySession", from: launchSet, to: planKey(payload.sessionId), quiet: !here, activate: !writingNow(document.activeElement, typedAtRef.current, Date.now()) });
         } else if (launchDoor && !ownDoorTab) {
           retireDoorLaunchTab(payload.launchId);
           wb.dispatch({ type: "ensureDefaults", key: planKey(payload.sessionId) });
@@ -4534,29 +4492,31 @@ function App() {
         const title = list.find((item) => item.sessionId === payload.sessionId)?.planTitle ?? null;
         if (graduated && arrivingLaunch?.chatId) {
           const chatId = arrivingLaunch.chatId;
-          wb.dispatch({ type: "linkConversation", companionId: chatId, sessionId: payload.sessionId });
           const title = list.find(item => item.sessionId === payload.sessionId)?.planTitle ?? "Plan";
           setChatReceipts(previous => ({ ...previous, [chatId]: { ...previous[chatId], instruction: previous[chatId]?.instruction ?? "", status: "done", launchId: payload.launchId ?? undefined, sessionId: payload.sessionId, title } }));
           // The chat turns into its plan in place only while you sit idle
           // in it: the agent picks the moment, minutes later.
-          const current = activePanes(wb.getState());
-          const ownChatLaunch = current.panes.some(pane => pane.kind === "chat" && pane.data.source === "companion" && pane.data.companionId === chatId);
-          if (arrivalFocus({ activeId, sessionId: payload.sessionId, surface: stageSurfaceRef.current, plateMode: plateModeRef.current, writing, ownChatLaunch }) === "focus" && ownChatLaunch) {
+          const ownChatLaunch = activePanes(wb.getState()).panes.some(pane => pane.kind === "chat" && pane.data.source === "companion" && pane.data.companionId === chatId);
+          wb.dispatch({ type: "linkConversation", companionId: chatId, sessionId: payload.sessionId, quiet: !ownChatLaunch });
+          if (ownChatLaunch && !writing) {
             selectSurfaceRef.current("document");
             focusIntercepted();
             if (window.innerWidth >= 1100) { holdRailPlan(payload.sessionId); setNarrowOpen(NONE_OPENED); }
           } else {
+            mark();
             notice("Your chat became a plan", "Open");
           }
           return;
         }
-        // A new version of the plan already selected is news of its own.
-        const revision = payload.sessionId === activeId;
+        // A new version of a plan is news of its own.
+        const revision = viewing || !isNew;
         const focus = arrivalFocus({
-          activeId,
+          activeId: view.activeId,
           sessionId: payload.sessionId,
-          surface: stageSurfaceRef.current,
-          plateMode: plateModeRef.current,
+          here,
+          unchanged: payload.unchanged,
+          surface: view.surface,
+          plateMode: plateFace(view, view.activeId),
           viewedVersion: viewedVersionRef.current,
           awaited,
           writing,
@@ -4569,6 +4529,10 @@ function App() {
             choosing: hasChildOverlay(),
           }, payload.launchId, Date.now()),
         });
+        if (focus === "none") {
+          if (viewing) void loadSession(payload.sessionId);
+          return;
+        }
         if (focus === "handoff") {
           // The plan you launched with ⏎ from the door you are still in: that
           // was the gesture, and this is what it asked for. The door hands
@@ -4594,8 +4558,12 @@ function App() {
           }
           // The plan itself, as a tab of the set on screen (D29): its Plan
           // tab comes forward, beside the launch's Agent tab when that is
-          // here (rekeySession put it there).
-          focusIntercepted();
+          // here (rekeySession put it there). The plan being viewed is
+          // already open: only its version moves.
+          if (viewing) {
+            setViewedVersionNumber(null);
+            void loadSession(payload.sessionId);
+          } else focusIntercepted();
           announceDoor(arrivalMessage(title, revision));
           return;
         }
@@ -4604,29 +4572,25 @@ function App() {
           // come back to — a Plan tab in this set, behind the surface you
           // chose, which is not yanked away (D29); the notice's Review
           // brings it forward.
-          wb.dispatch({ type: "openInActive", pane: { kind: "plan", data: { sessionId: payload.sessionId, version: null } }, activate: false });
+          if (!viewing) wb.dispatch({ type: "openInActive", pane: { kind: "plan", data: { sessionId: payload.sessionId, version: null } }, activate: false });
           setViewedVersionNumber(null);
           void loadSession(payload.sessionId);
           notice(arrivalMessage(title, revision), "Review");
           return;
         }
-        // flash — you are in the middle of something else. Nothing moves:
+        // flash — you are somewhere else, or in the middle of something.
+        // Nothing moves and no tab opens:
         // the row pulses until it is opened (and glows once), and the notice
         // offers the switch we declined. The pill wears nothing for it: the
         // row and the notice already say it, and the plan is first under
         // Plans the next time the door opens. A new version of the plan
         // already selected is not a new row: its data refreshes under the
         // version you are on, and the row only glows.
-        if (revision) void loadSession(payload.sessionId);
-        else setUnseenPlanIds((prev) => {
-          if (prev.has(payload.sessionId)) return prev;
-          const next = new Set(prev);
-          next.add(payload.sessionId);
-          return next;
-        });
+        if (viewing) void loadSession(payload.sessionId);
+        else mark();
         setArrivalGlow({ sessionId: payload.sessionId, nonce: Date.now() });
         notice(arrivalMessage(title, revision), "Open");
-      });
+      }));
       if (
         payload.sessionId === activeId &&
         (payload.resolutionParseError ||
@@ -4811,7 +4775,6 @@ function App() {
       void loadSession(activeId);
       setWarning(null);
       setAskModeViolation(false);
-      setDetachDismissed(false);
       // Landing on the session is what "seen" means — drop its pulse.
       setUnseenPlanIds((prev) => {
         if (!prev.has(activeId)) return prev;
@@ -5735,130 +5698,11 @@ function App() {
   // Detached is *derived* from the active session's persisted attach state —
   // the backend records detachment (drop-guard, failed submit, startup sweep
   // for POSTs orphaned by a restart), so this survives restarts and detaches
-  // that fire while another session is in the foreground. `detachDismissed`
-  // only mutes the banner; the disabled submit/approve gating stays.
-  const activeDetached =
+  // that fire while another session is in the foreground. The plan's own pane
+  // shows it (components/plan/PlanPane), and Reattach is its one way back.
+  const detached =
     summaries.find((s) => s.sessionId === activeId)?.attachState ===
     "detached";
-  const detached = activeDetached && !detachDismissed;
-  // A restore in flight — a RECORD, not a flag, and a state machine rather
-  // than a pile of setState calls. Every rule that matters about it is a rule
-  // about ORDER (a stale handoff failure landing after a retry; a summary
-  // refresh beating the event that already closed it), so the whole lifecycle
-  // lives in `lib/restoreAttempt` where order can be pinned by a test.
-  const [restoreAttempt, setRestoreAttempt] = useState<RestoreAttempt | null>(
-    null,
-  );
-  const onRestore = (ev: RestoreEvent) =>
-    setRestoreAttempt((a) => reduceRestore(a, ev));
-  const {
-    attempt: attemptHere,
-    restoring,
-    failure: restoreFailure,
-  } = restoreView(restoreAttempt, activeId);
-  // A stuck attempt would leave the reviewer watching a status line forever, so
-  // it expires — into a VISIBLE failure rather than back into the original
-  // banner. Silently reverting is indistinguishable from never having clicked,
-  // which is how one quietly-dead restore became three live claudes.
-  useEffect(() => {
-    if (!restoreAttempt || restoreAttempt.phase === "failed") return;
-    // Reattached: the restore landed. (`plan-received` closes it too, and
-    // usually first — this is the backstop for a summary refresh that wins.)
-    const state =
-      summaries.find((sx) => sx.sessionId === restoreAttempt.sessionId)
-        ?.attachState ?? null;
-    const settled = reduceRestore(restoreAttempt, {
-      type: "attach-state",
-      sessionId: restoreAttempt.sessionId,
-      state,
-    });
-    if (settled !== restoreAttempt) {
-      // Through the reducer, not the value read here: a step taken since
-      // this render (the terminal dispatched) must not be written over.
-      onRestore({ type: "attach-state", sessionId: restoreAttempt.sessionId, state });
-      return;
-    }
-    const timer = window.setTimeout(
-      () =>
-        onRestore({
-          type: "timeout",
-          error:
-            "The reopened session hasn't answered in two minutes. It may " +
-            "still be thinking — or it may have stopped at a prompt.",
-        }),
-      restoreDeadlineIn(restoreAttempt, Date.now()),
-    );
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [restoreAttempt, summaries]);
-
-  // A legacy row — no `sessions.backend`, because it predates the column or its
-  // hook never sent a provider — cannot be restored until someone says which
-  // harness holds the conversation. The id proves nothing: current Codex issues
-  // UUID session ids indistinguishable from Claude's, so sniffing the shape
-  // would be a coin flip dressed as a decision. So the banner asks. Keyed by
-  // session, because two legacy reviews must not inherit each other's pick.
-  const [harnessChoices, setHarnessChoices] = useState<
-    Record<string, RestoreHarness>
-  >({});
-
-  // The harness this detached review restores on. ONE derivation, read by the
-  // banner, the embedded-terminal restore and the clipboard fallback alike —
-  // the three cannot disagree about which binary resumes the conversation.
-  const restoreDecision = useMemo(
-    () =>
-      resolveRestoreHarness({
-        backend: session?.backend,
-        choice: activeId ? harnessChoices[activeId] : null,
-      }),
-    [session?.backend, activeId, harnessChoices],
-  );
-  // The same derivation for any session: the automatic resume restores one
-  // that may not be on screen. The one on screen reads the memo above.
-  const restoreDecisionFor = (s: { sessionId: string; backend?: string | null }) =>
-    s.sessionId === activeId
-      ? restoreDecision
-      : resolveRestoreHarness({ backend: s.backend, choice: harnessChoices[s.sessionId] });
-
-  // What stands between this review and its plan coming back. Derived, never
-  // stored: `applyReadinessFix` re-probes, the answer lands in `preflight`, and
-  // the row clears itself without the reviewer re-clicking anything. Shown in
-  // the banner BEFORE the click, because a restore that can't return the plan
-  // spends a terminal, dismisses the banner, and leaves nothing to show for it.
-  const detachedCopy = useMemo(
-    () => detachedBannerCopy(restoreDecision),
-    [restoreDecision],
-  );
-
-  // What the banner says while a restore is in flight. Same copy the toast used
-  // to carry, from the same place — `restoreHarness` owns every reviewer-facing
-  // sentence about a restore so the two paths cannot drift. `history` is only
-  // known once `prepare_restore` has answered, and `unchecked` is the honest
-  // reading before then: nobody has looked yet.
-  const restoreStatus = restoring
-    ? restoreStartedNote(restoreDecision, {
-        cwd: null,
-        relocated: false,
-        primed: false,
-        history: attemptHere?.history ?? "unchecked",
-      }).message
-    : null;
-
-  const [restoreHealth, setRestoreHealth] = useState<{ backend: Backend; preflight: PreflightStatus; codexHook: boolean } | null>(null);
-  useEffect(() => {
-    if (!detached) return;
-    let alive = true;
-    void integrationHealth.ensure({ backend: restoreDecision.harness, extension: false }).then((health) => {
-      if (alive) setRestoreHealth({ backend: restoreDecision.harness, preflight: health.preflight, codexHook: health.codexHook?.installed ?? false });
-    }).catch(() => {});
-    return () => { alive = false; };
-  }, [detached, restoreDecision.harness, preflight]);
-  const restoreBlockers = useMemo(
-    () => restoreHealth?.backend === restoreDecision.harness
-      ? providerRestoreBlockers(restoreDecision.harness, restoreHealth.preflight, restoreHealth.codexHook)
-      : [],
-    [restoreDecision.harness, restoreHealth],
-  );
   // `waiting` shows the "Claude is working" indicators and gates the
   // submit/approve buttons — true from "Send to Claude Code" until that
   // session's next plan arrives. See isClaudeWorking for the exact rules
@@ -5879,8 +5723,8 @@ function App() {
     waiting &&
     submittedComments.every((c) => c.type === "question" && !c.actionable);
   // A detached plan is no longer held by Claude — Approve / Continue Revising
-  // would no-op against a dead channel, so disable them until the session is
-  // restored (which clears `detached` on the next plan-received POST).
+  // would no-op against a dead channel, so Reattach takes their place until
+  // the plan is back (which clears `detached` on the next plan-received POST).
   const canSubmit = pendingComments.length > 0 && !detached;
   const canApprove = !!session && session.status !== "approved" && !detached;
   // `building` or `landed`; anything else the cut run feature left reads as
@@ -6110,6 +5954,14 @@ function App() {
     },
   });
 
+  // The wait ended under the press: nothing was sent, and the backend already
+  // recorded the plan as detached. Its words say so; the fresh summaries put
+  // Reattach where the button was.
+  const toldNobodyIsWaiting = (err: unknown) => {
+    setToast(String(err).replace(/^Error: /, ""), 8000);
+    void refreshSummaries();
+  };
+
   const submitReview = async () => {
     if (!session || busy) return;
     setBusy(true);
@@ -6133,12 +5985,8 @@ function App() {
       setAwaitingSessions((prev) => new Set(prev).add(session.sessionId));
     } catch (err) {
       console.error("submit_review failed", err);
-      // The backend persisted attachState=detached on this failure — pull the
-      // fresh summaries so the derived banner/gating pick it up.
-      if (isDetachError(err)) {
-        setDetachDismissed(false);
-        void refreshSummaries();
-      } else alert(`Submit failed: ${err}`);
+      if (isDetachError(err)) toldNobodyIsWaiting(err);
+      else alert(`Submit failed: ${err}`);
     } finally {
       setBusy(false);
     }
@@ -6154,17 +6002,15 @@ function App() {
       setToast("Plan approved — building", 3500);
     } catch (err) {
       console.error("approve_plan failed", err);
-      if (isDetachError(err)) {
-        setDetachDismissed(false);
-        void refreshSummaries();
-      } else alert(`Approve failed: ${err}`);
+      if (isDetachError(err)) toldNobodyIsWaiting(err);
+      else alert(`Approve failed: ${err}`);
     } finally {
       setBusy(false);
     }
   };
 
   // "Approve, build later": approved, the agent stands down in plan mode, and
-  // the plan waits here as "approved · not built" with Build and Reopen.
+  // the plan waits here as "approved · not built" with Build and Undo approval.
   const approvePlanLater = async () => {
     if (!session || busy) return;
     setBusy(true);
@@ -6174,10 +6020,8 @@ function App() {
       void refreshSummaries();
     } catch (err) {
       console.error("approve_plan_later failed", err);
-      if (isDetachError(err)) {
-        setDetachDismissed(false);
-        void refreshSummaries();
-      } else setToast(`Approve failed: ${err}`, null);
+      if (isDetachError(err)) toldNobodyIsWaiting(err);
+      else setToast(`Approve failed: ${err}`, null);
     } finally {
       setBusy(false);
     }
@@ -6187,7 +6031,7 @@ function App() {
   // session in a building mode) or a hand-off to the other harness, which
   // reads the approved plan from a file. Cursor/Antigravity are not offered
   // (their non-plan flags are unverified).
-  const planHarness: Backend = restoreDecision.harness;
+  const planHarness: Backend = parseBackend(session?.backend);
   const buildTargets = useMemo(() => {
     if (session?.status !== "approved") return [];
     const targets: { id: string; label: string; detail?: string }[] = [];
@@ -6207,6 +6051,13 @@ function App() {
     setBusy(true);
     try {
       if (targetId === "same") {
+        // The agent that planned it can still be open in its terminal, and
+        // resuming beside it would run one conversation twice.
+        const free = await reattach((c) => c.free(sessionId));
+        if (!free?.ok) {
+          if (free) setToast(free.why, 8000);
+          return;
+        }
         const health = await integrationHealth
           .ensure({ backend: planHarness, extension: false, projectPath })
           .catch(() => null);
@@ -6226,7 +6077,8 @@ function App() {
           effort: session.effort,
         }, projectPath)}\r`;
         suppressTerminalRevealFocus();
-        const id = await openTerminal(projectPath, true);
+        // Back in the terminal its agent just left, or a new one.
+        const id = free.terminalId ?? await openTerminal(projectPath, true);
         if (!id) {
           setToast("Couldn't open a terminal to build in", 6000);
           return;
@@ -6236,7 +6088,7 @@ function App() {
         // terminal the moment it exists.
         bindSessionTerminals([{ sessionId, terminalId: id }]);
         void import("./components/agent/convo/api").then((api) => api.convoPrebind(id, sessionId)).catch(() => {});
-        const delivery = await deliverToTerminal(tauriHandoffDeps, id, [{ stage: "launch", data: cmd }]);
+        const delivery = await deliverToTerminal(tauriHandoffDeps, id, [{ stage: "launch", data: free.terminalId ? `\x15${cmd}` : cmd }]);
         if (!delivery.ok) {
           setToast(`Couldn't start the build (${delivery.stage}): ${delivery.reason}`, 6000);
           return;
@@ -6275,33 +6127,18 @@ function App() {
     }
   };
 
-  // Reopen for review: rescind the approval, then restore the session so the
-  // plan comes back held, in review, with its comments — the stand-down it
-  // was given is declared void in the restore trigger.
+  // Undo approval: back to review, detached (ledger supersession is the
+  // backend's), then Reattach, so the plan comes back held with its comments.
+  // `undone` is what tells its agent that the stand-down it was given is void.
   const reopenApproved = async () => {
     if (!session) return;
-    if (await unapproveSession(session.sessionId)) await restorePlanSessionWith({ rescinded: true });
-  };
-
-  // B3: rescind the approval — back to review, detached, ledger supersession
-  // backend-side. The rescinded set feeds the restore prompt's "your
-  // stand-down is void" sentence.
-  const unapproveSession = async (sessionId: string): Promise<boolean> => {
+    const { sessionId } = session;
     try {
       await invoke("unapprove_plan", { sessionId });
-      setRescindedIds((prev) => {
-        const next = new Set(prev);
-        next.add(sessionId);
-        return next;
-      });
-      void refreshSummaries();
-      setToast(
-        "Approval rescinded — the session is back in review. Restore reattaches it.", 7000,
-      );
-      return true;
+      await refreshSummaries();
+      void reattach((c) => c.press(sessionId, { undone: true }));
     } catch (err) {
-      setToast(`Un-approve failed: ${err}`, 6000);
-      return false;
+      setToast(`Couldn't undo the approval: ${err}`, 6000);
     }
   };
 
@@ -6311,33 +6148,17 @@ function App() {
   // that let a failed delivery render as success. The failure toast is
   // persistent (Dismiss, never a timer): a spawn timeout surfaces at +15s,
   // after the user has already looked away — an 8s auto-dismiss is how these
-  // failures kept escaping diagnosis. With a sessionId the handoff also
-  // journals its breadcrumbs (handoff_spawned/…/handoff_failed).
+  // failures kept escaping diagnosis.
   const typeIntoTerminal = (
     id: string,
     data: string,
     failNote: string,
-    sessionId?: string | null,
     /** Set when `id` is a shell that just spawned: hold the write until it has
      *  drawn its prompt, so the command is echoed once rather than twice. See
      *  `SHELL_PROMPT`. Costs no wall-clock — a shell mid-rc could not have run
      *  the command yet either way. */
     freshShell?: boolean,
-    /** Take the failure instead of the toast. Set by callers that already own
-     *  a place to say it — the restore banner, which has to move to its
-     *  `failed` phase rather than leave a status line spinning behind a toast
-     *  the reviewer dismissed. */
-    onFailure?: (stage: string, reason: string) => void,
   ) => {
-    const journal = (stage: string, detail?: string) => {
-      if (!sessionId) return;
-      void invoke("record_handoff_event", {
-        sessionId,
-        stage,
-        detail: detail ?? null,
-      }).catch(() => {});
-    };
-    const deps = sessionId ? { ...tauriHandoffDeps, journal } : tauriHandoffDeps;
     const step: HandoffStep = freshShell
       ? {
           stage: "launch",
@@ -6349,13 +6170,8 @@ function App() {
           fallbackSettleMs: 0,
         }
       : { stage: "launch", data };
-    void deliverToTerminal(deps, id, [step]).then((r) => {
+    void deliverToTerminal(tauriHandoffDeps, id, [step]).then((r) => {
       if (!r.ok) {
-        journal("handoff_failed", `${r.stage}: ${r.reason}`);
-        if (onFailure) {
-          onFailure(r.stage, r.reason);
-          return;
-        }
         setToast({
           message: `${failNote} (${r.stage}): ${r.reason}`,
           action: { label: "Dismiss", onAction: () => setToast(null) },
@@ -6364,255 +6180,30 @@ function App() {
     });
   };
 
-  // Ask the backend where this conversation actually lives — and, for Claude,
-  // whether it lives anywhere at all. Never throws the restore away on failure:
-  // the plan's project path is the guess this used to make unconditionally, so
-  // falling back to it is a return to the old behaviour rather than a dead end.
-  //
-  // The fallback claims `unchecked`, not `available`. Preparation failing is
-  // precisely the case where we have no answer about the transcript, and the
-  // one thing `history` must never do is manufacture one — `missing` is spent
-  // on a real warning ("resuming as a fresh conversation") that would be a lie
-  // here, and `available` would suppress that warning when it was deserved.
-  const resolveResumeCwd = async (
-    sessionId: string,
-    projectPath: string | null | undefined,
-    backend: string | null | undefined,
-  ): Promise<RestorePrep> => {
-    const fallback: RestorePrep = {
-      cwd: projectPath || null,
-      history: "unchecked",
-      relocated: false,
-      primed: false,
-    };
-    try {
-      const r = await invoke<RestorePrep>("prepare_restore", {
-        sessionId,
-        projectPath: projectPath || null,
-        // Load-bearing: the Claude arm reads `~/.claude` for a transcript, a
-        // startup cwd and a plan file to prime. A Codex thread has none of the
-        // three, so running it would spend the lookups to arrive at "missing"
-        // — and then tell a Codex reviewer their session has no transcript.
-        backend: backend || null,
-      });
-      return r ?? fallback;
-    } catch {
-      return fallback;
-    }
-  };
-
-  // Refuse a restore that cannot return the plan, and say what's in the way.
-  // The banner already renders these rows with their fix buttons; this is the
-  // click-time backstop for the gap between a stale probe and the button state.
-  const checkRestoreHealth = async (harness: RestoreHarness = restoreDecision.harness): Promise<PreflightStatus | null> => {
-    try {
-      const health = await integrationHealth.refresh({ backend: harness, extension: false });
-      setRestoreHealth({ backend: harness, preflight: health.preflight, codexHook: health.codexHook?.installed ?? false });
-      const [first] = providerRestoreBlockers(harness, health.preflight, health.codexHook?.installed);
-      if (first) { setToast(`${first.label} — restore can't bring the plan back until that's fixed.`); return null; }
-      return health.preflight;
-    } catch (error) { setToast(`Could not check the planning provider: ${error}`); return null; }
-  };
-
-  /** Bring a restore's terminal on screen, on request.
-   *
-   *  Promotes the EXISTING background terminal into the focused tile — never a
-   *  second terminal and never a second resume, which is the whole reason the
-   *  attempt record carries its id. Focus is deliberately not suppressed here
-   *  (unlike an automatic reveal): the reviewer asked to go there. */
+  /** Bring a session's own terminal on screen, on request: never a second
+   *  one. */
   const showRawTerminal = async (terminalId: string | null) => {
     if (!terminalId) return;
     await ensureTerminalReady();
     showTerminal(terminalId, false, "cli");
   };
 
-  // One-click recovery for a detached plan: resume the exact conversation that
-  // wrote it, with a compact control event that re-establishes the held
-  // ExitPlanMode. Because the resumed session keeps the same session_id, its
-  // POST reattaches to this review — comments, revisions and reopen history
-  // intact (no phantom new review).
-  //
-  // The terminal it runs in is BACKGROUND. Restoring is machinery, not a place
-  // to work: the old path yanked the dock open and put the reviewer in front of
-  // a resumed session replaying its own control messages, which is exactly the
-  // raw replay this rework exists to stop presenting as conversation. The
-  // banner they are already reading becomes the progress surface, and
-  // "Show raw terminal" is there for when they want the machinery.
-  // `rescinded` is passed by Reopen, which rescinds and restores in one
-  // gesture — before `rescindedIds` has re-rendered into this closure.
-  //
-  // `target` is the automatic resume's (lib/useAutoResume): a session that is
-  // not necessarily the one on screen, read off its summary. A click restores
-  // the session on screen. Either way the same body runs, so the one-at-a-time
-  // rule and every step below hold for both. Says whether it started.
-  const restorePlanSession = () => restorePlanSessionWith({});
-  // The ref covers the awaits before the attempt is recorded: a click and the
-  // automatic timer landing together must not both get past the check below.
-  const restoreBusyRef = useRef(false);
-  const restorePlanSessionWith = async (opts: { rescinded?: boolean; target?: SessionSummary }): Promise<AutoStart> => {
-    if (restoreBusyRef.current) return "busy";
-    restoreBusyRef.current = true;
-    try {
-      return await restoreOnce(opts);
-    } finally {
-      restoreBusyRef.current = false;
-    }
-  };
-  const restoreOnce = async (opts: { rescinded?: boolean; target?: SessionSummary }): Promise<AutoStart> => {
-    const t = opts.target ?? session;
-    if (!t) return "blocked";
-    // One at a time. See `RestoreAttempt`. A failed attempt is not in flight —
-    // its Retry comes back through here.
-    if (!canStartRestore(restoreAttempt)) return "busy";
-    const decision = restoreDecisionFor(t);
-    // Nothing spent until the round trip can actually complete: a Codex restore
-    // missing its binary, sign-in, plan profile or Stop hook opens a terminal
-    // that runs, looks healthy, and never gives the plan back. The blocker's
-    // own fix is already on screen.
-    const restoreProbe = await checkRestoreHealth(decision.harness);
-    if (!restoreProbe) return "blocked";
-    const sessionId = t.sessionId;
-    const projectPath = t.projectPath || null;
-    onRestore({ type: "start", sessionId, at: Date.now() });
-    // The banner is the status surface now, so it must NOT be dismissed — the
-    // old path hid it and left the reviewer with a terminal and no narrator.
-    if (sessionId === activeId) setDetachDismissed(false);
-    const fail = (error: string) =>
-      onRestore({ type: "fail", sessionId, error });
-
-    // Where the conversation can actually be resumed from — for Claude, the cwd
-    // it STARTED in, which is not always the plan's project path (a session
-    // launched from `~` and `cd`'d into the repo files its transcript under
-    // `~`). Resolved against the transcripts on disk; falls back to the project
-    // path, which is also where the Codex arm starts and ends.
-    const target = await resolveResumeCwd(
-      sessionId,
-      projectPath,
-      decision.harness,
-    );
-    const rescinded = rescindedIds.has(sessionId) || !!opts.rescinded;
-
-    // A Codex whose CLI never went away: its server holds the thread's one
-    // writer, so a `codex resume` could only stop at "This conversation is open
-    // in another app", in a background terminal nobody is looking at. The
-    // restore goes to that server, and the Stop it ends on comes from the
-    // terminal the plan was written in.
-    if (decision.harness === "codex") {
-      try {
-        const live = await invoke<"none" | "started" | "busy">("codex_restore_live", {
-          sessionId,
-          prompt: codexRestorePrompt(sessionId, new Date(), rescinded),
-        });
-        if (live === "started") {
-          onRestore({ type: "dispatched", sessionId, terminalId: null, history: target.history });
-          return "started";
-        }
-        if (live === "busy") {
-          fail("Codex is still working in its terminal. When its turn ends, its plan comes back or you can try again.");
-          return "started";
-        }
-      } catch (e) {
-        fail(`Couldn't reach the running Codex session: ${String(e)}`);
-        return "started";
-      }
-    }
-
-    const cmd = `${buildResumeCommand(
-      sessionId,
-      new Date(),
-      target.cwd,
-      rescinded,
-      target.primed,
-      // A Codex thread id handed to `claude --resume` does not error — it
-      // silently starts a FRESH session, which then writes the sentinel under
-      // an id Redline never held. For a legacy row with no stored provenance
-      // this is the reviewer's own pick, defaulting to Claude.
-      {
-        backend: decision.harness,
-        claudeBin: restoreProbe.claude.path,
-        codexBin: restoreProbe.codex?.path ?? null,
-        cursorBin: restoreProbe.providers?.cursor?.path ?? null,
-        antigravityBin: restoreProbe.providers?.antigravity?.path ?? null,
-        model: t.model,
-        effort: t.effort,
-      },
-    )}\r`;
-
-    // AWAITED, not fired: this arms two one-shots the restore depends on — the
-    // plan side (so the re-presentation is labeled "vN restored" instead of
-    // counted as a fresh version) and the prompt side (so the resumed session's
-    // first submission is answered with the hidden protocol and kept out of the
-    // lake). Both are consumed by events the command itself triggers, so
-    // dispatching first is a race with the arming that is supposed to precede
-    // it. It used to be a bare `void invoke(...)`.
-    try {
-      await invoke("arm_restore", { sessionId });
-    } catch (e) {
-      fail(`Couldn't arm the restore: ${String(e)}`);
-      return "started";
-    }
-
-    // The terminal opens in the PLAN's directory — the one the reviewer thinks
-    // in — and the command's own `cd` takes it wherever the transcript lives.
-    const id = await openTerminal(projectPath, true);
-    if (!id) {
-      fail("Couldn't open a terminal to resume in.");
-      return "started";
-    }
-    // The plan's conversation is this terminal's from now on — bound before
-    // the resumed CLI's SessionStart, so it binds the moment it does. In
-    // either shell: the workbench's per-session Agent tab reads this binding.
-    bindSessionTerminals([{ sessionId, terminalId: id }]);
-    void import("./components/agent/convo/api").then((api) => api.convoPrebind(id, sessionId)).catch(() => {});
-    onRestore({
-      type: "dispatched",
-      sessionId,
-      terminalId: id,
-      history: target.history,
-    });
-    typeIntoTerminal(
-      id,
-      cmd,
-      "Couldn't type the resume command",
-      sessionId,
-      true,
-      (stage, reason) =>
-        fail(`Couldn't type the resume command (${stage}): ${reason}`),
-    );
-    return "started";
-  };
-
-  // An interrupted plan session comes back on its own: the agent behind a
-  // plan in review died (or its PTY exited) and the reviewer didn't stop it.
-  // The rules, the backoff and the loop guard are `lib/autoResume`; the
-  // restore is the one above, so a click and the timer share one slot.
-  const autoNoticeHere = useAutoNotice(activeId);
-  // A plan session whose CLI kept running in a terminal Redline adopted after
-  // a quit is not detached in any sense a Restore could fix: resuming it
-  // would run the conversation twice (lib/stillRunning: the agent in front
-  // of a live terminal; unknown until the helper and a sample have said).
-  const agentStillRunning = (sessionId: string) => {
-    const t = sessionTerminalsRef.current.get(sessionId);
-    const st = t ? termStatusesRef.current.get(t) : undefined;
-    return agentLiveness(t, liveTermIdsRef.current, st?.agent, st?.label);
-  };
-  const autoResume = useAutoResume({
+  // Reattach: one press gets a plan's agent waiting on it again
+  // (lib/reattach), whichever pane it is pressed in; a crashed agent's plan
+  // that is open in a tab gets it without one (lib/autoResume). Everything
+  // about it but this wiring loads on the first detach or press.
+  const reattach = useReattach({
     summaries,
-    restoreAttempt,
     sessionTerminals,
-    isLegacy: (s) => {
-      const d = restoreDecisionFor(s);
-      return d.legacy && !d.chosen;
-    },
-    start: async (sessionId) => {
-      // Unknown yet (a launch still hearing from the helper): wait for it,
-      // a few seconds at most, rather than resume a CLI that may be live.
-      for (let i = 0; i < 20 && agentStillRunning(sessionId)?.state === "checking"; i++) await new Promise((r) => setTimeout(r, 250));
-      if (agentStillRunning(sessionId)) return "blocked" as const;
-      const target = summaries.find((s) => s.sessionId === sessionId);
-      return target ? restorePlanSessionWith({ target }) : Promise.resolve("blocked" as const);
-    },
+    liveTermIds,
+    workbench: wb,
+    openTerminal,
+    closeTerminal: (id) => terminalsRef.current?.closeTerminals([id]),
+    bind: bindSessionTerminals,
+    refresh: refreshSummaries,
+    toast: setToast,
   });
+  reattachRef.current = reattach;
 
   // Candidate project directories for the drafter's launch picker: every review
   // session's project, each open folder workspace, and every folder registered
@@ -6892,7 +6483,7 @@ function App() {
     }).then(() => null).catch((err: unknown) => String(err));
     if (recordError) return { ok: false, reason: `Could not record the plan launch: ${recordError}`, retryable: true };
 
-    const pending: PendingLaunch = { launchId, chatId: req.chatId ?? undefined, origin: req.origin, prompt: trimmed, startedAt, terminalId, projectPath: req.projectPath, draftId: req.draftId, restore: req.restore };
+    const pending: PendingLaunch = { launchId, chatId: req.chatId ?? undefined, origin: req.origin, prompt: trimmed, startedAt, terminalId, projectPath: req.projectPath, draftId: req.draftId, restore: req.restore, from: req.background ? null : workOrigin };
     // Register before typing: an immediate intercept must be able to match the
     // launch. A run sends no plan, so it registers nothing for an intercept to
     // match and claims no decision window.
@@ -7272,52 +6863,6 @@ function App() {
     setToast("Reply opened in the drafter ✍️");
   };
 
-  // Fallback for a Claude running in a terminal Redline doesn't own: copy the
-  // resume command so the user can paste it into their own terminal.
-  const copyRestoreCommand = async () => {
-    if (!session) return;
-    // The same gate as the embedded path. A command that can't return the plan
-    // is no better on the clipboard than in Redline's own terminal — worse, in
-    // fact: it fails in a shell where nothing is watching for the answer.
-    const restoreProbe = await checkRestoreHealth();
-    if (!restoreProbe) return;
-    // Same one-shot arming as restorePlanSession, and awaited for the same
-    // reason: the reviewer can paste the moment the clipboard is written, and
-    // both one-shots (the "vN restored" label, and the resumed session's first
-    // prompt getting the hidden protocol) have to be in place before the
-    // command can run.
-    try {
-      await invoke("arm_restore", { sessionId: session.sessionId });
-    } catch (e) {
-      console.error("arm_restore failed", e);
-    }
-    const target = await resolveResumeCwd(
-      session.sessionId,
-      session.projectPath,
-      restoreDecision.harness,
-    );
-    void navigator.clipboard?.writeText(
-      buildResumeCommand(
-        session.sessionId,
-        new Date(),
-        target.cwd,
-        rescindedIds.has(session.sessionId),
-        target.primed,
-        {
-          backend: restoreDecision.harness,
-          claudeBin: restoreProbe.claude.path,
-          codexBin: restoreProbe.codex?.path ?? null,
-        cursorBin: restoreProbe.providers?.cursor?.path ?? null,
-        antigravityBin: restoreProbe.providers?.antigravity?.path ?? null,
-        model: session.model,
-        effort: session.effort,
-        },
-      ),
-    );
-    const note = restoreCopiedNote(restoreDecision, target);
-    setToast(note.message, note.ms);
-  };
-
   // Local date/time stamp embedded in export file names.
   const exportStamp = () => {
     const d = new Date();
@@ -7444,6 +6989,7 @@ function App() {
       setToast("Plan approved — building", 3500);
     } catch (err) {
       console.error("approve_plan failed", err);
+      toldNobodyIsWaiting(err);
     }
     setDecisionWindow(null);
   };
@@ -9030,7 +8576,7 @@ function App() {
                 // The flight pill's other half: go watch it. Reveal the dock, focus
                 // the tile the plan is running in, and glow it once so the
                 // eye lands on the right one of fourteen.
-                onRevealPending={() => {
+                onRevealPending={!terminalLive(frontDoorFlight?.terminalId) ? null : () => {
                   const p = frontDoorFlight;
                   if (!p) return;
                   setFrontDoorOpen(false);
@@ -9205,8 +8751,9 @@ function App() {
       (out[row] ??= []).push({ id: terminalId, title: terminalTitles.get(terminalId) || known?.label || fallback, status, ...(kept ? { kept } : {}), ...(ports ? { ports } : {}), ...(since ? { since } : {}) });
     };
     for (const [sessionId, terminalId] of sessionTerminals) {
-      if (rows.has(sessionId)) push(sessionId, terminalId, "claude");
-      else if (!liveTermIds || liveTermIds.includes(terminalId)) push("", terminalId, "claude");
+      // One that is gone, or whose shell ended, has no row: nothing to show.
+      if (liveTermIds && !terminalLive(terminalId)) listed.add(terminalId);
+      else push(rows.has(sessionId) ? sessionId : "", terminalId, "claude");
     }
     for (const [terminalId, owner] of Object.entries(wbOwners)) {
       if (liveTermIds && !liveTermIds.includes(terminalId)) continue;
@@ -9385,8 +8932,6 @@ function App() {
     // The Stopped card's Retry on an agent that died mid-build: resume the
     // same conversation to carry on the approved plan.
     onRetryBuild: () => void buildApproved("same"),
-    // Its Retry on a plan in review whose agent died: the plan's Restore.
-    onRetryReview: () => void restorePlanSession(),
     // On a launch stopped before its plan: its command again.
     onRetryLaunch: (terminalId: string) => void retryLaunch(terminalId),
   });
@@ -9417,12 +8962,8 @@ function App() {
         }
       : null;
   const planContents = { open: !fullCanvas && tocOpen, onToggle: tocEligible ? () => { if (fullCanvas) exitFullCanvas(); setTocOpen(!tocOpen || fullCanvas); } : null };
-  // A restore running or failed shows ITS terminal (the resumed CLI), else
-  // the session's; the notices offer it from both the running and the
-  // failed notice, as classic's banner did.
-  const restoreTerminalId = attemptHere?.terminalId ?? restoreFailure?.terminalId ?? null;
-  const planShowTerminal = planChromeTerminalId || restoreTerminalId
-    ? () => { void showRawTerminal(restoreTerminalId ?? planChromeTerminalId); }
+  const planShowTerminal = planChromeTerminalId && terminalLive(planChromeTerminalId)
+    ? () => { void showRawTerminal(planChromeTerminalId); }
     : null;
   const planFooter = {
     author: planChromeAuthor,
@@ -9458,28 +8999,15 @@ function App() {
     onDismissAskMode: () => setAskModeViolation(false),
     warning,
     onDismissWarning: () => setWarning(null),
-    detached: detached
-      ? {
-          restoring,
-          status: restoreStatus,
-          failure: restoreFailure?.error ?? null,
-          // The automatic resume's own state (lib/autoResume), and the way
-          // to stop it: Dismiss and Copy resume command both mean "I'll
-          // take it from here".
-          auto: autoNoticeHere,
-          onStopAuto: () => { if (activeId) autoResume.cancel(activeId); },
-          copy: detachedCopy,
-          still: activeId ? agentStillRunning(activeId) : null,
-          decision: restoreDecision,
-          onHarness: (h: RestoreHarness) => activeId && setHarnessChoices((prev) => ({ ...prev, [activeId]: h })),
-          blockers: restoreBlockers,
-          onFix: applyReadinessFix,
-          onRestore: restorePlanSession,
-          onCopyResume: copyRestoreCommand,
-          onDismiss: () => setDetachDismissed(true),
-        }
-      : null,
   };
+  // Every plan pane's Reattach, bound or tiled; each names its own plan.
+  const planReattach = useStableHandlers<ReattachActions>({
+    onReattach: (sessionId, stop) => void reattach((c) => c.press(sessionId, { stop })),
+    onClear: (sessionId) => void reattach((c) => c.clear(sessionId)),
+    onCopyCommand: (sessionId) => void reattach((c) => c.copy(sessionId)),
+    onHarness: (sessionId, harness) => void reattach((c) => c.choose(sessionId, harness)),
+    onFix: applyReadinessFix,
+  });
   // Classic's Download and Live Session menus, as the plan's ⋯.
   const planMenu = {
     onExport: exportRevision,
@@ -9500,7 +9028,6 @@ function App() {
     else if (action === "reopen") void reopenApproved();
     else if (action === "share") setShareOpen(true);
     else if (action === "invite") setInviteOpen(true);
-    else if (action === "restore") void restorePlanSession();
     else if (action === "talk") flowTalk();
     else if (action.startsWith("build:")) void buildApproved(action.slice(6));
   });
@@ -9586,9 +9113,9 @@ function App() {
           <ScopedPlan
             key={pane.data.sessionId}
             sessionId={pane.data.sessionId} version={pane.data.version}
-            active={ctx.focused && ctx.active} body={planBody.props as PlanBodyProps}
+            active={ctx.focused && ctx.active} summary={summaries.find(s => s.sessionId === pane.data.sessionId) ?? null} body={planBody.props as PlanBodyProps}
             onAction={action => { wb.dispatch({ type: "focusPane", paneId: pane.id }); setActiveId(pane.data.sessionId); void loadSession(pane.data.sessionId); setPendingPlanAction({ sessionId: pane.data.sessionId, action }); }}
-            chrome={{ sessionId: activeId, session, latestVersion: latest?.versionNumber ?? null, viewing: planViewing, contents: planContents, footer: planFooter, notices: planNotices, planMenu, onShowTerminal: planShowTerminal }}
+            chrome={{ sessionId: activeId, session, latestVersion: latest?.versionNumber ?? null, viewing: planViewing, contents: planContents, footer: planFooter, notices: planNotices, reattach: planReattach, planMenu }}
           />
         );
       case "file":
@@ -9604,7 +9131,7 @@ function App() {
             onPlan={request => { void continueChatAsPlan(request); }} onRun={request => { void continueChatAsRun(request); }}
             receipt={chatReceipts[id] ?? null} onQueuePlan={queuedChatPlans.arm}
             queuedInstruction={queuedChatPlans.queued[id]?.instruction ?? null} onCancelQueuedPlan={() => queuedChatPlans.cancel(id)}
-            onShowTerminal={terminalId => { void showRawTerminal(terminalId); }}
+            onShowTerminal={terminalLive(chatReceipts[id]?.terminalId) ? terminalId => { void showRawTerminal(terminalId); } : undefined}
             onOpenPlan={sessionId => wb.dispatch({ type: "openInActive", pane: { kind: "plan", data: { sessionId, version: null } } })}
             onFix={applyReadinessFix} onDraft={markdown => { void openDrafterWithMarkdown(markdown, pane.id); }}
             seed={chatSeed?.companionId === id ? chatSeed.text : null}
@@ -9643,7 +9170,7 @@ function App() {
             ctx={ctx}
             facts={ownFacts}
             launches={flowLaunches}
-            liveTermIds={liveTermIds}
+            terminalLive={liveTermIds && terminalLive(agentTerm)}
             termState={ptyGone ? "exited" : derived ?? (kind === "needs-you" ? "needs-you" : kind === "working" ? "working" : null)}
             planOpen={shownPanes(wb.getState()).some(item => item.kind === "plan" && item.data.sessionId === agentSid)}
             talking={voiceDocked}
@@ -9651,7 +9178,10 @@ function App() {
             onViewChange={view => wb.dispatch({ type: "setAgentView", paneId: pane.id, view })}
             handlers={{ ...agentPaneHandlers,
               onOpenPlan: () => { if (agentSid) wb.dispatch({ type: "openInActive", pane: { kind: "plan", data: { sessionId: agentSid, version: null } } }); },
-              onRetryBuild: () => scopedAction("build:same"), onRetryReview: () => scopedAction("restore"), onTalk: () => scopedAction("talk"),
+              onRetryBuild: () => scopedAction("build:same"), onTalk: () => scopedAction("talk"),
+              onResume: () => { if (agentSid) void resumeCliSession(agentSid, summary?.projectPath ?? null); },
+              // A plan in review whose agent is gone: the plan's own Reattach.
+              reattach: agentSid ? { onReattach: (stop) => planReattach.onReattach(agentSid, stop), onNotNow: () => planReattach.onClear(agentSid) } : null,
             }}
           />
         );
@@ -10561,7 +10091,7 @@ function App() {
               onQueuePlan={queuedChatPlans.arm}
               queuedInstruction={queuedChatPlans.queued[chatId]?.instruction ?? null}
               onCancelQueuedPlan={() => { queuedChatPlans.cancel(chatId); }}
-              onShowTerminal={id => { setFrontDoorOpen(false); void showRawTerminal(id); }}
+              onShowTerminal={terminalLive(chatReceipts[chatId]?.terminalId) ? id => { setFrontDoorOpen(false); void showRawTerminal(id); } : undefined}
               onOpenPlan={id => { tripDoor(); setActiveId(id); selectSurface("document"); setViewedVersionNumber(null); void loadSession(id); }}
               onFix={applyReadinessFix}
                             onSelectChat={openChat}
@@ -10655,7 +10185,7 @@ function App() {
               if (!id) { setInstallError("Could not open the setup terminal. Retry, or open /hooks in your Codex terminal."); return; }
               setSetupReviewInTerminal(true); setSetupBackend("codex");
               const quoted = "'" + binary.replace(/'/g, "'\\''") + "'";
-              typeIntoTerminal(id, `${quoted}\r`, "Could not start Codex for hook review", null, true);
+              typeIntoTerminal(id, `${quoted}\r`, "Could not start Codex for hook review", true);
             })(); }}
             error={installError}
           />

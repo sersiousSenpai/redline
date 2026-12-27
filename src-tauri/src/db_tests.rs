@@ -33,7 +33,7 @@ fn flow_organization_migration_repairs_partial_and_foreign_stamps() {
 }
 
 #[test]
-fn flow_organization_preserves_title_and_unarchives_on_new_plan() {
+fn an_archived_plan_stays_archived_whatever_arrives() {
     let db = Arc::new(Database::open_in_memory().unwrap());
     let store = SessionStore::new(db.clone());
     store.upsert_plan("flow", "/repo", "# Original".into(), vec![], true, false);
@@ -43,13 +43,17 @@ fn flow_organization_preserves_title_and_unarchives_on_new_plan() {
     let summary = store.list().remove(0);
     assert!(summary.archived_at.is_some());
     assert_eq!(summary.title_override.as_deref(), Some("My title"));
+    let at = summary.archived_at;
     store.upsert_plan("flow", "/repo", "# Revised".into(), vec![], true, false);
     let summary = store.list().remove(0);
-    assert!(summary.archived_at.is_none());
+    assert_eq!((summary.latest_version, summary.archived_at), (2, at), "a new version doesn't bring it back");
     assert_eq!(summary.title_override.as_deref(), Some("My title"));
+    // A plan whose agent is waiting can be put away: ending that wait is the
+    // caller's (`archive_session_inner`).
     store.set_attach_state("flow", AttachState::Held);
-    assert!(!db.archive_session("flow", true).unwrap());
     assert!(db.archive_session("flow", false).unwrap());
+    assert!(db.archive_session("flow", true).unwrap());
+    assert!(store.archived_at("flow").is_some() && store.archived_at("missing").is_none());
     assert!(!db.archive_session("missing", true).unwrap());
 }
 
@@ -3761,13 +3765,13 @@ fn mission_round_trips_with_findings_thread_and_session() {
 }
 
 #[test]
-fn restore_flag_is_one_shot_and_persists() {
+fn restore_flag_is_one_shot_and_adds_no_version() {
     let db = Arc::new(Database::open_in_memory().unwrap());
     let store = SessionStore::new(db.clone());
     let md = "# Plan\n\nBody.\n";
 
-    // Nothing to restore before any plan exists.
-    assert!(store.restore_latest("s").is_none());
+    // Nothing to hold again before any plan exists.
+    assert!(store.hold_latest_again("s", true).is_none());
 
     // v1: a genuine plan.
     store.upsert_plan("s", "/tmp/s", md.to_string(), reparse_sections(md), true, false);
@@ -3777,25 +3781,13 @@ fn restore_flag_is_one_shot_and_persists() {
     assert!(store.take_restore("s"));
     assert!(!store.take_restore("s"));
 
-    // The restore re-presents the plan the store already holds (cloned —
-    // no body resupplied), tagged restored.
-    let res = store.restore_latest("s").expect("restored");
-    assert_eq!(res.version_number, 2);
-    assert!(!res.is_new_session);
+    // The restore holds the plan the store already has. No version is added.
+    assert_eq!(store.hold_latest_again("s", true), Some(1));
+    assert_eq!(store.get("s").expect("session").revisions.len(), 1);
 
-    let session = store.get("s").expect("session");
-    assert_eq!(session.revisions.len(), 2);
-    assert!(!session.revisions[0].restored);
-    assert!(session.revisions[1].restored);
-    // The clone is byte-for-byte the held latest revision.
-    assert_eq!(
-        session.revisions[1].raw_plan_markdown,
-        session.revisions[0].raw_plan_markdown
-    );
-
-    // The restored flag survives a reload from the DB.
-    let reloaded = SessionStore::new(db);
-    let rs = reloaded.get("s").expect("reloaded session");
+    // A version an older Redline added this way still reads as one.
+    store.upsert_plan("s", "/tmp/s", md.to_string(), reparse_sections(md), false, true);
+    let rs = SessionStore::new(db).get("s").expect("reloaded session");
     assert!(!rs.revisions[0].restored);
     assert!(rs.revisions[1].restored);
 }
@@ -3883,15 +3875,17 @@ fn add_comment_honors_explicit_id_without_perturbing_sequence() {
     assert_eq!(e.id, "c-003");
 }
 
+/// Whatever the reviewer wrote is where it was after a Reattach, and a round
+/// the agent took with it unanswered is theirs to send again.
 #[test]
-fn restored_revision_carries_open_comments_forward() {
-    use crate::state::{CommentKind, CommentStatus};
+fn a_reattach_keeps_every_mark_and_unsends_the_round_that_was_lost() {
+    use crate::state::CommentKind;
     let db = Arc::new(Database::open_in_memory().unwrap());
     let store = SessionStore::new(db.clone());
     let md = "# Plan\n\nBody.\n";
     store.upsert_plan("s", "/tmp/s", md.to_string(), reparse_sections(md), true, false);
     let comment = |body: &str| NewCommentRequest {
-            id: None,
+        id: None,
         kind: CommentKind::Feedback,
         scope: None,
         anchor_id: "A".to_string(),
@@ -3907,44 +3901,29 @@ fn restored_revision_carries_open_comments_forward() {
         attachments: Vec::new(),
         research: None,
     };
-    // A submitted comment (stays on v1), a reopened one and a draft (carried).
-    let settled = store.add_comment("s", comment("settled")).unwrap();
+    let answered = store.add_comment("s", comment("answered")).unwrap();
     store.mark_submitted("s");
-    store.reopen_resolution("s", &settled.id, Some("follow-up"), false);
-    let submitted = store.add_comment("s", comment("in flight")).unwrap();
+    store.attach_resolutions("s", &HashMap::from([(answered.id.clone(), "Done.".to_string())]), 1);
+    let in_flight = store.add_comment("s", comment("in flight")).unwrap();
     store.mark_submitted("s");
-    store.reopen_resolution("s", &settled.id, Some("follow-up"), false);
     let draft = store.add_comment("s", comment("still drafting")).unwrap();
 
-    // Re-presented via "Restore plan session" — the store clones the body
-    // it holds; no plan is resupplied.
-    store.restore_latest("s").expect("restored");
-
-    let check = |store: &SessionStore, label: &str| {
-        let session = store.get("s").expect("session");
-        assert_eq!(session.revisions.len(), 2, "{label}");
-        let v1 = &session.revisions[0];
-        let v2 = &session.revisions[1];
-        // Open work moved to the restored revision (the pane shows only
-        // the latest revision's comments); settled work stayed put.
-        assert_eq!(
-            v1.comments.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
-            vec![submitted.id.as_str()],
-            "{label}: only the in-flight comment stays on v1"
-        );
-        let carried: Vec<&Comment> = v2.comments.iter().collect();
-        assert_eq!(carried.len(), 2, "{label}");
-        let reopened = carried.iter().find(|c| c.id == settled.id).unwrap();
-        assert!(matches!(reopened.status, CommentStatus::Reopened), "{label}");
-        assert_eq!(reopened.reopen_note.as_deref(), Some("follow-up"), "{label}");
-        let moved_draft = carried.iter().find(|c| c.id == draft.id).unwrap();
-        assert!(matches!(moved_draft.status, CommentStatus::Draft), "{label}");
-        // Identical body → anchors resolve unchanged; nothing was rewritten.
-        assert_eq!(moved_draft.anchor_id, "A", "{label}");
-        assert_eq!(moved_draft.block_id.as_deref(), Some("rl:blk-1"), "{label}");
+    // The agent sent the plan again by itself: a round that is out stays out.
+    assert_eq!(store.hold_latest_again("s", false), Some(1));
+    let status = |store: &SessionStore, id: &str| {
+        store.get("s").unwrap().revisions[0].comments.iter().find(|c| c.id == id).unwrap().status.as_str()
     };
-    check(&store, "in memory");
-    check(&SessionStore::new(db), "after reload");
+    assert_eq!(status(&store, &in_flight.id), "submitted");
+
+    assert_eq!(store.hold_latest_again("s", true), Some(1));
+    for (store, label) in [(&store, "in memory"), (&SessionStore::new(db), "after reload")] {
+        assert_eq!(store.get("s").unwrap().revisions.len(), 1, "{label}");
+        assert_eq!(status(store, &answered.id), "resolved", "{label}");
+        assert_eq!(status(store, &in_flight.id), "draft", "{label}");
+        assert_eq!(status(store, &draft.id), "draft", "{label}");
+        let sent: Vec<String> = store.drafts_and_reopens_for_payload("s").unwrap().1.into_iter().map(|c| c.body).collect();
+        assert_eq!(sent, ["in flight", "still drafting"], "{label}");
+    }
 }
 
 #[test]
@@ -4057,8 +4036,7 @@ fn rekey_session_moves_plan_and_comments_onto_the_live_id() {
     check(&reloaded, "after reload");
 
     // And the held plan now restores cleanly under the live id.
-    let restored = store.restore_latest("new").expect("restore under new id");
-    assert_eq!(restored.version_number, 2);
+    assert_eq!(store.hold_latest_again("new", true), Some(1));
 }
 
 // Mirrors the `handle_plan` thread-classification predicate:
@@ -7202,11 +7180,11 @@ fn agent_duplicate_feedback_converges_to_existing_comment() {
     assert_eq!(total, 4);
 }
 
-/// The exact `5f85766f` shape: submit, restore the session, then let the
-/// agent replay its feedback against the restored revision. The originals
-/// were carried forward, not deleted, so the replay must find them.
+/// The exact `5f85766f` shape: submit, reattach the session, then let the
+/// agent replay its feedback against the plan held again. The replay must
+/// find the originals.
 #[test]
-fn agent_duplicate_across_restored_revision_converges() {
+fn agent_duplicate_across_a_reattach_converges() {
     use crate::state::CommentKind;
     let store = convergence_store();
 
@@ -7214,14 +7192,14 @@ fn agent_duplicate_across_restored_revision_converges() {
         .add_comment("s", agent_req(Some("voice"), CommentKind::Feedback, "anchor drifts"))
         .unwrap();
     store.mark_submitted("s");
-    store.restore_latest("s").expect("restored");
+    store.hold_latest_again("s", true).expect("held again");
 
     let replay = store
         .add_comment("s", agent_req(Some("voice"), CommentKind::Feedback, "anchor drifts"))
         .unwrap();
     assert_eq!(
         replay.id, original.id,
-        "the restored revision hides the original from the UI, not from the store"
+        "the original is still there to converge on"
     );
 
     let session = store.get("s").unwrap();

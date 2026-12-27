@@ -11,6 +11,7 @@ import { describe, expect, it } from "vitest";
 const read = (rel: string) =>
   readFileSync(join(process.cwd(), rel), "utf8");
 const app = read("src/App.tsx");
+const reattach = read("src/lib/reattach.ts");
 const drafter = read("src/components/PromptDrafter.tsx");
 const frontDoor = read("src/components/FrontDoor.tsx");
 
@@ -143,44 +144,36 @@ describe("one launch pipeline", () => {
     expect(launcher).toContain('approval_policy="never"');
   });
 
-  it("both restore paths pick their harness from one decision", () => {
-    // The embedded terminal and the clipboard fallback build the same command.
-    // If either read `session.backend` directly it would ignore a legacy row's
-    // harness choice — and hand `claude --resume` a Codex thread id, which does
-    // not error: it silently starts a FRESH session that writes the restore
-    // sentinel under an id Redline never held.
+  it("Reattach and Copy command pick their harness from one decision", () => {
+    // They build the same command. If either read the plan's `backend`
+    // directly it would ignore a legacy row's harness choice — and hand
+    // `claude --resume` a Codex thread id, which does not error: it silently
+    // starts a FRESH session that writes the restore sentinel under an id
+    // Redline never held.
+    const sites = reattach.split("buildResumeCommand(").slice(1);
     expect(countIn("src", "buildResumeCommand(")).toBe(2);
-    const sites = app.split("buildResumeCommand(").slice(1);
     expect(sites).toHaveLength(2);
-    for (const site of sites) {
-      const args = site.slice(0, 800);
-      // The embedded path restores any session (the automatic resume's may
-      // not be on screen), so it reads the same derivation per session.
-      expect(args).toMatch(/backend: (restoreDecision|decision)\.harness/);
-      expect(args).not.toContain("backend: session.backend");
-      expect(args).not.toContain("backend: t.backend");
-    }
-    expect(app).toContain("const decision = restoreDecisionFor(t);");
-    expect(app).toContain("      ? restoreDecision\n      : resolveRestoreHarness({ backend: s.backend, choice: harnessChoices[s.sessionId] });");
+    expect(sites[0]).toMatch(/^[^\n]*backend: harness,/);
+    expect(sites[1]).toMatch(/^[^\n]*backend: decision\.harness,/);
+    expect(reattach).toContain("const { harness } = decision;");
+    expect(countIn("src", "resolveRestoreHarness({ backend: s.backend")).toBe(1);
   });
 
-  it("fresh provider readiness gates BOTH restore paths", () => {
-    // Two guards, one per path. A gate on only the embedded terminal is worse
-    // than none: "Copy resume command" then becomes the way to route around it,
-    // and it fails in a shell where nothing is watching for the answer.
-    expect(countIn("src", "await checkRestoreHealth(")).toBe(2);
-    expect(app).toContain("const checkRestoreHealth = async (harness: RestoreHarness = restoreDecision.harness)");
-    expect(app).toContain("integrationHealth.refresh({ backend: harness, extension: false })");
+  it("fresh provider readiness gates both", () => {
+    // A gate on only the button is worse than none: Copy command then becomes
+    // the way to route around it, and it fails in a shell where nothing is
+    // watching for the answer.
+    expect(reattach.match(/await io\.health\(/g)).toHaveLength(2);
+    expect(read("src/lib/reattachIo.ts")).toContain("integrationHealth.refresh({ backend: harness, extension: false })");
   });
 
   it("restore preparation always names the harness", () => {
     // `prepare_restore` reads ~/.claude for a transcript, a startup cwd and a
     // plan file to prime. Called without a backend it runs all three for a
-    // Codex thread, arrives at "missing", and the UI reports that to the
-    // reviewer as "no saved transcript — resuming as a fresh conversation".
+    // Codex thread, arrives at "missing", and the plan would say its
+    // conversation is gone.
     expect(countIn("src", '"prepare_restore"')).toBe(1);
-    const call = app.slice(app.indexOf('"prepare_restore"'));
-    expect(call.slice(0, 900)).toContain("backend:");
+    expect(read("src/lib/reattachIo.ts")).toContain('"prepare_restore", { sessionId, projectPath, backend }');
   });
 
   it("the door's harness pick has exactly one owner", () => {

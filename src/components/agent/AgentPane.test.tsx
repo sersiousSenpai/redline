@@ -7,13 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { hidden, seen } = vi.hoisted(() => ({ hidden: [] as boolean[], seen: [] as Record<string, unknown>[] }));
 vi.mock("./SessionConversation", () => ({
-  default: (p: { hidden?: boolean; header?: (facts: unknown, actions: unknown) => unknown; onShowTerminal: () => void }) => {
+  default: (p: { hidden?: boolean; header?: (facts: unknown, actions: unknown) => unknown; onShowTerminal: (() => void) | null }) => {
     hidden.push(!!p.hidden);
     seen.push(p as unknown as Record<string, unknown>);
     return (
       <div data-convo data-hidden={p.hidden ? "" : undefined}>
         {p.header?.({ model: { model: "claude-opus-4-5", effort: "high" }, mode: "plan", working: true, needsYou: false, hasOlder: true, boundSessionId: "cli-1" }, { earlier: () => hidden.push(true), stop: () => {} }) as never}
-        <button type="button" data-open-terminal onClick={p.onShowTerminal}>Open Terminal</button>
+        {p.onShowTerminal && <button type="button" data-open-terminal onClick={p.onShowTerminal}>Open Terminal</button>}
         <textarea className="rl-convo-field" />
       </div>
     );
@@ -113,14 +113,13 @@ describe("AgentPane", () => {
     expect(onCliView.mock.calls[onCliView.mock.calls.length - 1]?.[0]?.terminalId).toBe("term-1");
   });
 
-  it("Open Terminal inside the thread is the pane's CLI view; without a live PTY the toggle is off", async () => {
+  it("Open Terminal inside the thread is the pane's CLI view; without a live PTY there is no switch and no button", async () => {
     await render(props());
     await act(async () => (q("[data-open-terminal]") as HTMLButtonElement).click());
     await flush();
     expect(q(".rl-agent-pane")?.getAttribute("data-view")).toBe("cli");
     await render(props({ cliAvailable: false }));
-    const cli = [...host.querySelectorAll("[role=radio]")].find((b) => b.textContent === "CLI") as HTMLButtonElement;
-    expect(cli.disabled).toBe(true);
+    expect(q("[role=radiogroup], [data-open-terminal]")).toBeNull();
     expect(q(".rl-agent-pane")?.getAttribute("data-view")).toBe("chat");
   });
 
@@ -165,7 +164,7 @@ describe("AgentPane", () => {
     expect(facts).toContain("planState: activeAgentPlanState,");
     expect(facts).toContain("fallbackModel: activeAgentModel,");
     expect(app).toContain("facts={ownFacts}");
-    expect(app).toContain('onRetryReview: () => scopedAction("restore")');
+    expect(app).toContain("reattach: agentSid ? { onReattach: (stop) => planReattach.onReattach(agentSid, stop)");
     expect(app).toContain("setPendingPlanAction({ sessionId: agentSid, action })");
     expect(app).toContain("const agentPaneHandlers = useStableHandlers({");
   });

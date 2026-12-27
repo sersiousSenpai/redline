@@ -6,15 +6,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { LiveSession } from "../../collab/liveSession";
 import type { CollabProviderHandle } from "../../collab/provider";
-import type { ReviewSession } from "../../types";
+import type { ReattachView } from "../../lib/autoResume";
+import type { ReviewSession, SessionSummary } from "../../types";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}) }));
+import { setResume } from "../ResumePill";
 import PlanPane, { type PlanPaneProps } from "./PlanPane";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root, host: HTMLDivElement;
-const q = (s: string) => host.querySelector(s);
+const q = <T extends Element = Element>(s: string) => host.querySelector<T>(s);
 
 const session = {
   sessionId: "s1",
@@ -25,10 +27,14 @@ const session = {
   ],
 } as unknown as ReviewSession;
 
+const row = (over: Partial<SessionSummary> = {}) => ({ sessionId: "s1", status: "in_review", attachState: "held", backend: "claude-code", ...over }) as SessionSummary;
+
 function props(over: Partial<PlanPaneProps> = {}): PlanPaneProps {
   return {
     sessionId: "s1",
     session,
+    summary: row(),
+    reattach: { onReattach: vi.fn(), onClear: vi.fn(), onCopyCommand: vi.fn(), onHarness: vi.fn(), onFix: vi.fn(async () => true) },
     latestVersion: 2,
     viewing: null,
     contents: { open: false, onToggle: vi.fn() },
@@ -51,10 +57,8 @@ function props(over: Partial<PlanPaneProps> = {}): PlanPaneProps {
       onDismissAskMode: vi.fn(),
       warning: null,
       onDismissWarning: vi.fn(),
-      detached: null,
     },
     planMenu: { onExport: vi.fn(), onExportDocx: vi.fn(), onSaveObsidian: vi.fn(), onShare: vi.fn(), onInvite: null, onMove: vi.fn() },
-    onShowTerminal: vi.fn(),
     children: <div data-body>the plan</div>,
     ...over,
   };
@@ -109,20 +113,54 @@ describe("PlanPane", () => {
     expect(onGoToLatest).toHaveBeenCalledOnce();
   });
 
-  it("a detached session reads as ended in the footer and offers the restore in the notices", async () => {
-    await render(props({
-      notices: {
-        ...props().notices,
-        detached: {
-          restoring: false, status: null, failure: null,
-          copy: { lede: "The session ended.", body: "Your plan is safe." },
-          decision: { harness: "claude-code", legacy: false, chosen: false, label: "Claude Code" },
-          onHarness: vi.fn(), blockers: [], onFix: vi.fn(async () => true), onRestore: vi.fn(), onCopyResume: vi.fn(), onDismiss: vi.fn(),
-        },
-      },
-    }));
-    expect(host.textContent).toContain("The session ended.");
-    expect(q(".rl-plan-foot")?.textContent).toContain("session for this plan ended");
+  describe("nobody is waiting on the plan", () => {
+    const gone = (over: Partial<SessionSummary> = {}) => props({ summary: row({ attachState: "detached", detachReason: "expired", ...over }) });
+    const view = (over: Partial<ReattachView>): ReattachView => ({ phase: null, failure: null, blockers: [], againIn: null, fresh: false, harness: null, ...over });
+    const says = (v: ReattachView | null) => act(async () => setResume(new Map(), v ? new Map([["s1", v]]) : new Map()));
+    const actions = () => [...q(".rl-plan-foot")!.querySelectorAll("button")].map((b) => b.textContent);
+    const click = (label: string) => act(async () => ([...host.querySelectorAll("button")].find((b) => b.textContent === label) as HTMLButtonElement).click());
+    afterEach(() => says(null));
+
+    it("one button, Reattach, where Send and Approve were, and the reason above", async () => {
+      const p = gone();
+      await render(p);
+      expect(actions()).toEqual(["Reattach"]);
+      expect(q(".rl-plan-notices")!.textContent).toContain("The wait for your review ran out");
+      // The one primary button in the whole pane.
+      expect(host.querySelectorAll(".rl-plan-btn--primary")).toHaveLength(1);
+      await click("Reattach");
+      expect(p.reattach.onReattach).toHaveBeenCalledWith("s1", undefined);
+    });
+
+    it("the marks already written stay, and say so", async () => {
+      const marked = { ...session, revisions: [session.revisions[0], { ...session.revisions[1], comments: [{ id: "c9", type: "feedback", status: "draft", body: "x" }] }] } as unknown as ReviewSession;
+      await render({ ...gone(), session: marked });
+      expect(q(".rl-plan-foot-status")!.textContent).toBe("1 mark kept");
+    });
+
+    it("runs, asks before stopping a working agent, and after a failure is there to press again", async () => {
+      const p = gone();
+      await render(p);
+      await says(view({ phase: "reattaching" }));
+      expect(actions()).toEqual(["Reattaching…"]);
+      expect(q<HTMLButtonElement>(".rl-plan-btn--primary")!.disabled).toBe(true);
+      await says(view({ phase: "asking" }));
+      expect(q(".rl-plan-foot")!.textContent).toContain("Claude is working. Stop it and reattach?");
+      await click("Stop and reattach");
+      expect(p.reattach.onReattach).toHaveBeenLastCalledWith("s1", true);
+      await click("Cancel");
+      expect(p.reattach.onClear).toHaveBeenCalledWith("s1");
+      await says(view({ phase: "failed", failure: "Claude is open in another terminal app. Close it there, then try again." }));
+      expect(actions()).toEqual(["Reattach"]);
+      expect(q(".rl-plan-notices")!.textContent).toContain("Couldn't reattach. Claude is open in another terminal app.");
+    });
+
+    it("another plan's row never puts it here, nor an approved plan's", async () => {
+      await render(gone({ sessionId: "s2" }));
+      expect(actions()).not.toContain("Reattach");
+      await render(gone({ status: "approved" }));
+      expect(actions()).not.toContain("Reattach");
+    });
   });
 
   it("the ⋯ opens the shared popover: portalled out of the 28px header, fixed, with a height budget, and Escape closes it", async () => {

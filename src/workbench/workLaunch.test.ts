@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { emptyWorkbench, paneIdsOf, shownPaneIds, type PaneInit } from "./model";
 import { reduce } from "./reducer";
-import { captureWorkLaunchOrigin, launchedWorkAction, mintedDraftAction } from "./workLaunch";
+import { captureWorkLaunchOrigin, launchedWorkAction, mintedDraftAction, stillAtLaunch } from "./workLaunch";
 const draft = (draftId: string): PaneInit => ({ kind: "drafter", data: { draftId } });
 const agent: PaneInit = { kind: "chat", data: { source: "agent", terminalId: "pty", sessionId: null } };
 const base = () => reduce(emptyWorkbench(), { type: "openTab", pane: draft("A"), paneId: "a", tabId: "ta" });
@@ -65,4 +65,24 @@ it("a replaced source during mint cannot become a different draft", () => {
   s = reduce(s, completion.action!);
   expect(s.sets.home!.panes.a.data).toEqual({ draftId: "B" });
   expect(s.sets.home!.activeTabId).toBe("ta");
+});
+it("still at launch: the tab it was launched from, or its agent on screen, and nowhere else", () => {
+  let s = base(); const origin = captureWorkLaunchOrigin(s, { draftId: "A" });
+  expect(stillAtLaunch(s, { origin })).toBe(true);
+  s = reduce(s, launchedWorkAction(s, origin, agent)!);
+  expect(stillAtLaunch(s, { origin, terminalId: "pty" })).toBe(true);
+  // Another tab, then another workspace.
+  const other = reduce(s, { type: "openTab", pane: draft("B"), paneId: "b", tabId: "tb" });
+  expect(stillAtLaunch(other, { origin, terminalId: "pty" })).toBe(false);
+  expect(stillAtLaunch(reduce(s, { type: "selectSession", key: "plan:other" }), { origin, terminalId: "pty" })).toBe(false);
+  // Its own Agent tab, wherever that is; its launch's set.
+  expect(stillAtLaunch(reduce(other, { type: "openTab", pane: agent }), { terminalId: "pty" })).toBe(true);
+  expect(stillAtLaunch(reduce(s, { type: "selectSession", key: "launch:L" }), { launchId: "L" })).toBe(true);
+});
+it("a plan typed in a terminal is theirs to see only while that terminal is on screen", () => {
+  const wall = reduce(base(), { type: "openTab", pane: { kind: "terminals", data: { tiles: ["typed"] } } as PaneInit, tabId: "w" });
+  expect(stillAtLaunch(wall, { terminalId: "typed" })).toBe(true);
+  expect(stillAtLaunch(wall, { terminalId: "elsewhere" })).toBe(false);
+  expect(stillAtLaunch(wall, {})).toBe(false);
+  expect(stillAtLaunch(reduce(wall, { type: "selectTab", tabId: "ta" }), { terminalId: "typed" })).toBe(false);
 });
