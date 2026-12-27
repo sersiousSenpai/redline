@@ -2238,3 +2238,30 @@ fn only_the_ambient_window_approves_without_accepting() {
     assert!(sites.contains(&"approve_by_hand"), "{sites:?}");
     assert_eq!(source.matches("auto-approving\");\n                        app_state.store.set_status(&session_id, SessionStatus::Approved);").count(), 1);
 }
+
+/// `held_reviews` is what marks a session row and counts in "N need you": it
+/// names each waiting curl's own terminal, longest wait first, and a review a
+/// newer curl took over stays listed when the older one's guard lets go.
+#[test]
+fn held_reviews_lists_each_waiting_agent_until_its_own_curl_ends() {
+    let asked = |id: &str, terminal: Option<&str>| ReviewRequestedEvent {
+        review_id: id.to_string(),
+        repo_path: format!("/repo/{id}"),
+        source: "uncommitted".to_string(),
+        round: 1,
+        terminal_id: terminal.map(str::to_string),
+    };
+    let ids = |p: &PendingReviews| p.held().into_iter().map(|e| (e.review_id, e.terminal_id)).collect::<Vec<_>>();
+    let pending = PendingReviews::new();
+    let (_a, first) = pending.register(asked("a", Some("term-1")));
+    let (_b, _) = pending.register(asked("b", None));
+    assert_eq!(ids(&pending), vec![("a".into(), Some("term-1".into())), ("b".into(), None)]);
+
+    // The same repo's review, asked again from another terminal.
+    let (_a2, second) = pending.register(asked("a", Some("term-2")));
+    assert!(pending.take_if_owned("a", first).is_none(), "the superseded curl owns nothing");
+    assert!(ids(&pending).contains(&("a".into(), Some("term-2".into()))));
+
+    assert!(pending.take_if_owned("a", second).is_some());
+    assert_eq!(ids(&pending), vec![("b".into(), None)]);
+}

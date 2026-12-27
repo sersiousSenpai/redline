@@ -258,3 +258,33 @@ fn memory_status_timing_on_a_copy() {
         );
     }
 }
+
+/// The 6h deep check's verdict reaches the status, survives a fresh read, and
+/// a later passing walk clears it — the ambient (incremental) check never sees
+/// this kind of damage, so `chainOk` alone would say all is well.
+#[test]
+fn a_failed_deep_check_shows_until_a_walk_passes() {
+    let dir = scratch("deep");
+    let db = Database::open(&dir.join("redline.db")).unwrap();
+    let cache = MemoryStatusCache::default();
+    assert!(cache.get(&db).unwrap()["deepCheck"].is_null(), "no walk yet is not a failure");
+
+    let bad = crate::ledger::ChainVerdict { ok: false, checked: 40, first_bad_seq: Some(7), head_hash: None };
+    record_deep_check(&db, &bad, 1_000).unwrap();
+    let status = cache.get(&db).unwrap();
+    assert_eq!(status["chainOk"], true);
+    assert_eq!(
+        status["deepCheck"],
+        serde_json::json!({ "ok": false, "checked": 40, "firstBadSeq": 7, "at": 1_000 })
+    );
+
+    let good = crate::ledger::ChainVerdict { ok: true, checked: 41, first_bad_seq: None, head_hash: None };
+    record_deep_check(&db, &good, 2_000).unwrap();
+    assert_eq!(cache.get(&db).unwrap()["deepCheck"]["ok"], true);
+
+    // A row nobody can read is no verdict, never a failure.
+    db.set_setting(DEEP_CHECK_KEY, "not json").unwrap();
+    assert!(cache.get(&db).unwrap()["deepCheck"].is_null());
+    drop(db);
+    let _ = std::fs::remove_dir_all(&dir);
+}

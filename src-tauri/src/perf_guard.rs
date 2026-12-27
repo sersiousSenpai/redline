@@ -338,7 +338,7 @@ mod tests {
         }
     }
 
-    /// `memory_status` backs the memory pill: a 60s poll, plus a re-read on
+    /// `memory_status` backs the Settings gear's dot: a slow poll, plus a re-read on
     /// every browse capture. It walks the ledger to verify the hash chain and
     /// aggregates compaction stats — on the main thread it froze the UI for the
     /// length of the walk, once a minute, forever.

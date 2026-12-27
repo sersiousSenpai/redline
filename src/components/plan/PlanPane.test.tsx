@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { LiveSession } from "../../collab/liveSession";
+import type { CollabProviderHandle } from "../../collab/provider";
 import type { ReviewSession } from "../../types";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null }));
@@ -136,5 +138,61 @@ describe("PlanPane", () => {
     expect(more.getAttribute("aria-expanded")).toBe("true");
     await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
     expect(document.body.querySelector(".rl-plan-menu-panel")).toBeNull();
+  });
+
+  describe("a live session, in the plan's own menu", () => {
+    const states = new Map<number, unknown>([
+      [1, { user: { name: "Ada", color: "#5b9fe4", role: "owner", inviteHash: "h0" } }],
+      [2, { user: { name: "Lin", color: "#5dc585", inviteHash: "h1" } }],
+    ]);
+    const room = (self: number) => ({ awareness: { clientID: self, getStates: () => states, on: () => {}, off: () => {} } }) as unknown as CollabProviderHandle;
+    const live = (over: Partial<LiveSession>): LiveSession => ({
+      sharing: null, sharedRoom: null, joined: null, joinedRoom: null,
+      onInvite: vi.fn(), onJoin: vi.fn(), onOpenJoined: vi.fn(), onLeave: vi.fn(), onStop: vi.fn(), onRevokePeer: vi.fn(), ...over,
+    });
+    const open = async (over: Partial<PlanPaneProps>, l: LiveSession) => {
+      await render(props({ ...over, planMenu: { ...props().planMenu, onInvite: vi.fn(), live: l } }));
+      await act(async () => (q('[aria-label="More plan actions"]') as HTMLButtonElement).click());
+      return document.querySelector<HTMLElement>(".rl-plan-menu-panel")!;
+    };
+    const items = (panel: HTMLElement) => [...panel.querySelectorAll(".rl-plan-menu-item")].map((b) => b.firstChild!.textContent);
+    afterEach(async () => { await act(async () => root.render(null)); });
+
+    it("the owner sees who is here, removes someone, and stops sharing", async () => {
+      const l = live({ sharing: "s1", sharedRoom: room(1) });
+      const panel = await open({}, l);
+      expect(q("[data-plan-live]")?.textContent).toBe("Live · 2");
+      expect([...panel.querySelectorAll(".rl-plan-person-name")].map((n) => n.textContent)).toEqual(["Ada", "Lin"]);
+      expect(panel.querySelectorAll(".rl-plan-person-remove")).toHaveLength(1);
+      await act(async () => (panel.querySelector('[aria-label="Remove Lin from the session"]') as HTMLButtonElement).click());
+      expect(l.onRevokePeer).toHaveBeenCalledWith("h1");
+      expect(items(panel).slice(0, 2)).toEqual(["Manage live session…", "Stop sharing"]);
+      expect(items(panel)).not.toContain("Invite to a live session…");
+      await act(async () => ([...panel.querySelectorAll(".rl-plan-menu-item")][1] as HTMLButtonElement).click());
+      expect(l.onStop).toHaveBeenCalledOnce();
+    });
+
+    it("a guest, whose window has no such session, sees who is here and can leave, connected or not", async () => {
+      const joined = { key: "joined:s9:0", title: "Auth plan", version: 1 };
+      const l = live({ joined, joinedRoom: room(2) });
+      const panel = await open({ sessionId: "s9", session: null, latestVersion: null }, l);
+      expect(q("[data-plan-live]")?.textContent).toBe("Joined · 2");
+      expect(panel.querySelector(".rl-plan-person-remove")).toBeNull();
+      expect(items(panel)).toEqual(["Leave live session"]);
+      await act(async () => (panel.querySelector(".rl-plan-menu-item") as HTMLButtonElement).click());
+      expect(l.onLeave).toHaveBeenCalledOnce();
+      // Removed by the owner: no room any more, and still a way out.
+      const off = await open({ sessionId: "s9", session: null, latestVersion: null }, live({ joined }));
+      expect(off.textContent).toContain("Connecting…");
+      expect(items(off)).toEqual(["Leave live session"]);
+    });
+
+    it("any other plan keeps its menu, and says when another plan is the one shared", async () => {
+      expect(items(await open({}, live({})))).toContain("Invite to a live session…");
+      await act(async () => root.render(null));
+      const panel = await open({}, live({ sharing: "other" }));
+      expect(q("[data-plan-live]")).toBeNull();
+      expect(panel.textContent).toContain("You are sharing another plan");
+    });
   });
 });

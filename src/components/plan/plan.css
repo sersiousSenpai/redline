@@ -89,6 +89,7 @@
 .rl-plan-menu > .rl-plan-head-btn:not([aria-expanded="true"]) {
   opacity: 0;
 }
+.rl-plan-head[data-live] .rl-plan-menu > .rl-plan-head-btn,
 .rl-plan-head:hover .rl-plan-menu > .rl-plan-head-btn,
 .rl-plan-head:focus-within .rl-plan-menu > .rl-plan-head-btn {
   opacity: 1;
@@ -578,4 +579,69 @@
   display: block;
   color: var(--color-ink-4);
   font-size: var(--rl-text-label);
+}
+
+/* The live session (LiveRoom): its mark in the header, its people at the top
+   of the ⋯ menu. */
+.rl-plan-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.rl-plan-live .rl-live-dot {
+  width: 6px;
+  height: 6px;
+}
+.rl-plan-people {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 10px 9px;
+  margin-bottom: 5px;
+  border-bottom: 1px solid var(--color-rule);
+}
+.rl-plan-person {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 24px;
+  color: var(--color-ink);
+  font-size: var(--rl-text-chrome);
+}
+.rl-plan-person > i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+.rl-plan-person-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rl-plan-person > .rl-plan-menu-detail {
+  flex: none;
+}
+.rl-plan-person-remove {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: var(--rl-radius-menu-row);
+  background: none;
+  color: var(--color-ink-muted);
+  font: inherit;
+  font-size: var(--rl-text-label);
+  cursor: pointer;
+}
+.rl-plan-person-remove:hover {
+  background: var(--color-fill-2);
+  color: var(--color-ink);
+}
+.rl-plan-person-remove:focus-visible {
+  outline: 2px solid var(--color-focus-rim);
+  outline-offset: -2px;
 }

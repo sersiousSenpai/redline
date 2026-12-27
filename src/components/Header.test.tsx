@@ -136,7 +136,7 @@ describe("where the old cluster went (D26)", () => {
   const app = readFileSync("src/App.tsx", "utf8");
 
   it("the header imports none of it", () => {
-    for (const gone of ["MemoryStatusPill", "LiveSessionMenu", "DownloadMenu", "PresenceBar", "./ui/Pill", "./ui/Button"]) {
+    for (const gone of ["DownloadMenu", "PresenceBar", "./ui/Pill", "./ui/Button"]) {
       expect(header, gone).not.toMatch(new RegExp(`from "\\./${gone.replace(/^\.\//, "").replace("/", "\\/")}"`));
     }
     expect(header).not.toContain("onSnapBack");
@@ -146,13 +146,16 @@ describe("where the old cluster went (D26)", () => {
 
   it("App hands the header the design's routes and nothing else", () => {
     const mount = app.slice(app.indexOf("      <Header\n"), app.indexOf("      <HookConflictWarning"));
-    for (const route of ["onToggleSidebar={toggleSidebar}", "onToggleRail={togglePane}", "onOpenPalette={() => setPaletteOpen(true)}", "needsYou={termNeedYou}", "onJumpToNeedsYou={jumpToNeedsYou}"]) {
+    for (const route of ["onToggleSidebar={toggleSidebar}", "onToggleRail={togglePane}", "onOpenPalette={() => setPaletteOpen(true)}", "needsYou={needsYou}", "onJumpToNeedsYou={jumpToNeedsYou}"]) {
       expect(mount).toContain(route);
     }
-    for (const gone of ["onSnapBack", "onOpenMemory", "collabEnabled", "onInvite", "onExport", "viewedVersionNumber", "onExitHarness"]) {
+    // Settings' rows: Memory, and the live session.
+    expect(mount).toContain('onOpenMemory={surfaceEnabled(effectiveWorkspace, "memory") ? ');
+    expect(mount).toContain("live={live}");
+    for (const gone of ["onSnapBack", "collabEnabled", "onInvite", "onExport", "viewedVersionNumber", "onExitHarness"]) {
       expect(mount, gone).not.toContain(`${gone}=`);
     }
-    // The strip under the header went into the status bar's live menu.
+    // The strip under the header went into the plan's ⋯ menu.
     expect(app).not.toContain("<PresenceBar");
   });
 

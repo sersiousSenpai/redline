@@ -40,7 +40,7 @@ async function screenshot(name) { const shot = await cdp.call("Page.captureScree
 async function bounds(selector) { return cdp.evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom,right:r.right,scrollHeight:e.scrollHeight,clientHeight:e.clientHeight,visible:r.width>0&&r.height>0,within:r.x>=-1&&r.y>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1};})()`); }
 try {
   await mkdir(output, { recursive: true });
-  for (const file of ["src/components/TerminalTileHeader.tsx", "src/components/TerminalShelf.tsx", "src/components/TermStateBadge.tsx", "src/components/Footer.tsx"]) {
+  for (const file of ["src/components/TerminalTileHeader.tsx", "src/components/TerminalShelf.tsx", "src/components/TermStateBadge.tsx"]) {
     report.sourceSha256[file] = createHash("sha256").update(await readFile(path.join(root, file))).digest("hex");
   }
   server = await createServer({ configFile: false, root, cacheDir: path.join(temporary, "vite-cache"), optimizeDeps: { entries: ["fixtures/terminal-wall-visual-qa/index.html"] }, plugins: [react(), tailwindcss()], resolve: { alias: [
@@ -77,7 +77,6 @@ try {
       check(`${tone} ${width}: every header stays one strip tall`, await cdp.evaluate("[...document.querySelectorAll('.rl-tile-head')].every(h=>Math.round(h.getBoundingClientRect().height)===26)"));
       check(`${tone} ${width}: badges differ by state`, await cdp.evaluate("(()=>{const c=s=>{const b=document.querySelector(`[data-qa-tile=${s}] .rl-term-badge`);const st=getComputedStyle(b);return st.backgroundColor+'|'+st.borderTopColor};return new Set(['a','b','c','d','e'].map(c)).size===5})()"));
       check(`${tone} ${width}: a server shows its port`, await cdp.evaluate("document.querySelector('[data-qa-tile=d] .rl-tile-head').textContent.includes(':5173')"));
-      check(`${tone} ${width}: the footer chip counts what needs you`, await cdp.evaluate("[...document.querySelectorAll('footer button')].some(b=>b.textContent==='2 need you')"));
       check(`${tone} ${width}: no horizontal page overflow`, await cdp.evaluate("document.documentElement.scrollWidth<=innerWidth"));
       await screenshot(`wall-${tone}-${width}`);
       // The pinned tile's cluster, revealed the way hover reveals it.

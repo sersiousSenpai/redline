@@ -22,6 +22,7 @@ import { useEffect, useRef } from "react";
 import { Ellipsis, FileText, List, Maximize2, Minimize2, X } from "lucide-react";
 
 import { Panel, useClickPopover } from "../popover";
+import { LiveMark, LivePeople, type LiveRoomProps } from "./LiveRoom";
 import { VersionPill, type VersionPillProps } from "./VersionPill";
 import "./plan.css";
 
@@ -53,6 +54,9 @@ export interface PlanPanelHeaderProps {
    *  where classic kept them in the header's Download and Live Session
    *  menus. Empty draws no ⋯. */
   menu: readonly PlanMenuItem[];
+  /** Set while this plan is shared or joined live: the mark beside the ⋯,
+   *  and the people at the top of its menu. */
+  live?: LiveRoomProps | null;
 }
 
 export function PlanPanelHeader({
@@ -65,6 +69,7 @@ export function PlanPanelHeader({
   onToggleFull,
   onClose,
   menu,
+  live = null,
 }: PlanPanelHeaderProps) {
   const full = pose === "full";
   const pane = pose === "pane";
@@ -74,7 +79,7 @@ export function PlanPanelHeader({
   ].filter(Boolean).join(" · ");
   const fullLabel = full ? "Leave full screen: the plan goes back beside the conversation" : "Full screen: the conversation moves into the panel's Chat tab";
   return (
-    <header className="rl-plan-head" data-pose={pose} data-plan-panel-header>
+    <header className="rl-plan-head" data-pose={pose} data-live={live ? "" : undefined} data-plan-panel-header>
       {full || pane ? (
         <button
           type="button"
@@ -106,7 +111,8 @@ export function PlanPanelHeader({
           <span className="rl-plan-head-spacer" />
         </>
       )}
-      {menu.length > 0 && <PlanMenu items={menu} />}
+      {live && <LiveMark handle={live.handle} owner={live.owner} />}
+      {menu.length > 0 && <PlanMenu items={menu} live={live} />}
       {!full && !pane && onToggleContents && (
         <button
           type="button"
@@ -161,7 +167,7 @@ const PLAN_MENU_WIDTH = 248;
  *  short window scrolls the rows instead of hanging them off the edge; and
  *  registered with the menu overlay, so a native browser webview beside the
  *  plan hides while it is open instead of painting over it. */
-function PlanMenu({ items }: { items: readonly PlanMenuItem[] }) {
+function PlanMenu({ items, live }: { items: readonly PlanMenuItem[]; live: LiveRoomProps | null }) {
   const anchor = useRef<HTMLButtonElement>(null);
   const { open, close, toggle, panelProps } = useClickPopover(anchor, "right", "below", PLAN_MENU_WIDTH);
   useEffect(() => {
@@ -175,7 +181,7 @@ function PlanMenu({ items }: { items: readonly PlanMenuItem[] }) {
         type="button"
         className="rl-plan-head-btn rl-plan-head-icon-btn"
         aria-label="More plan actions"
-        title="Export, share, invite, move"
+        title={live ? "Who is here, share, export, move" : "Export, share, invite, move"}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={toggle}
@@ -185,6 +191,7 @@ function PlanMenu({ items }: { items: readonly PlanMenuItem[] }) {
       {open && (
         <Panel label="Plan actions" className="rl-plan-menu-panel" {...panelProps}>
           <div className="rl-plan-menu-list">
+            {live && <LivePeople {...live} />}
             {items.map((item) => (
               <button
                 key={item.id}

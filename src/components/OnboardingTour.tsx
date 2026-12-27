@@ -152,7 +152,7 @@ const STEPS: TourStep[] = [
     body: (
       <>
         This is a door tab. Its menu also opens a draft, a chat, the browser,
-        a code review, Localhost or Memory, right here in place.
+        a code review or Localhost, right here in place.
       </>
     ),
   },
@@ -313,7 +313,7 @@ const STEPS: TourStep[] = [
     ],
     body: (
       <>
-        Themes and fonts are there too. That's the loop: draft → plan → review
+        Themes, fonts, Memory and live sessions are there too. That's the loop: draft → plan → review
         → send → approve.
       </>
     ),

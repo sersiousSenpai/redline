@@ -19,7 +19,6 @@ import { reduce } from "../workbench/reducer";
 import { RightRail } from "../workbench/RightRail";
 import { createWorkbenchStore } from "../workbench/store";
 import { WorkbenchStage } from "../workbench/WorkbenchStage";
-import { Footer } from "./Footer";
 import { TOUR_ANCHORS } from "./OnboardingTour";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -71,20 +70,16 @@ describe("the tour's anchors", () => {
     expect(at("terminals-tab")[0].getAttribute("role")).toBe("toolbar");
   });
 
-  it("the rail's tabs are drawn by the rail, and the status bar marks nothing (D27)", async () => {
+  it("the rail's tabs are drawn by the rail", async () => {
     await act(async () =>
       root.render(
-        <>
-          <RightRail tabs={["discussion", "talk", "files", "changes"]} active="discussion" onSelect={() => {}} fullscreen={false} onToggleFullscreen={() => {}}>
-            <div />
-          </RightRail>
-          <Footer />
-        </>,
+        <RightRail tabs={["discussion", "talk", "files", "changes"]} active="discussion" onSelect={() => {}} fullscreen={false} onToggleFullscreen={() => {}}>
+          <div />
+        </RightRail>,
       ),
     );
     expect(at("rail")).toHaveLength(1);
     expect(at("rail")[0].getAttribute("role")).toBe("tablist");
-    expect(host.querySelector(".rl-app-footer [data-tour]")).toBeNull();
   });
 
   it("each of the shell's anchors is carried by exactly the element it means", () => {

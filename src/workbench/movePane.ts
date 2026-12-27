@@ -1,5 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-import { isSplit, normalizeWeights, paneIdsOf, type LayoutNode, type SessionKey, type WorkbenchState } from "./model";
+import { isSplit, normalizeWeights, paneIdsOf, type LayoutNode, type SessionKey, type Tab, type WorkbenchState } from "./model";
+
+/** The tab that takes the place of one leaving `index` of the strip: its
+ *  right neighbour, else its left. `order` may still hold the leaver when
+ *  `tabs` already says it is docked: the drawer's tabs are not in the strip. */
+export function neighbourTab(order: readonly string[], tabs: Readonly<Record<string, Tab>>, index: number): string | null {
+  const shown = (id: string) => !!tabs[id] && !tabs[id].docked;
+  return order.slice(index).find(shown) ?? order.slice(0, index).reverse().find(shown) ?? null;
+}
 
 export type PaneDropEdge = "left" | "right" | "top" | "bottom" | "center";
 function replace(node: LayoutNode, id: string, value: LayoutNode): LayoutNode {
@@ -54,7 +62,7 @@ export function placePane(state: WorkbenchState, paneId: string, targetId: strin
     dst.tabs[to.id] = { ...current, root: replace(current.root, targetId, pair), focusedPaneId: paneId, zoomed: undefined, autoZoomed: undefined };
     if (fromKey !== toKey) { delete src.panes[paneId]; dst.panes[paneId] = source.panes[paneId]; }
   }
-  if (!src.activeTabId || !src.tabs[src.activeTabId]) src.activeTabId = src.order.find(id => !src.tabs[id].docked) ?? null;
+  if (!src.activeTabId || !src.tabs[src.activeTabId]) src.activeTabId = neighbourTab(src.order, src.tabs, source.order.indexOf(from.id));
   dst.activeTabId = to.id;
   return { ...state, sets, activeKey: toKey };
 }

@@ -12,6 +12,7 @@ import { useHookConflicts, type HookConflictHealth } from "./useHookConflicts";
 import { HookConflictModal } from "../components/HookConflictModal";
 import { HookConflictWarning } from "../components/HookConflictWarning";
 import { MenuOverlayProvider } from "../components/menuOverlay";
+import { SettingsLinks } from "../components/SettingsLinks";
 import { SettingsMenu } from "../components/SettingsMenu";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const conflict: HookConflict = {
@@ -27,7 +28,7 @@ const registerOverlay = vi.fn();
 function Probe({ project = "/tmp/a", ready = true }: { project?: string; ready?: boolean }) {
   current = useHookConflicts("codex", project, ready);
   return <MenuOverlayProvider value={registerOverlay}>
-    <header>Window controls<SettingsMenu mode={null} theme={null} font={null} lint={null} agents={null} surfaces={null} extensions={null} notifications={null} onOpenIntegrationHooks={current.openDialog}/></header>
+    <header>Window controls<SettingsMenu mode={null} theme={null} font={null} lint={null} agents={null} surfaces={null} extensions={null} notifications={null} links={(go) => <SettingsLinks go={go} onOpenIntegrationHooks={current.openDialog}/>}/></header>
     <HookConflictWarning health={current}/>
     {current.dialogOpen && <HookConflictModal health={current}/>}
   </MenuOverlayProvider>;

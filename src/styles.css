@@ -3367,26 +3367,6 @@ html[data-rl-tile-drag] * {
    carries this class, so the door island lands where the strip will be
    instead of jumping once the chunk arrives. */
 .rl-wb-strip { flex: none; height: 34px; box-sizing: border-box; }
-/* The status bar (W6, RLFooter): one 28px row — status left, the Plan a
-   build pill's place in the centre (MonochatIsland centres its pill on this
-   row), the bridge right. The lazy bar's placeholder holds the same row. */
-.rl-statusbar { position: relative; flex: none; height: 28px; box-sizing: border-box; display: flex; align-items: center; gap: 14px; padding: 0 12px; border-top: 1px solid var(--color-rule); background: var(--color-canvas); color: var(--color-ink-muted); font-size: 12px; white-space: nowrap; user-select: none; }
-.rl-statusbar .rl-footer-status, .rl-statusbar .rl-footer-meta { flex: 1 1 0; display: flex; align-items: center; gap: 7px; }
-.rl-statusbar .rl-footer-meta { justify-content: flex-end; }
-.rl-statusbar-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.rl-statusbar-press { color: inherit; font: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
-.rl-statusbar-press:hover span:last-child { color: var(--color-ink); text-decoration: underline; }
-.rl-statusbar-dot { width: 6px; height: 6px; border-radius: 9999px; display: inline-block; flex: none; }
-.rl-statusbar-sep { color: var(--color-rule); }
-.rl-statusbar-chip { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 8px; border-radius: 9999px; border: 1px solid var(--color-rule); background: none; color: var(--color-ink); font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; }
-.rl-statusbar-chip[data-tone="needs"] { border-color: color-mix(in srgb, var(--color-warning) 60%, var(--color-rule)); }
-.rl-statusbar-chip[data-tone="info"] { border-color: color-mix(in srgb, var(--color-info) 60%, var(--color-rule)); }
-/* The status bar's chips (D26): Memory on the left — a dot and the word,
-   its detail in the tooltip — and the live session on the right, where an
-   editor puts presence. Both are 20 px inside the 28 px row. */
-.rl-statusbar-quiet { display: inline-flex; align-items: center; gap: 6px; height: 20px; padding: 0 6px; border: 0; border-radius: 5px; background: none; color: inherit; font: inherit; cursor: pointer; }
-.rl-statusbar-quiet:hover, .rl-statusbar-quiet[aria-expanded="true"] { background: var(--color-fill-2); color: var(--color-ink); }
-.rl-statusbar-quiet:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--color-focus-rim); }
 /* The top bar (D26, RLTopBar): 38 px, the traffic lights' 84 px, 13 px text
    and 16 px icons; six elements and nothing else. */
 .rl-topbar { position: relative; flex: none; height: 38px; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 0 10px 0 84px; background: var(--color-canvas); border-bottom: 1px solid var(--color-rule); color: var(--color-ink); font-family: var(--font-sans); font-size: 13px; line-height: 1; white-space: nowrap; user-select: none; }
@@ -3460,9 +3440,6 @@ html[data-rl-tile-drag] * {
   html[data-rl-boot="closed"] .rl-app-header {
     transform: translateY(8px);
   }
-  html[data-rl-boot="closed"] .rl-app-footer {
-    transform: translateY(-8px);
-  }
   html[data-rl-boot="closed"] .rl-sidebar-clip {
     transform: translateX(48px);
   }
@@ -3474,7 +3451,6 @@ html[data-rl-tile-drag] * {
     transform: scale(0.985);
   }
   html[data-rl-boot="opening"] .rl-app-header,
-  html[data-rl-boot="opening"] .rl-app-footer,
   html[data-rl-boot="opening"] .rl-sidebar-clip,
   html[data-rl-boot="opening"] .rl-pane-clip,
   html[data-rl-boot="opening"] .rl-doc-column {

@@ -31,8 +31,9 @@ import type { SessionSummary } from "../types";
 import { computeRevisionDisplay } from "./revisionVersions";
 import { planBuildState, sessionMode, type ModeKind } from "./sessionMode";
 
-/** Why a row is in Needs you; the tag at the row's right end. */
-export type NeedReason = "Question" | "Permission";
+/** Why a row is in Needs you; the tag at the row's right end. `Review`: its
+ *  agent asked for a code review and is waiting on it. */
+export type NeedReason = "Question" | "Permission" | "Review";
 
 /** A terminal session launched from the start screen whose plan has not
  *  arrived. `title` is the prompt until a plan title (or the CLI's own
@@ -416,11 +417,13 @@ export interface RowStatus {
   detail?: string;
 }
 
-// The one status vocabulary: whatever the agent waits on, the row says
-// "Needs you"; what it waits on is the tooltip's.
+// The one status vocabulary: whatever the agent waits on in its terminal, the
+// row says "Needs you"; what it waits on is the tooltip's. A code review is
+// somewhere else to go, so it has its own words.
 const NEED_STATUS: Record<NeedReason, RowStatus> = {
   Question: { word: "Needs you", tone: "redline", icon: "dot", detail: "Claude asked you something and is waiting" },
   Permission: { word: "Needs you", tone: "redline", icon: "dot", detail: "Claude is waiting for you to allow a tool" },
+  Review: { word: "Review ready", tone: "redline", icon: "dot", detail: "Its agent is waiting for your code review" },
 };
 
 /** Where a row is in its life, in one line. A spinner means something is

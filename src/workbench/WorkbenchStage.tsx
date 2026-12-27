@@ -33,7 +33,7 @@ import { beginMeasure, endMeasure } from "./perf";
 import type { PaneStatus } from "./status";
 import { useWorkbench, type WorkbenchStore } from "./store";
 import type { TabStripItem } from "./TabStrip";
-import { tabLead } from "./view";
+import { selectDrawerCovers, tabLead } from "./view";
 import ViewChips from "./ViewChips";
 import { PANE_PRESS_EVENT } from "../lib/pressRelease";
 import { TerminalDrawer } from "./TerminalDrawer";
@@ -102,7 +102,7 @@ const selectKey = (s: ReturnType<WorkbenchStore["getState"]>) => s.activeKey;
 export function WorkbenchStage({ store, renderPane, describePane, onSplitDragging, right, onNewTab, onNewTerminal, terminalLabels, sessionLabels, onCloseTab, onSplit, onClosePane, room, onNoRoom }: WorkbenchStageProps) {
   const set = useWorkbench(store, selectSet);
   const activeKey = useWorkbench(store, selectKey);
-  const drawerMaximized = useWorkbench(store, s => !!s.drawer?.open && !!s.drawer.maximized);
+  const drawerMaximized = useWorkbench(store, selectDrawerCovers);
   const activeTabId = set?.activeTabId ?? null;
   // The tab whose panes count as visible: one deferred frame behind the
   // DOM, so a switch paints before the panes react to it.

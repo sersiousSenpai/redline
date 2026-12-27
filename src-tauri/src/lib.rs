@@ -630,6 +630,8 @@ struct PendingReviewEntry {
     /// When this curl was held — pushes recorded BEFORE it are old news and
     /// must not be re-reported in the reply.
     held_at: i64,
+    /// What `review-requested` said of it, kept for `held_reviews`.
+    event: ReviewRequestedEvent,
 }
 
 #[derive(Clone)]
@@ -648,9 +650,10 @@ impl PendingReviews {
     /// Register a held review curl. A stale entry for the same review (an
     /// earlier `/redline-code-review` the agent abandoned or re-ran) is released
     /// with a benign superseded message rather than left hanging.
-    fn register(&self, review_id: &str) -> (oneshot::Receiver<String>, u64) {
+    fn register(&self, event: ReviewRequestedEvent) -> (oneshot::Receiver<String>, u64) {
+        let review_id = event.review_id.clone();
         let mut map = self.map.lock().unwrap();
-        if let Some(stale) = map.remove(review_id) {
+        if let Some(stale) = map.remove(&review_id) {
             tracing::warn!(review_id = %review_id, "superseding a stale held review curl");
             let _ = stale
                 .tx
@@ -659,11 +662,12 @@ impl PendingReviews {
         let token = self.next_token.fetch_add(1, Ordering::SeqCst);
         let (tx, rx) = oneshot::channel();
         map.insert(
-            review_id.to_string(),
+            review_id,
             PendingReviewEntry {
                 token,
                 tx,
                 held_at: now_millis(),
+                event,
             },
         );
         (rx, token)
@@ -683,9 +687,12 @@ impl PendingReviews {
             _ => None,
         }
     }
-    /// A curl is currently held for this review (Submit will answer it live).
-    fn has(&self, review_id: &str) -> bool {
-        self.map.lock().unwrap().contains_key(review_id)
+    /// Every review an agent is waiting on, the longest wait first.
+    fn held(&self) -> Vec<ReviewRequestedEvent> {
+        let map = self.map.lock().unwrap();
+        let mut rows: Vec<_> = map.values().map(|e| (e.held_at, e.token, e.event.clone())).collect();
+        rows.sort_by_key(|(at, token, _)| (*at, *token));
+        rows.into_iter().map(|(_, _, event)| event).collect()
     }
 }
 
@@ -709,7 +716,8 @@ impl Drop for ReviewDetachGuard {
             tracing::info!(review_id = %self.review_id, "held review curl detached before a decision");
         }
         // Emitted unconditionally: whether answered, cancelled, or capped, the
-        // hold is over — the frontend re-checks `review_hold_active`.
+        // hold is over — the frontend re-reads `held_reviews` (a newer curl for the same review
+        // may already hold it again).
         let _ = self.app_handle.emit(
             "review-released",
             ReviewReleasedEvent {
@@ -4844,6 +4852,9 @@ struct ReviewRequestedEvent {
     repo_path: String,
     source: String,
     round: i64,
+    /// The dock terminal the curl came from: the session row it marks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    terminal_id: Option<String>,
 }
 
 /// A held review curl ended (answered, dismissed, capped, or cancelled).
@@ -4955,16 +4966,25 @@ async fn handle_review_start(
         .flatten()
     };
     if terminal_id.is_some() {
-        session.terminal_id = terminal_id;
+        session.terminal_id = terminal_id.clone();
         let _ = db.upsert_code_review(&session);
     }
 
-    // Open the pane, then hold.
+    // Hold, then say so: the UI answers `review-requested` by reading
+    // `held_reviews`, which must already list this one.
     let event = ReviewRequestedEvent {
         review_id: session.review_id.clone(),
         repo_path: session.repo_path.clone(),
         source: session.source.clone(),
         round: session.round,
+        terminal_id,
+    };
+    let (rx, token) = app_state.pending_reviews.register(event.clone());
+    let _guard = ReviewDetachGuard {
+        pending: app_state.pending_reviews.clone(),
+        app_handle: app_state.app_handle.clone(),
+        review_id: session.review_id.clone(),
+        token,
     };
     if let Err(e) = app_state.app_handle.emit("review-requested", event) {
         tracing::warn!(error = %e, "failed to emit review-requested");
@@ -4988,13 +5008,6 @@ async fn handle_review_start(
         Some(&format!("round {}", session.round)),
     );
 
-    let (rx, token) = app_state.pending_reviews.register(&session.review_id);
-    let _guard = ReviewDetachGuard {
-        pending: app_state.pending_reviews.clone(),
-        app_handle: app_state.app_handle.clone(),
-        review_id: session.review_id.clone(),
-        token,
-    };
     tracing::info!(
         review_id = %session.review_id,
         round = session.round,
@@ -5015,11 +5028,12 @@ async fn handle_review_start(
     (StatusCode::OK, body).into_response()
 }
 
-/// Whether a held review curl is waiting on this review — drives the pane's
-/// "Submit sends to the agent" affordance (vs. read-only browsing).
+/// The reviews agents are waiting on: the pane's "Submit sends to the agent"
+/// affordance (vs. read-only browsing), the session row's "Review ready" and
+/// the top bar's count all read this one list.
 #[tauri::command]
-fn review_hold_active(pending: tauri::State<'_, PendingReviews>, review_id: String) -> bool {
-    pending.has(&review_id)
+fn held_reviews(pending: tauri::State<'_, PendingReviews>) -> Vec<ReviewRequestedEvent> {
+    pending.held()
 }
 
 /// Submit the review: serialize the current annotation set (or the approval
@@ -9845,13 +9859,17 @@ fn ledger_list_events(
 }
 
 /// Re-walk the hash chain and report whether it verifies (and the first bad seq
-/// if not).
+/// if not). The verdict is kept as the 6h deep check's is: a pass here clears a
+/// failure it reported.
 #[tauri::command]
-fn ledger_verify(store: tauri::State<'_, SessionStore>) -> Result<ledger::ChainVerdict, String> {
-    store
-        .database()
-        .verify_ledger_chain()
-        .map_err(|e| e.to_string())
+fn ledger_verify(app: AppHandle, store: tauri::State<'_, SessionStore>) -> Result<ledger::ChainVerdict, String> {
+    let db = store.database();
+    let verdict = db.verify_ledger_chain().map_err(|e| e.to_string())?;
+    if let Err(e) = memstatus::record_deep_check(&db, &verdict, now_millis()) {
+        tracing::warn!(error = %e, "deep ledger verdict not saved");
+    }
+    let _ = app.emit("memory-changed", ());
+    Ok(verdict)
 }
 
 /// Fetch a stored prompt body by id (the Ledger pane's body viewer).
@@ -9878,7 +9896,7 @@ fn ledger_prompt_models(
 }
 
 /// Filtered, cursor-paged Timeline query — the Memory surface's spine.
-/// `ledger_list_events` above keeps its single capped read for the pill's
+/// `ledger_list_events` above keeps its single capped read for the
 /// quick inspector; this one chains pages via `filters.before_seq`, so the
 /// whole history is reachable. Off the main thread (`OFF_MAIN_COMMANDS`): pages
 /// join provenance per row.
@@ -10824,7 +10842,7 @@ async fn classmem_organize(
     }))
 }
 
-/// The one quiet surface's data source: everything the memory pill + inspector
+/// The one quiet surface's data source: everything the Memory page and the gear's dot
 /// need in a single read. `live` is always true (the keeper is always running);
 /// `backlog` is un-organized ledger growth; `chainOk` is a live re-verify.
 ///
@@ -11096,7 +11114,7 @@ fn classmem_revert_run(
 /// latency, error rate, canary reverts + trend, fan-out, digest ratio,
 /// orphan/duplicate rates, provenance violations, the queue depth. The
 /// Health tab reads it lazily; it is NOT folded into `memory_status`, which
-/// the pill polls on every `memory-changed`.
+/// the gear's dot re-reads on every `memory-changed`.
 ///
 /// Calls `catalog_health` directly, NOT `MemoryApi::health()`: the full report
 /// re-hashes the entire ledger chain first, only to throw that verdict away —
@@ -11327,7 +11345,7 @@ const OFF_MAIN_COMMANDS: &[&str] = &[
     "codex_restore_live",
     "term_attention_snapshot",
     "thread_meters",
-    // The memory surfaces (pill, inspector, Health, Catalog, Cosmos, Ask) and the
+    // The memory surfaces (the gear's dot, inspector, Health, Catalog, Cosmos, Ask) and the
     // mirror: every one reads or writes SQLite or the vault on disk.
     "classmem_latest_run",
     "classmem_node",
@@ -11857,7 +11875,7 @@ pub fn run() {
             mission::mission_unqueue,
             mission::mission_turn_status,
             mission_set_active,
-            review_hold_active,
+            held_reviews,
             submit_review_feedback,
             dismiss_review,
             review::review_open,

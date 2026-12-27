@@ -170,6 +170,10 @@ export function doorLands(view: Pick<StageView, "focusedKind">): boolean {
   return view.focusedKind === "door";
 }
 
+/** The maximized terminal drawer has the whole stage: no pane is on screen,
+ *  so the door has no plate to land on. */
+export const selectDrawerCovers = (state: WorkbenchState): boolean => !!state.drawer?.open && state.drawer.maximized;
+
 /** The geometry the browser's native webview re-reads its rect on: the
  *  set, the tab, its layout tree — every split's path and weights, so the
  *  webview follows each divider — and the zoom. */

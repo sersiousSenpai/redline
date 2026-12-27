@@ -338,3 +338,12 @@ export function useSessionTerminals(enabled: boolean): {
   }, [enabled, bind]);
   return { terminals, attention, titles, bind };
 }
+
+/** The sidebar rows of the session behind a dock terminal: its plan's, its
+ *  launch's, or, for a terminal that is no session's own agent, the plan in
+ *  whose set it was opened. */
+export function terminalRowKeys(terminalId: string, sessionTerminals: ReadonlyMap<string, string>, owners: Readonly<Record<string, string>>): string[] {
+  const plans = [...sessionTerminals].filter(([, id]) => id === terminalId).map(([sessionId]) => `plan:${sessionId}`);
+  const owner = owners[terminalId];
+  return [...plans, `launch:${terminalId}`, ...(plans.length === 0 && owner ? [owner] : [])];
+}

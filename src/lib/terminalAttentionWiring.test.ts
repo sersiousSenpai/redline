@@ -9,7 +9,7 @@ const tabs = readFileSync("src/components/TerminalTabs.tsx", "utf8");
 // The ⌘⇧J jump lives in App (it selects the session, the wall and the tile
 // through the workbench) while TerminalTabs owns which terminal it lands on.
 // These pin the seams a refactor could cut silently: the key must be caught
-// in the CAPTURE phase or a focused xterm eats it, the footer's chip must run
+// in the CAPTURE phase or a focused xterm eats it, the top bar's chip must run
 // the same action, and an interrupt must reach the daemon.
 describe("terminal attention wiring", () => {
   it("catches ⌘⇧J in the capture phase, ahead of a focused terminal", () => {
@@ -22,8 +22,8 @@ describe("terminal attention wiring", () => {
 
   it("the jump steps out from under the front door, asks the fleet which terminal, then shows it across sessions", () => {
     const start = app.indexOf("const jumpToNeedsYou = useCallback(");
-    const jump = app.slice(start, app.indexOf("}, [ensureTerminalReady, showTerminal]);", start));
-    expect(jump).toContain("if (termNeedYouRef.current === 0) return;");
+    const jump = app.slice(start, app.indexOf("}, [ensureTerminalReady, showTerminal, openHeldReview]);", start));
+    expect(jump).toContain("if (count === 0) return;");
     expect(jump).toContain("setFrontDoorOpen(false)");
     expect(jump).toContain("dock?.nextNeedsYou()");
     expect(jump).toContain("showTerminal(target, true)");
@@ -57,9 +57,8 @@ describe("terminal attention wiring", () => {
 
   it("the dock's count reaches the top bar, whose \"need you\" runs the same jump", () => {
     expect(app).toContain("onNeedsYouChange={setTermNeedYou}");
-    // D26: the count left the status bar for the top bar's "N need you".
     const header = app.slice(app.indexOf("      <Header\n"), app.indexOf("      <HookConflictWarning"));
-    expect(header).toContain("needsYou={termNeedYou}");
+    expect(header).toContain("needsYou={needsYou}");
     expect(header).toContain("onJumpToNeedsYou={jumpToNeedsYou}");
     expect(app).not.toContain("termHasUnseen");
   });

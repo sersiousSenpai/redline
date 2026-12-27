@@ -15,6 +15,16 @@ import type {
   ReviewQuestion,
 } from "../types";
 
+/** A review an agent is waiting on (`held_reviews`): its curl is held until
+ *  you answer. `terminalId` is the dock terminal it came from, if one. */
+export interface HeldReview {
+  reviewId: string;
+  repoPath: string;
+  source: DiffSource;
+  round: number;
+  terminalId?: string;
+}
+
 /** Owns the Code Review surface: which repo/source is being reviewed, the
  *  parsed diff, the line-anchored annotations, and per-file viewed state.
  *  The active review id is persisted
@@ -44,9 +54,10 @@ export function useReview(visible = true) {
   const [viewed, setViewed] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // A `/redline-code-review` curl is held open on this review — Submit/Approve/
-  // Dismiss will answer the agent directly.
-  const [holdActive, setHoldActive] = useState(false);
+  // Every `/redline-code-review` curl held open, as the daemon lists them:
+  // on the active one Submit/Approve/Dismiss answer the agent directly.
+  const [held, setHeld] = useState<readonly HeldReview[]>([]);
+  const holdActive = held.some((h) => h.reviewId === activeReviewId);
   // Bumped by review-requested so the diff re-resolves even when repo+source
   // are unchanged (a re-run is a new round of the same diff coordinates).
   const [refreshNonce, setRefreshNonce] = useState(0);
@@ -204,57 +215,40 @@ export function useReview(visible = true) {
     };
   }, [refreshAnnotations]);
 
-  // A held `/redline-code-review` curl requested this review: adopt its repo/
-  // source/round and enter hold mode. `review-released` ends the hold
-  // (answered, dismissed, capped, or the curl died).
+  /** Put a held review on the pane: its repo/source/round, in hold mode. */
+  const adoptReview = useCallback((h: HeldReview) => {
+    setRepo(h.repoPath);
+    setSource(h.source);
+    setActiveReviewId(h.reviewId);
+    setReview({ ...h, createdAt: Date.now() });
+    setRefreshNonce((n) => n + 1);
+  }, [setRepo, setSource, setActiveReviewId]);
+
+  // A held curl asking for a review is adopted. The daemon's list is re-read
+  // on every start and end of a hold (answered, dismissed, capped, superseded,
+  // or the curl died) and once on load: the hold lives in the daemon, not the
+  // webview, so a reload is still in hold mode.
   useEffect(() => {
     let alive = true;
-    const reqP = listen<{
-      reviewId: string;
-      repoPath: string;
-      source: DiffSource;
-      round: number;
-    }>("review-requested", (e) => {
+    const read = () =>
+      void invoke<HeldReview[]>("held_reviews")
+        .then((rows) => {
+          if (alive && Array.isArray(rows)) setHeld(rows);
+        })
+        .catch(() => {});
+    read();
+    const reqP = listen<HeldReview>("review-requested", (e) => {
       if (!alive) return;
-      const { reviewId, repoPath, source: src, round } = e.payload;
-      setRepo(repoPath);
-      setSource(src);
-      setActiveReviewId(reviewId);
-      setReview({
-        reviewId,
-        repoPath,
-        source: src,
-        round,
-        createdAt: Date.now(),
-      });
-      setHoldActive(true);
-      setRefreshNonce((n) => n + 1);
+      adoptReview(e.payload);
+      read();
     });
-    const relP = listen<{ reviewId: string }>("review-released", (e) => {
-      if (!alive || e.payload.reviewId !== activeReviewIdRef.current) return;
-      setHoldActive(false);
-    });
+    const relP = listen("review-released", read);
     return () => {
       alive = false;
       void reqP.then(dropListener);
       void relP.then(dropListener);
     };
-  }, [setRepo, setSource, setActiveReviewId]);
-
-  // Reload survival: if the pane restores while a curl is still held (the
-  // hold lives in the daemon, not the webview), re-enter hold mode.
-  useEffect(() => {
-    if (!activeReviewId) return;
-    let alive = true;
-    void invoke<boolean>("review_hold_active", { reviewId: activeReviewId })
-      .then((held) => {
-        if (alive && held) setHoldActive(true);
-      })
-      .catch(() => {});
-    return () => {
-      alive = false;
-    };
-  }, [activeReviewId]);
+  }, [adoptReview]);
 
   /** Answer the held curl with the current annotation set (or approval). */
   const submitReview = useCallback(
@@ -267,7 +261,7 @@ export function useReview(visible = true) {
           approve,
           approveMessage: approveMessage ?? null,
         });
-        setHoldActive(false);
+        setHeld((l) => l.filter((h) => h.reviewId !== reviewId));
         setError(null);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -282,7 +276,7 @@ export function useReview(visible = true) {
     if (!reviewId) return;
     try {
       await invoke("dismiss_review", { reviewId });
-      setHoldActive(false);
+      setHeld((l) => l.filter((h) => h.reviewId !== reviewId));
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     }
@@ -431,6 +425,8 @@ export function useReview(visible = true) {
     error,
     stale,
     getFingerprint,
+    held,
+    adoptReview,
     holdActive,
     submitReview,
     dismissReview,

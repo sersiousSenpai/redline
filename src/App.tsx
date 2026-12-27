@@ -90,7 +90,6 @@ import {
 } from "./lib/restoreAttempt";
 import { useAutoResume, type AutoStart } from "./lib/useAutoResume";
 import { useAutoNotice, useResumePills } from "./components/ResumePill";
-const Footer = lazy(() => import("./components/Footer").then(m => ({ default: m.Footer })));
 // The OS notifications and the Dock badge: renders nothing, and nothing in
 // it is on the boot path.
 const AttentionAlerts = lazy(() => import("./components/AttentionAlerts").then(m => ({ default: m.AttentionAlerts })));
@@ -188,13 +187,6 @@ const QuickOpen = lazy(() => import("./workbench/QuickOpen"));
 const ChangesRail = lazy(() => import("./workbench/ChangesRail"));
 import { MenuOverlayProvider } from "./components/menuOverlay";
 import type { DrafterSaveState } from "./components/PromptDrafter";
-// Lazy: a settings pane. Its module also feeds MemorySurface (class tree +
-// portability sections), so the chunk is shared with that surface's family.
-const MemoryInspector = lazy(() =>
-  import("./components/MemoryInspector").then((m) => ({
-    default: m.MemoryInspector,
-  })),
-);
 // Every lazy surface body's chunk, keyed by the surface that mounts it (the
 // loaders live with their panes, `workbench/panes/*`). The boot effect
 // prefetches the LANDING surface's entry the moment `initialSurface`
@@ -216,8 +208,9 @@ const SURFACE_CHUNK_LOADERS: Partial<
 function prefetchSurfaceChunk(surface: string): void {
   void SURFACE_CHUNK_LOADERS[surface]?.().catch(() => {});
 }
-import { useReview } from "./hooks/useReview";
+import { useReview, type HeldReview } from "./hooks/useReview";
 import { useStableHandlers, useStableValue } from "./hooks/useStable";
+import type { LiveSession } from "./collab/liveSession";
 import { keepEqual, keepEqualRows } from "./lib/keepEqual";
 import { useObservedRef } from "./hooks/useObservedRef";
 import { useTextClearance } from "./hooks/useTextClearance";
@@ -292,7 +285,7 @@ const TombScreen = lazy(() => import("./components/TombScreen").then((m) => ({ d
 // (lib/sessionTerminals): the Agent tab, the sidebar's launch rows and their
 // spinners read it. The dock pins itself over an Agent pane's CLI view
 // (lib/stageDock).
-import { attentionKinds, reduceLaunches, sidebarActivity, sidebarLaunches, useSessionTerminals, type FlowLaunch, type LaunchEvent, type LaunchProc } from "./lib/sessionTerminals";
+import { attentionKinds, reduceLaunches, sidebarActivity, sidebarLaunches, terminalRowKeys, useSessionTerminals, type FlowLaunch, type LaunchEvent, type LaunchProc } from "./lib/sessionTerminals";
 import type { LivePty } from "./lib/terminalWorkspace";
 import { agentLiveness } from "./lib/stillRunning";
 // The comment composer opens on a gesture — a selection's menu — so it rides
@@ -306,7 +299,7 @@ import { FlashOverlay } from "./components/FlashOverlay";
 const CommandPalette = lazy(() => import("./components/CommandPalette").then((m) => ({ default: m.CommandPalette })));
 import { playInterceptBeep, DEFAULT_SOUND } from "./audio/beep";
 import { buildResumeBuildCommand, buildResumeCommand, codexRestorePrompt, handoffPrompt } from "./lib/resumeCommand";
-import { buildCommands } from "./lib/commands";
+import type { CommandDeps } from "./lib/commands";
 import { isCloseKey, isCloseWindowKey, isDockKey, isNeedsYouKey, isNewPlanKey, isNewTabKey, isPaletteKey, isQuickOpenKey, isRailToggleKey, isReopenTabKey, isSidebarToggleKey, isSnapBackKey, isZoomPaneKey, splitKeyOf, tabCycleKeyOf, tabIndexKeyOf, isSplitAnywhereKey } from "./lib/keymap";
 import { loadDictation } from "./lib/dictationComposer";
 import type { TalkContext } from "./audio/dictationHost";
@@ -316,6 +309,7 @@ import {
   defaultWorkspace,
   headerSurfaces,
   initialSurface,
+  MEMORY_SURFACE,
   parseWorkspace,
   projectKind,
   readWorkspaceCache,
@@ -376,7 +370,7 @@ import { createWorkbenchStore, useWorkbench } from "./workbench/store";
 import { bootToHome, migrateToWorkbenchOnce, persistWorkbench, readWorkbench, retireLegacyKeys } from "./workbench/persist";
 import { useDraftPaneSync } from "./workbench/useDraftPaneSync";
 import { captureWorkLaunchOrigin, launchedWorkAction, mintedDraftAction, type WorkLaunchOrigin } from "./workbench/workLaunch";
-import { activePanes, doorLands, findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectFocusedDoorDestination, selectLayoutKey, selectStageView, selectTabCompanion, selectVisibleCompanion, shownPanes, tileOf } from "./workbench/view";
+import { activePanes, doorLands, findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectDrawerCovers, selectFocusedDoorDestination, selectLayoutKey, selectStageView, selectTabCompanion, selectVisibleCompanion, shownPanes, tileOf } from "./workbench/view";
 import { needsYouTerminals, terminalStatus, wallStatus } from "./workbench/status";
 import type { NeedReason } from "./lib/sessionGroups";
 import { HOME_KEY, activeSessionOf, activeTabOf, layoutMinWidth, tabMinWidth, isDocumentKind, isSplit, launchIdOf, launchKey, paneIdsOf, planKey, sessionIdOf, singletonHolder, type AnyPane, type PaneInit, type PaneKind, type SessionKey, type WorkbenchState } from "./workbench/model";
@@ -757,11 +751,13 @@ function App() {
   const [chipPresses, setChipPresses] = useState<ChipPresses>({ surfaceKey: "", on: {} });
   const [summaries, setSummaries] = useState<SessionSummary[]>([]);
   // The selected session: the workbench's active set (`StageView.activeId`),
-  // plus the collab joined key — a room with no session key of its own —
-  // kept beside it.
+  // under the collab joined key while its Plan tab is the one in front. The
+  // key is kept for as long as the room is joined, wherever you are.
   const view = useWorkbench(wb, selectStageView);
   const [joinedId, setJoinedId] = useState<string | null>(null);
-  const activeId: string | null = joinedId ?? view.activeId;
+  const joinedIdRef = useRef(joinedId);
+  joinedIdRef.current = joinedId;
+  const activeId: string | null = joinedId && joinedId.split(":")[1] === view.activeId ? joinedId : view.activeId;
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
   // The browser's owner filter (W5, lib/browserOwner): the session on screen
@@ -772,13 +768,12 @@ function App() {
   const browserOwner: string | null = view.activeId ? planKey(view.activeId) : launchIdOf(wbActiveKey) ? wbActiveKey : null;
   const browserOwnerRef = useRef(browserOwner);
   browserOwnerRef.current = browserOwner;
-  // The one writer, in both forms (`leaveJoined` passes an updater). D29: a
+  // The one writer. D29: a
   // session is OPENED, never switched to — its Plan tab opens in the set on
   // screen, or comes forward if that set has it (`openInActive`); the strip
   // stays. "No session" is Home's set. The per-session sets stay behind the
   // strip: "Open as workspace" (`openWorkspace`) is the old switch.
-  const setActiveId = useCallback((next: string | null | ((prev: string | null) => string | null)) => {
-    const value = typeof next === "function" ? next(activeIdRef.current) : next;
+  const setActiveId = useCallback((value: string | null) => {
     // "No session" is Home only on Home: a launch's set has no session id
     // either, and Home pressed there must still go Home.
     if (value === null && activeIdRef.current === null && wb.getState().activeKey === HOME_KEY) return;
@@ -790,7 +785,6 @@ function App() {
       if (sid) wb.dispatch({ type: "selectSession", key: planKey(sid) });
       return;
     }
-    setJoinedId(null);
     if (!value) {
       wb.dispatch({ type: "selectSession", key: HOME_KEY });
       return;
@@ -806,13 +800,11 @@ function App() {
   /** A session's own pane (its Agent tab, a launch's), opened as a tab in
    *  the set on screen (D29). */
   const openSessionPane = useCallback((pane: PaneInit) => {
-    setJoinedId(null);
     wb.dispatch({ type: "openInActive", pane });
   }, []);
   /** "Open as workspace" (D29): the session's own set, its Plan, Agent and
    *  Terminals tabs — the switch a row click used to be. */
   const openWorkspace = useCallback((sessionId: string) => {
-    setJoinedId(null);
     wb.dispatch({ type: "selectSession", key: planKey(sessionId), defaults: { agentTerminalId: sessionTerminalsRef.current.get(sessionId) ?? null } });
   }, []);
   const sessionTerminalsRef = useRef<ReadonlyMap<string, string>>(new Map());
@@ -1640,12 +1632,12 @@ function App() {
     const state = wb.getState();
     const set = state.sets[key];
     const tab = tabId ? set?.tabs[tabId] : null;
-    if (!set || !tab || set.order.length < 2 || isSplit(tab.root)) return false;
+    if (!set || !tab || isSplit(tab.root) || !set.order.some((id) => id !== tabId && !set.tabs[id].docked)) return false;
     const pane = set.panes[tab.focusedPaneId];
     if (pane?.kind !== "door" || !untouchedDoors.current.has(pane.id)) return false;
     if (readSharedDraft(pane.data.draftKey).trim()) return false;
     untouchedDoors.current.delete(pane.id);
-    wb.dispatch({ type: "closeTab", key, tabId: tab.id });
+    wb.dispatch({ type: "closeTab", key, tabId: tab.id, back: true });
     return true;
   }, []);
   // A door pane that has left the workbench (closed, converted, pruned)
@@ -2168,9 +2160,6 @@ function App() {
   const [sendPending, setSendPending] = useState(false);
   const sendPendingRef = useRef(false);
   const [sendError, setSendError] = useState<string | null>(null);
-  // Memory is plumbing: no per-surface toolbar panes anymore. One ephemeral,
-  // read-mostly inspector (Lake / Catalog / Settings) behind the quiet pill.
-  const [memoryInspectorOpen, setMemoryInspectorOpen] = useState(false);
   // The palette's front-door toggle. (⌘J is the rail's Talk now, W4.)
   const toggleDoor = useCallback(() => {
     setFrontDoorOpen(value => !value);
@@ -2244,51 +2233,46 @@ function App() {
   const browserHeld = useWorkbench(wb, (s) => singletonHolder(s, "browser", browserHolder));
   const wbLayoutKey = `${useWorkbench(wb, selectLayoutKey)}|${browserHeld}`;
   // An agent asking for a code review (a `/redline-code-review` curl holding
-  // for feedback) is news — never a move.
-  // The review surface waits for you: a notice says so once, a footer chip
-  // holds the way in until you go there (or the agent stops waiting), and
-  // from another app the Dock bounces and a notification says it. The agent
-  // waits either way; the hook itself adopts the repo/source/round.
-  const [reviewNews, setReviewNews] = useState<"review" | null>(null);
-  const reviewNewsRef = useRef(reviewNews);
-  reviewNewsRef.current = reviewNews;
-  const tellReview = useCallback(() => {
-    const message = "Review ready";
-    const there = stageSurfaceRef.current === "review";
-    if (!there && reviewNewsRef.current) return;
-    // Already on the review surface, it is on screen: only the OS is told.
-    if (!there) {
-      reviewNewsRef.current = "review";
-      setReviewNews("review");
-      setToast({
-        message,
-        tone: "info",
-        action: { label: "Open", onAction: () => selectSurfaceRef.current("review") },
-        ...(stageSurfaceRef.current === "browser" ? { placement: "top" as const } : {}),
-      });
-    }
-    void import("./lib/osNotice")
-      .then(({ noticeWhenAway }) => noticeWhenAway(message, "An agent is waiting for your code review in Redline."))
-      .catch(() => {});
-  }, []);
+  // for feedback) is news — never a move. Its row in the sidebar says "Review
+  // ready" and the top bar counts it for as long as the agent waits; a notice
+  // says it once a round, and from another app the Dock bounces and a
+  // notification does. The hook itself adopts the repo/source/round.
+  const heldReviewsRef = useRef(codeReview.held);
+  heldReviewsRef.current = codeReview.held;
+  const reviewShownRef = useRef<string | null>(null);
+  reviewShownRef.current = view.visibleKinds.includes("review") ? codeReview.activeReviewId : null;
+  // Whose turn ⌘⇧J is on; a new request starts over from the reviews.
+  const needsTurnRef = useRef(0);
+  const openHeldReview = useStableHandlers({
+    open: (h: HeldReview) => {
+      setFrontDoorOpen(false);
+      codeReview.adoptReview(h);
+      selectSurface("review");
+    },
+  }).open;
   useEffect(() => {
-    let alive = true;
-    const p = listen("review-requested", () => {
-      if (alive) tellReview();
+    const told = new Set<string>();
+    const p = listen<HeldReview>("review-requested", ({ payload }) => {
+      needsTurnRef.current = 0;
+      const key = `${payload.reviewId}:${payload.round}`;
+      if (told.has(key)) return;
+      told.add(key);
+      const message = "Review ready";
+      // Already on the review surface, it is on screen: only the OS is told.
+      if (stageSurfaceRef.current !== "review") {
+        setToast({
+          message,
+          tone: "info",
+          action: { label: "Open", onAction: () => openHeldReview(payload) },
+          ...(stageSurfaceRef.current === "browser" ? { placement: "top" as const } : {}),
+        });
+      }
+      void import("./lib/osNotice")
+        .then(({ noticeWhenAway }) => noticeWhenAway(message, "An agent is waiting for your code review in Redline."))
+        .catch(() => {});
     });
-    return () => {
-      alive = false;
-      void p.then(dropListener);
-    };
-  }, [tellReview]);
-  // Over once you go to the review surface, or once the agent stops
-  // waiting on a review nobody opened.
-  useEffect(() => {
-    if (stageSurface === "review") setReviewNews(null);
-  }, [stageSurface]);
-  useEffect(() => {
-    if (!codeReview.holdActive) setReviewNews(null);
-  }, [codeReview.holdActive]);
+    return () => void p.then(dropListener);
+  }, [openHeldReview]);
   // Sessions whose approval was rescinded (unapprove_plan) this app session —
   // their restore prompt carries the "your stand-down is void" sentence so a
   // resumed claude doesn't obey a stale build-later stand-down in its context.
@@ -2460,8 +2444,8 @@ function App() {
   // browser page has focus) closes from the inside out: a browser pane's
   // page first (BrowserPane closes it on the window event; its last page
   // closes the pane through `onClose`), else the focused pane of a split,
-  // else the tab. Never the window: ⌘⇧W is the window, and the reducer
-  // refills a set whose last tab closed, so Home always keeps a door.
+  // else the tab. Never the window: ⌘⇧W is the window, and the last tab
+  // closed goes Home, which always keeps a door.
   // ── Closing a terminal wall ──────────────────────────────────────────────
   // Every terminal's state and label, as the one TerminalTabs derives them:
   // the tab dots, the sidebar's terminal rows and this prompt read them.
@@ -2809,7 +2793,8 @@ function App() {
   // one needs-you set (`terminalStatus` says "needs"), whatever its last
   // hook said — a permission answered in the card, a build that finished,
   // an agent that died are not; an open question and a held plan are. The
-  // hook's reason names which, when it has one.
+  // hook's reason names which, when it has one. An agent waiting on a code
+  // review reads "Review ready": its terminal is only running a command.
   const flowNeeds = useMemo(() => {
     const out: Record<string, NeedReason> = {};
     const src = { states: termStatuses, attention: terminalKinds, held: heldTermIds, live: liveTermIds };
@@ -2818,8 +2803,13 @@ function App() {
     };
     for (const [sessionId, terminalId] of sessionTerminals) read(`plan:${sessionId}`, terminalId);
     for (const l of flowLaunches) read(`launch:${l.terminalId}`, l.terminalId);
+    for (const { terminalId } of codeReview.held) {
+      if (!terminalId) continue;
+      const own = terminalRowKeys(terminalId, sessionTerminals, wb.getState().owners);
+      for (const key of own) out[key] = "Review";
+    }
     return out;
-  }, [sessionTerminals, flowLaunches, hookNeeds, termStatuses, terminalKinds, heldTermIds, liveTermIds]);
+  }, [sessionTerminals, flowLaunches, hookNeeds, termStatuses, terminalKinds, heldTermIds, liveTermIds, codeReview.held]);
   // A row spins only while its terminal reads "working" the way its tab dot
   // and its nested row do (`terminalStatus`): the hooks' `working` outlives a
   // turn held on your review (the CLI is blocked in the hook, no Stop comes)
@@ -2828,11 +2818,12 @@ function App() {
   const flowWorking = useMemo(() => {
     const out = new Set<string>();
     for (const key of hookWorking) {
+      if (flowNeeds[key] === "Review") continue;
       const term = key.startsWith("plan:") ? sessionTerminals.get(key.slice(5)) : key.startsWith("launch:") ? key.slice(7) : undefined;
       if (!term || !terminalKinds.has(term) || terminalStatus(term, { states: termStatuses, attention: terminalKinds, held: heldTermIds }) === "working") out.add(key);
     }
     return out.size === hookWorking.size ? hookWorking : out;
-  }, [hookWorking, sessionTerminals, terminalKinds, termStatuses, heldTermIds]);
+  }, [hookWorking, sessionTerminals, terminalKinds, termStatuses, heldTermIds, flowNeeds]);
   // The launch on screen: the active `launch:` set's terminal (its Agent tab).
   const wbLaunchId = launchIdOf(wbActiveKey);
   // Pages in the browser that could not load (BrowserPane reports the count).
@@ -2936,6 +2927,7 @@ function App() {
   const [fullCanvas, setFullCanvas] = usePersistedState("redline.fullCanvas", false);
   const [canvasDrawer, setCanvasDrawer] = usePersistedState("redline.canvasDrawer", { open: false, maximized: false });
   const canvasDrawerOpen = useWorkbench(wb, state => !!state.drawer?.open);
+  const drawerCovers = useWorkbench(wb, selectDrawerCovers);
   useEffect(() => { if (fullCanvas && canvasDrawerOpen) setFullCanvas(false); }, [fullCanvas, canvasDrawerOpen, setFullCanvas]);
   const exitFullCanvas = useCallback(() => {
     setFullCanvas(false);
@@ -3259,8 +3251,7 @@ function App() {
   const terminalSessionAction = useCallback((kind: "fork" | "resume", terminalId: string) => terminalSessionActionRef.current(kind, terminalId), []);
   const liveTermIdsRef = useRef(liveTermIds);
   liveTermIdsRef.current = liveTermIds;
-  // How many dock terminals need you (TerminalTabs owns which): the footer
-  // chip, and whether ⌘⇧J has anywhere to go.
+  // How many dock terminals need you (TerminalTabs owns which).
   const [, setTermNeedYou] = useState(0);
   // THE needs-you set (`needsYouTerminals`): every live terminal whose one
   // status (`terminalStatus` — the wall's derivation once it has reported,
@@ -3275,12 +3266,9 @@ function App() {
   );
   const hookLoudRef = useRef(hookLoud);
   hookLoudRef.current = hookLoud;
-  const loudCount = hookLoud.length;
-  // The top bar's "N need you": the same set.
-  const termNeedYou = loudCount;
-  // ⌘⇧J's gate: the same set.
-  const termNeedYouRef = useRef(loudCount);
-  termNeedYouRef.current = loudCount;
+  // The top bar's "N need you": the same set, and the code reviews agents
+  // wait on (one agent waiting on its review counts once).
+  const needsYou = codeReview.held.length + hookLoud.filter((id) => !codeReview.held.some((h) => h.terminalId === id)).length;
   const [activeTermId, setActiveTermId] = useState<string | null>(null);
 
   // Onboarding tour reveal/restore: the spotlight needs its target on-screen, so
@@ -3513,11 +3501,22 @@ function App() {
     void loadDictation().then((m) => m.installDictation(() => talkRef.current));
   }, [terminalMounted]);
 
-  // ⌘⇧J and the footer's "N need you": reveal the dock (out from under the
-  // front door, like any "show me the terminal") and let it land on the next
-  // terminal that needs you. Nothing happens when nothing does.
+  // ⌘⇧J and the top bar's "N need you": the code reviews waiting first, each
+  // on the review surface, then the terminals: reveal the dock (out from
+  // under the front door, like any "show me the terminal") and let it land on
+  // the next one that needs you. Pressed again it goes on to the next, round
+  // and round. Nothing happens when nothing does.
   const jumpToNeedsYou = useCallback(() => {
-    if (termNeedYouRef.current === 0) return;
+    const reviews = heldReviewsRef.current;
+    const count = reviews.length + hookLoudRef.current.length;
+    if (count === 0) return;
+    // A review already on screen is no place to go while there is another.
+    if (count > 1 && reviews[needsTurnRef.current % count]?.reviewId === reviewShownRef.current) needsTurnRef.current++;
+    const review = reviews[needsTurnRef.current++ % count];
+    if (review) {
+      openHeldReview(review);
+      return;
+    }
     setFrontDoorOpen(false);
     // Across sessions: the one that needs you comes forward, its wall and
     // its tile with it, then the tile is hailed and takes the caret.
@@ -3525,7 +3524,7 @@ function App() {
       const target = dock?.nextNeedsYou() ?? hookLoudRef.current[0] ?? null;
       if (target) showTerminal(target, true);
     });
-  }, [ensureTerminalReady, showTerminal]);
+  }, [ensureTerminalReady, showTerminal, openHeldReview]);
   // Capture phase, like the Shift+arrow pane keys below: xterm's handler sits
   // on its helper textarea, so this runs first and the shell never sees it.
   useEffect(() => {
@@ -4289,7 +4288,7 @@ function App() {
       {
         const state = wb.getState();
         const live = list.map((s) => s.sessionId);
-        const joined = activeIdRef.current && isJoinedSessionId(activeIdRef.current) ? activeIdRef.current.split(":")[1] : null;
+        const joined = joinedIdRef.current?.split(":")[1];
         if (joined) live.push(joined);
         for (const key of Object.keys(state.sets) as SessionKey[]) {
           const sid = sessionIdOf(key);
@@ -5605,13 +5604,32 @@ function App() {
     );
   }, []);
 
+  // Its Plan tab goes with it, in every set: nothing is behind it any more.
+  // Its own set too, unless this window has that session itself.
   const leaveJoined = useCallback(() => {
+    const sid = joinedIdRef.current?.split(":")[1];
     setJoinedRoom(null);
-    setActiveId((prev) => {
-      if (!isJoinedSessionId(prev)) return prev;
-      return summaries[0]?.sessionId ?? null;
-    });
+    setJoinedId(null);
+    if (!sid || summaries.some((s) => s.sessionId === sid)) return;
+    wb.dispatch({ type: "dropSessionPanes", sessionIds: [sid] });
+    const state = wb.getState();
+    const others = (Object.keys(state.sets) as SessionKey[]).map(sessionIdOf).filter((id): id is string => !!id && id !== sid);
+    wb.dispatch({ type: "prune", liveSessions: others, livePtys: liveTermIdsRef.current ?? Object.keys(state.owners) });
   }, [summaries]);
+
+  // The live session as the plan's ⋯, Settings and ⌘K show it: the room this
+  // window shares, the one it joined, and what can be done with each.
+  const liveHandlers = useStableHandlers({
+    onInvite: () => setInviteOpen(true),
+    onJoin: () => setJoinOpen(true),
+    onOpenJoined: () => { if (joinedInfo) setActiveId(joinedInfo.key); },
+    onLeave: leaveJoined,
+    onStop: stopShare,
+    onRevokePeer: revokeByHash,
+  });
+  const live: LiveSession | null = surfaceEnabled(effectiveWorkspace, "collab")
+    ? { sharing: collabShare?.sessionId ?? null, sharedRoom: sharePresence, joined: joinedInfo, joinedRoom: joinedPresence, ...liveHandlers }
+    : null;
 
   // Collaborator access channel: epoch/envelope discovery (key rotation),
   // current-version discovery (late join after a rollover), and the
@@ -8641,13 +8659,11 @@ function App() {
   // renders — headerSurfaceList (manifest-hidden surfaces never appear),
   // THEMES/FONTS, the live session summaries — over the app's proven
   // setters. lib/commands.ts stays pure; every closure lives here.
-  // onThemeChange/onFontChange are redefined per render, so they're
-  // deliberately not deps — the values they close over that matter to a
-  // *later* click (theme, font) are.
-  const paletteCommands = useMemo(
-    () =>
-      buildCommands({
-        surfaces: headerSurfaceList,
+  // The palette builds its list from it, so nothing is built until it opens.
+  const paletteSurfaces = surfaceEnabled(effectiveWorkspace, "memory") ? [...headerSurfaceList, MEMORY_SURFACE] : headerSurfaceList;
+  const paletteDeps: CommandDeps | null = paletteOpen
+    ? {
+        surfaces: paletteSurfaces,
         currentSurface: stageSurface,
         sessions: summaries.map((s) => ({
           id: s.sessionId,
@@ -8676,6 +8692,7 @@ function App() {
         })),
         currentConversation: voiceDocked ? (dockContext?.kind ?? null) : null,
         chats: chats.slice(0, 8).map((c) => ({ id: c.companionId, title: c.title })),
+        live,
         perfProbe,
         actions: {
           // ⌘K "Plan a build" lands on the front door, which is now the
@@ -8695,11 +8712,11 @@ function App() {
           // Ids come back from the deps' own closed list, so the lookup both
           // validates and re-types them — no cast, nothing free-typed.
           selectSurface: (id) => {
-            const d = headerSurfaceList.find((s) => s.id === id);
+            const d = paletteSurfaces.find((s) => s.id === id);
             if (d) { tripDoor(); selectSurfaceRef.current(d.id); }
           },
           navigateTo: (t) => {
-            const d = headerSurfaceList.find((s) => s.id === t.surface);
+            const d = paletteSurfaces.find((s) => s.id === t.surface);
             if (d) { tripDoor(); navigateTo({ surface: d.id, tab: t.tab }); }
           },
           // ⌘J's own: the rail's Talk. The door has its own entry.
@@ -8740,31 +8757,8 @@ function App() {
           },
           exitHarness,
         },
-      }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [
-      headerSurfaceList,
-      stageSurface,
-      summaries,
-      activeId,
-      theme,
-      font,
-      perfProbe,
-      harnessList,
-      activeHarness,
-      enterHarness,
-      exitHarness,
-      openFrontDoor,
-      snapBack,
-      selectSessions,
-      toggleSidebar,
-      togglePane,
-      revealTerm,
-      setDocZoom,
-      toggleTalk,
-      toggleDoor,
-    ],
-  );
+      }
+    : null;
 
   // The conversation's BODY, built once and hosted in either pose: the dock's
   // column, or the plate itself. One definition, because they are the same
@@ -9307,11 +9301,10 @@ function App() {
   const sidebarEdgeSessions = useMemo(
     () =>
       summaries.slice(0, 24).map((x) => {
-        const term = sessionTerminals.get(x.sessionId);
-        const tone: EdgeSessionTone = (term && terminalKinds.get(term) === "needs-you") || unseenPlanIds.has(x.sessionId) ? "needs" : x.status === "in_review" ? "review" : x.status === "approved" ? "done" : "idle";
+        const tone: EdgeSessionTone = flowNeeds[`plan:${x.sessionId}`] || unseenPlanIds.has(x.sessionId) ? "needs" : x.status === "in_review" ? "review" : x.status === "approved" ? "done" : "idle";
         return { id: x.sessionId, title: x.planTitle?.trim() || x.projectName, tone, active: x.sessionId === activeId };
       }),
-    [summaries, sessionTerminals, terminalKinds, unseenPlanIds, activeId],
+    [summaries, flowNeeds, unseenPlanIds, activeId],
   );
   const sidebarHandlers = useStableHandlers({
     onSelect: (id: string) => {
@@ -9321,7 +9314,13 @@ function App() {
       if (id !== activeId) beginMeasure("wb:session-switch");
       setActiveId(id);
     },
-    onSelectJoined: () => joinedInfo && setActiveId(joinedInfo.key),
+    onSelectJoined: liveHandlers.onOpenJoined,
+    // A row's "Review ready": the review its agent waits on.
+    onOpenReview: (key: string) => {
+      const owners = wb.getState().owners;
+      const review = codeReview.held.find((h) => h.terminalId && terminalRowKeys(h.terminalId, sessionTerminals, owners).includes(key));
+      if (review) openHeldReview(review);
+    },
     // A row's ports chip: the server in a browser tab, as Localhost's cards.
     onOpenPort: (url: string) => openUrlInBrowser(url),
     // The Places (W1, D30): Home is the workbench's Home set (its door
@@ -9544,29 +9543,15 @@ function App() {
         }
       : null,
   };
-  // The status bar's two chips that came down from the top bar (D26).
-  const footerMemory = { onOpenMemory: () => selectSurface("memory"), onOpenInspector: () => setMemoryInspectorOpen(true) };
-  const footerLive = {
-    canInvite: sessionReady && !!latest,
-    collabActive: !!collabShare || !!joinedRoom,
-    onInvite: () => setInviteOpen(true),
-    onJoinSession: () => setJoinOpen(true),
-    // The room on screen — what the strip under the header used to list.
-    presence:
-      joinedActive && joinedPresence && joinedRoom && !joinedRoom.revoked
-        ? { handle: joinedPresence, role: "collaborator" as const, onEnd: leaveJoined }
-        : !joinedActive && sharePresence && collabShare && activeId === collabShare.sessionId
-          ? { handle: sharePresence, role: "owner" as const, onEnd: stopShare, onRevokePeer: (inviteHash: string) => revokeByHash(inviteHash) }
-          : null,
-  };
   // Classic's Download and Live Session menus, as the plan's ⋯.
   const planMenu = {
     onExport: exportRevision,
     onExportDocx: exportRevisionDocx,
     onSaveObsidian: saveRevisionToObsidian,
     onShare: () => setShareOpen(true),
-    onInvite: surfaceEnabled(effectiveWorkspace, "collab") ? () => setInviteOpen(true) : null,
+    onInvite: live?.onInvite ?? null,
     onMove: openMovePlan,
+    live,
   };
   useEffect(() => {
     if (!pendingPlanAction || pendingPlanAction.sessionId !== activeId || session?.sessionId !== activeId || !sessionReady) return;
@@ -9867,9 +9852,11 @@ function App() {
         railOpen={!paneCollapsed}
         onToggleRail={togglePane}
         onOpenPalette={() => setPaletteOpen(true)}
-        needsYou={termNeedYou}
+        needsYou={needsYou}
         onJumpToNeedsYou={jumpToNeedsYou}
         onOpenIntegrationHooks={hookConflicts.openDialog}
+        onOpenMemory={surfaceEnabled(effectiveWorkspace, "memory") ? () => selectSurface("memory") : undefined}
+        live={live}
         theme={theme}
         onThemeChange={onThemeChange}
         font={font}
@@ -10469,41 +10456,6 @@ function App() {
           )}
         </div>
       </main>
-      <ErrorBoundary
-        region="status bar"
-        fallback={(_err, reset) => (
-          <div
-            className="flex items-center justify-center gap-2 px-4 py-1"
-            style={{
-              borderTop: "1px solid var(--color-rule)",
-              color: "var(--color-ink-muted)",
-              fontSize: "12px",
-            }}
-          >
-            <span>The status bar hit a rendering error.</span>
-            <button
-              type="button"
-              onClick={reset}
-              style={{ textDecoration: "underline", cursor: "pointer" }}
-            >
-              Try again
-            </button>
-          </div>
-        )}
-      >
-      {/* The status bar (W6, D27): Memory, a waiting review, the live
-          session and the bridge; no status text and no pill. Its 28px are
-          held while its chunk lands. */}
-      <Suspense fallback={<div className="rl-app-footer rl-statusbar" aria-hidden />}>
-      <Footer
-        memory={surfaceEnabled(effectiveWorkspace, "memory") ? footerMemory : null}
-        live={surfaceEnabled(effectiveWorkspace, "collab") ? footerLive : null}
-        reviewNews={reviewNews === "review" ? "Review ready" : null}
-        onOpenReviewNews={() => selectSurface("review")}
-        bridge={daemonState}
-      />
-      </Suspense>
-      </ErrorBoundary>
       {/* The trailing modal/overlay cluster: a crash in any dialog collapses
           to a quiet toast instead of taking down the app tree. */}
       <ErrorBoundary
@@ -10625,15 +10577,6 @@ function App() {
           />
         </Suspense>
       )}
-      {memoryInspectorOpen && (
-        <Suspense fallback={null}>
-          <MemoryInspector
-            onClose={() => setMemoryInspectorOpen(false)}
-            activeSessionId={session?.sessionId ?? null}
-            activeSessionName={session?.projectName ?? null}
-          />
-        </Suspense>
-      )}
       {showReadme && (
         <Suspense fallback={null}>
           <ReadmeModal onClose={() => setShowReadme(false)} />
@@ -10648,7 +10591,7 @@ function App() {
         clearanceKey={`${bootAnimating}`}
         // The door rests on the focused door pane, wherever it sits in the
         // tab's tree and whatever else the tab shows (`doorLands`).
-        landing={doorLands(view) && shellReady && !joinedActive}
+        landing={doorLands(view) && shellReady && !joinedActive && !drawerCovers}
         surfaceKey={doorNavKey}
         plateKey={wbLayoutKey}
         onVisibilityChange={setDoorVisible}
@@ -10823,9 +10766,9 @@ function App() {
       )}
       {/* ⌘K palette. Registers with the menu-overlay contract while open, so
           the native browser webview hides beneath it. */}
-      {paletteOpen && (
+      {paletteDeps && (
         <Suspense fallback={null}>
-          <CommandPalette open commands={paletteCommands} onClose={() => setPaletteOpen(false)} />
+          <CommandPalette open deps={paletteDeps} onClose={() => setPaletteOpen(false)} />
         </Suspense>
       )}
       {/* ⌘P: go to a file under the rail's root (W4). */}

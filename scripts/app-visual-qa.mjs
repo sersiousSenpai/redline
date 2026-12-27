@@ -438,7 +438,7 @@ const DRIVES = {
     { do: "click", within: ".rl-sb", text: CHAT_ROW, up: "button", why: "the chat's sidebar row, in Chats" },
     { do: "waitFor", expr: "!!document.querySelector('.rl-wb-tab-body:not([data-hidden]) [data-chat-room] [data-chat-composer] textarea')", timeout: 15000, why: "the chat pane, its native composer" },
     { do: "waitFor", expr: "(() => { const c=document.querySelector('[data-chat-room] [data-chat-composer]'), h=document.querySelector('[data-chat-room]'); if (!c || !h) return false; const r=c.getBoundingClientRect(), b=h.getBoundingClientRect(); return r.width > 0 && r.left >= b.left && r.right <= b.right+1 && Math.abs(r.bottom-b.bottom)<2; })()", timeout: 8000, why: "centred in the pane at the design's measure, pinned to its bottom" },
-    { do: "waitFor", expr: "!document.querySelector('.rl-monochat-notch, .rl-monochat-float, .rl-statusbar-pill') && !/Working|In review/.test(document.querySelector('.rl-statusbar').textContent)", timeout: 3000, why: "no pill and no status words in the status bar (D27)" },
+    { do: "waitFor", expr: "!document.querySelector('.rl-monochat-notch, .rl-monochat-float, footer.rl-app-footer')", timeout: 3000, why: "no pill (D27), and no bar under the columns" },
   ],
   // The door's recents jump back as tabs of the set on screen (D29), as
   // the sidebar's rows do: a chat chip, then a plan chip.

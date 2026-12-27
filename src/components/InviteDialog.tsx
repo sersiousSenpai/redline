@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import type { CollabConfig } from "../collab/collabConfig";
 import { isConnected, type ReviewRequest } from "../collab/reviewRequest";
+import { MODAL_Z, useModalDialog } from "./useModalDialog";
 
 interface InviteDialogProps {
   /** Active share for the current session, if one is running. */
@@ -53,6 +54,7 @@ export function InviteDialog({
   onStop,
   onClose,
 }: InviteDialogProps) {
+  useModalDialog(onClose);
   const [name, setName] = useState(defaultDisplayName);
   const [signaling, setSignaling] = useState(defaultSignaling.join(", "));
   const [inviteName, setInviteName] = useState("");
@@ -119,11 +121,14 @@ export function InviteDialog({
 
   return (
     <div
-      className="fixed inset-0 flex items-center justify-center z-50"
-      style={{ background: "var(--color-overlay)" }}
+      className="fixed inset-0 flex items-center justify-center"
+      style={{ background: "var(--color-overlay)", zIndex: MODAL_Z }}
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={sharing ? "Live session invites" : "Invite to live session"}
         className="rounded-md shadow-xl border p-6"
         style={{
           width: "520px",

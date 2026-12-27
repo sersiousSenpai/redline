@@ -8,11 +8,13 @@
 //
 // the sidebar's toggle (⌘B), what is open and where it lives, the command
 // field (a click is ⌘K: the palette), the sessions waiting on you (a click
-// is ⌘⇧J: the next one), the rail's toggle (⌘⌥B) and the gear (Settings).
+// is ⌘⇧J: the next one; a code review an agent waits on counts too), the
+// rail's toggle (⌘⌥B) and the gear (Settings).
 //
 // What the bar used to carry went where it belongs in this frame (D26): the
-// Memory pill and the live session are the status bar's (Footer), Home is
-// the sidebar's first Place, snap-back is ⌘⇧0 and the palette's, the plan's
+// Memory and the live session are rows in Settings and commands in ⌘K (a
+// shared plan's people are in its own ⋯, and a failed memory check puts an
+// amber dot on the gear), Home is the sidebar's first Place, snap-back is ⌘⇧0 and the palette's, the plan's
 // download and version are the Plan pane's own ⋯ and header, and a harness's
 // name stands in the project's place, its exit in the palette.
 import { Activity, PanelLeft, PanelRight, Search, Settings, Terminal, Maximize2, Minimize2 } from "lucide-react";
@@ -47,9 +49,10 @@ export interface HeaderProps extends Omit<SettingsGearProps, "compact" | "trigge
   /** The command field: the ⌘K palette. Over a focused web page keystrokes
    *  never reach our DOM, so there this field is how ⌘K exists at all. */
   onOpenPalette: () => void;
-  /** Sessions waiting on you — the count ⌘⇧J has somewhere to go for. */
+  /** Sessions and code reviews waiting on you — the count ⌘⇧J has somewhere
+   *  to go for. */
   needsYou: number;
-  /** ⌘⇧J's route: the next session that needs you, in its tab. */
+  /** ⌘⇧J's route: the next of them, in its tab. */
   onJumpToNeedsYou: () => void;
 }
 
@@ -107,7 +110,7 @@ export function Header({
         onClick={needs ? onJumpToNeedsYou : undefined}
         aria-disabled={!needs}
         aria-keyshortcuts="Meta+Shift+J"
-        title={needs ? "Go to the next session that needs you (⌘⇧J)" : "Nothing needs you"}
+        title={needs ? "Go to what needs you next (⌘⇧J)" : "Nothing needs you"}
       >
         <span aria-hidden className={`rl-topbar-needs-dot${needs ? " rl-term-badge rl-term-badge--needs" : ""}`} />
         <span>{needsYou}</span>

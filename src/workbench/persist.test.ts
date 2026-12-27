@@ -78,6 +78,16 @@ describe("the stored shape", () => {
     expect(parseWorkbench(raw)!.sets.home!.recent ?? []).toEqual(open);
   });
 
+  it("keeps which set a closed tab returns to, and drops one that names no set", () => {
+    let s = reduce(sample(), { type: "selectSession", key: "plan:solo" });
+    s = reduce(s, { type: "closeTab", tabId: s.sets["plan:solo"]!.order[0] });
+    const raw = JSON.parse(JSON.stringify(s));
+    const closed = raw.sets.home.closed;
+    expect(parseWorkbench(raw)!.sets.home!.closed.slice(-1)[0].from).toBe("plan:solo");
+    closed[closed.length - 1].from = "elsewhere";
+    expect(parseWorkbench(raw)!.sets.home!.closed.slice(-1)[0].from).toBeUndefined();
+  });
+
   it("round-trips through JSON unchanged", () => {
     const storage = new MemoryStorage();
     const s = sample();

@@ -178,7 +178,7 @@ describe("defaults are filled once per set", () => {
 
   it("a NEW agent terminal binding for the first time still gets its tab", () => {
     let s = reduce(emptyWorkbench(), { type: "selectSession", key: "plan:s1", defaults: { agentTerminalId: "t1" } });
-    s = reduce(s, { type: "closeTab", key: "plan:s1", tabId: agentTabId(s, "plan:s1") });
+    s = reduce(s, { type: "closePane", key: "plan:s1", paneId: agentTabs(s, "plan:s1")[0].id });
     s = reduce(s, { type: "ensureDefaults", key: "plan:s1", defaults: { agentTerminalId: "t2" } });
     expect(agentTabs(s, "plan:s1").map((p) => p.kind === "chat" && p.data.source === "agent" && p.data.terminalId)).toEqual(["t2"]);
     expect(set(s, "plan:s1").agentsFilled).toEqual(["t1", "t2"]);
@@ -195,17 +195,32 @@ describe("defaults are filled once per set", () => {
     expect(set(s, "plan:s1").agentsFilled).toEqual(["t1", "t2", "t3", "t4"]);
   });
 
-  it("a set that empties refills its Plan without the closed agent; a launch refills with its Agent", () => {
+  it("a set whose tabs were closed is not filled from the background; opening it fills its Plan, without the closed agent", () => {
     let s = reduce(emptyWorkbench(), { type: "selectSession", key: "plan:s1", defaults: { agentTerminalId: "t1" } });
     s = reduce(s, { type: "closeTab", key: "plan:s1", tabId: agentTabId(s, "plan:s1") });
-    s = reduce(s, { type: "closeTab", key: "plan:s1", tabId: set(s, "plan:s1").order[0] });
+    expect(set(s, "plan:s1").order).toEqual([]);
+    // What App dispatches whenever the terminal list changes, for the agent
+    // it knew and for one a restore brings back in a fresh PTY.
     s = reduce(s, { type: "ensureDefaults", key: "plan:s1", defaults: { agentTerminalId: "t1" } });
+    s = reduce(s, { type: "ensureDefaults", key: "plan:s1", defaults: { agentTerminalId: "t2" } });
+    expect(set(s, "plan:s1").order).toEqual([]);
+    expect(s.owners.t2).toBe("plan:s1");
+    s = reduce(s, { type: "selectSession", key: "plan:s1", defaults: { agentTerminalId: "t1" } });
     expect(kinds(s, "plan:s1")).toEqual(["plan"]);
     expect(agentTabs(s, "plan:s1")).toHaveLength(0);
+  });
 
+  it("a launch whose Agent tab was closed keeps its set while its terminal lives, so its plan still arrives", () => {
     let l = reduce(emptyWorkbench(), { type: "selectSession", key: "launch:l1", defaults: { agentTerminalId: "t5" } });
     l = reduce(l, { type: "closeTab", key: "launch:l1", tabId: set(l, "launch:l1").order[0] });
-    expect(agentTabs(l, "launch:l1")).toHaveLength(1);
+    l = reduce(l, { type: "ensureDefaults", key: "launch:l1", defaults: { agentTerminalId: "t5" } });
+    l = reduce(l, { type: "prune", liveSessions: [], livePtys: ["t5"] });
+    expect(set(l, "launch:l1").order).toEqual([]);
+    const arrived = reduce(l, { type: "rekeySession", from: "launch:l1", to: "plan:s1" });
+    expect(kinds(arrived, "plan:s1")).toEqual(["plan"]);
+    expect(arrived.activeKey).toBe(HOME_KEY);
+    // Its terminal gone, there is nothing left to wait for.
+    expect(reduce(l, { type: "prune", liveSessions: [], livePtys: [] }).sets["launch:l1"]).toBeUndefined();
   });
 
   it("the marker survives the launch becoming its plan", () => {
@@ -265,19 +280,155 @@ describe("tabs", () => {
     expect(set(s).closed[CLOSED_CAP - 1].tab.id).toBe(`n${CLOSED_CAP + 2}`);
   });
 
-  it("closing the last tab on Home grows a door back; on a plan, its Plan; on a launch, its Agent", () => {
+  it("closing the only tab goes Home: Home grows a door; a plan's or a launch's set stays closed behind it", () => {
     let s = home(file("/a"));
     s = reduce(s, { type: "closeTab", tabId: "t1" });
     expect(kinds(s)).toEqual(["door"]);
-    let p = reduce(emptyWorkbench(), { type: "selectSession", key: "plan:s1" });
-    p = reduce(p, { type: "closeTab", tabId: set(p).order[0] });
+    for (const key of ["plan:s1", "launch:l1"] as const) {
+      let p = reduce(emptyWorkbench(), { type: "selectSession", key, defaults: { agentTerminalId: "t1" } });
+      p = reduce(p, { type: "closeTab", tabId: set(p).order[0] });
+      expect(p.activeKey, key).toBe(HOME_KEY);
+      expect(p.mru[0], key).toBe(HOME_KEY);
+      expect(kinds(p), key).toEqual(["door"]);
+      expect(set(p, key).order, key).toEqual([]);
+      // The set is still that session's: its terminal has somewhere to belong.
+      expect(p.owners.t1, key).toBe(key);
+    }
+  });
+});
+
+describe("closing a tab goes to its neighbour", () => {
+  const plan = (sessionId: string): PaneInit => ({ kind: "plan", data: { sessionId, version: null } });
+  const chat = (companionId: string): PaneInit => ({ kind: "chat", data: { source: "companion", companionId } });
+  const browser: PaneInit = { kind: "browser", data: { workspace: "regular" } };
+  const memory: PaneInit = { kind: "memory", data: {} };
+  const front = (s: WorkbenchState) => set(s).activeTabId;
+  const close = (s: WorkbenchState, tabId: string) => reduce(s, { type: "closeTab", tabId });
+
+  it("the right one, else the left, whatever kind it is and wherever you came from", () => {
+    // plan(t1) chat(t2) browser(t3) memory(t4) file(t5), last shown t5.
+    let s = home(plan("s1"), chat("c1"), browser, memory, file("/a"));
+    s = reduce(s, { type: "selectTab", tabId: "t1" });
+    for (const [tab, next] of [["t1", "t2"], ["t2", "t3"], ["t3", "t4"], ["t4", "t5"]] as const) {
+      expect(front(s)).toBe(tab);
+      s = close(s, tab);
+      expect(front(s), `after ${tab}`).toBe(next);
+    }
+    // The end of the strip: the left one.
+    s = reduce(s, { type: "openTab", pane: memory, tabId: "t6", at: 0, activate: false });
+    s = close(s, "t5");
+    expect(front(s)).toBe("t6");
+  });
+
+  it("Home's own door, alone, stays put: ⌘⇧T still brings back the tab closed before it", () => {
+    let s = home(memory);
+    s = close(s, "t1");
+    expect(kinds(s)).toEqual(["door"]);
+    expect(close(s, set(s).order[0])).toBe(s);
+    // Beside another tab it closes like any other.
+    const beside = reduce(s, { type: "openTab", pane: browser, tabId: "t2" });
+    expect(kinds(close(beside, set(beside).order[0]))).toEqual(["browser"]);
+    expect(kinds(reduce(s, { type: "reopenClosed" }))).toContain("memory");
+  });
+
+  it("closing a tab you are not on never moves the view", () => {
+    let s = home(plan("s1"), browser, memory);
+    s = reduce(s, { type: "selectTab", tabId: "t2" });
+    s = close(s, "t1");
+    s = close(s, "t3");
+    expect(front(s)).toBe("t2");
+    expect(s.activeKey).toBe(HOME_KEY);
+  });
+
+  it("steps over the terminal drawer's tabs, and a strip left with only those is Home's door", () => {
+    // file(t1) [docked wall t2] file(t3) [docked wall t4]
+    let s = home(file("/a"), wall(["a"]), file("/b"), wall(["b"]));
+    for (const paneId of ["p2", "p4"]) s = reduce(s, { type: "dockPane", paneId, docked: true });
+    s = reduce(s, { type: "selectTab", tabId: "t1" });
+    s = close(s, "t1");
+    expect(front(s)).toBe("t3");
+    s = close(s, "t3");
+    expect(kinds(s)).toEqual(["door"]);
+    expect(set(s).tabs.t2.docked && set(s).tabs.t4.docked).toBe(true);
+  });
+
+  it("a plan set with only a drawer wall left goes Home and keeps the wall", () => {
+    let s = reduce(emptyWorkbench(), { type: "selectSession", key: "plan:s1" });
+    s = reduce(s, { type: "revealTerminal", ptyId: "a", key: "plan:s1", tabId: "w", paneId: "wp" });
+    expect(set(s, "plan:s1").tabs.w.docked).toBe(true);
+    s = close(s, set(s).activeTabId!);
+    expect(s.activeKey).toBe(HOME_KEY);
+    expect(set(s, "plan:s1").order).toEqual(["w"]);
+    expect(s.owners.a).toBe("plan:s1");
+  });
+
+  it("the other ways a tab goes: its last pane, a wall's last tile, a wall closed, docked, or dragged out", () => {
+    const strip = () => {
+      let s = home(file("/a"), wall(["a"]), file("/c"));
+      s = reduce(s, { type: "dockPane", paneId: "p2", docked: false });
+      // Last shown before the wall is t1, so "back" and "right" differ.
+      s = reduce(s, { type: "selectTab", tabId: "t1" });
+      return reduce(s, { type: "selectTab", tabId: "t2" });
+    };
+    const p2 = strip();
+    expect(front(p2)).toBe("t2");
+    expect(front(reduce(p2, { type: "closePane", paneId: "p2" }))).toBe("t3");
+    expect(front(reduce(p2, { type: "setWall", paneId: "p2", data: { tiles: [], focus: 0, zoomed: null, pinned: [] } }))).toBe("t3");
+    expect(front(reduce(p2, { type: "closeWall", paneId: "p2", keep: false }))).toBe("t3");
+    expect(front(reduce(p2, { type: "closeWall", paneId: "p2", keep: true }))).toBe("t3");
+    expect(front(reduce(p2, { type: "prune", liveSessions: [], livePtys: [] }))).toBe("t3");
+    expect(front(reduce(p2, { type: "dockPane", paneId: "p2", docked: true }))).toBe("t3");
+    // Docking a wall you are not on moves nothing.
+    expect(front(reduce(reduce(p2, { type: "selectTab", tabId: "t1" }), { type: "dockPane", paneId: "p2", docked: true }))).toBe("t1");
+    // Dropped beside a pane, its tab empties; the view follows the pane.
+    const dropped = reduce(p2, { type: "placePane", paneId: "p2", targetId: "p3", edge: "left" });
+    expect(set(dropped).order).toEqual(["t1", "t3"]);
+    expect(front(dropped)).toBe("t3");
+  });
+
+  it("a plan's only pane dragged into Home's tab leaves its set bare, not re-seeded", () => {
+    let s = home(file("/a"));
+    s = reduce(s, { type: "ensureDefaults", key: "plan:s1", tabIds: ["pt"], paneIds: ["pp"] });
+    s = reduce(s, { type: "placePane", paneId: "pp", targetId: "p1", edge: "right" });
+    expect(s.activeKey).toBe(HOME_KEY);
+    expect(set(s, "plan:s1").order).toEqual([]);
+  });
+
+  it("an untouched door's Esc is a cancel: back to the tab ⌘T was pressed on", () => {
+    let s = home(door(1), file("/a.ts"), file("/b.ts"));
+    s = reduce(s, { type: "selectTab", tabId: "t1" });
+    s = reduce(s, { type: "openTab", pane: door(2), tabId: "t4", paneId: "p4" });
+    expect(front(reduce(s, { type: "closeTab", tabId: "t4", back: true }))).toBe("t1");
+    // ⌘W on the same door is a close like any other.
+    expect(front(close(s, "t4"))).toBe("t3");
+    // The history follows the tabs: a closed one is forgotten.
+    s = reduce(s, { type: "selectTab", tabId: "t3" });
+    s = close(s, "t3");
+    expect(set(s).recent).not.toContain("t3");
+  });
+
+  it("⌘⇧T puts a tab back where it sat, and the only tab of a plan's set back in that set", () => {
+    let s = home(file("/a"), file("/b"), file("/c"));
+    s = reduce(s, { type: "selectTab", tabId: "t2" });
+    s = reduce(close(s, "t2"), { type: "reopenClosed" });
+    expect(set(s).order).toEqual(["t1", "t2", "t3"]);
+    expect(front(s)).toBe("t2");
+
+    let p = reduce(s, { type: "selectSession", key: "plan:s1" });
+    const planTab = set(p).order[0];
+    p = close(p, planTab);
+    expect(p.activeKey).toBe(HOME_KEY);
+    p = reduce(p, { type: "reopenClosed" });
+    expect(p.activeKey).toBe("plan:s1");
+    expect(set(p).order).toEqual([planTab]);
+    expect(set(p).closed).toEqual([]);
+    expect(set(p, HOME_KEY).closed).toEqual([]);
+
+    // Its session gone meanwhile, the tab comes back where you are.
+    p = reduce(close(p, planTab), { type: "prune", liveSessions: [], livePtys: [] });
+    p = reduce(p, { type: "reopenClosed" });
+    expect(p.activeKey).toBe(HOME_KEY);
     expect(kinds(p)).toEqual(["plan"]);
-    let l = reduce(emptyWorkbench(), { type: "selectSession", key: "launch:l1", defaults: { agentTerminalId: "t1" } });
-    l = reduce(l, { type: "closeTab", tabId: set(l).order[0] });
-    expect(kinds(l)).toEqual(["chat"]);
-    const agent = set(l).panes[activeTabOf(set(l))!.focusedPaneId];
-    expect(agent.kind === "chat" && agent.data).toEqual({ source: "agent", terminalId: "t1", sessionId: null });
-    expect(set(l).activeTabId).not.toBeNull();
   });
 });
 
@@ -745,23 +896,6 @@ describe("terminals", () => {
     expect(gone.owners).toEqual({});
     expect(gone.stowed).toEqual([]);
     expect(reduce(s, { type: "closeWall", paneId: "p1", keep: true })).toBe(s);
-  });
-
-  it("closing the active tab returns to the tab shown before it, not its neighbour (an untouched door's Esc)", () => {
-    let s = home(door(1), file("/a.ts"), file("/b.ts"));
-    s = reduce(s, { type: "selectTab", tabId: "t1" });
-    s = reduce(s, { type: "openTab", pane: door(2), tabId: "t4", paneId: "p4" });
-    expect(set(s).activeTabId).toBe("t4");
-    s = reduce(s, { type: "closeTab", tabId: "t4" });
-    expect(set(s).activeTabId).toBe("t1");
-    // The history follows the tabs: a closed one is forgotten, the next back is next.
-    s = reduce(s, { type: "selectTab", tabId: "t3" });
-    s = reduce(s, { type: "selectTab", tabId: "t2" });
-    expect(set(s).recent).toEqual(["t3", "t1"]);
-    s = reduce(s, { type: "closeTab", tabId: "t3" });
-    s = reduce(s, { type: "closeTab", tabId: "t2" });
-    expect(set(s).activeTabId).toBe("t1");
-    expect(set(s).recent ?? []).toEqual([]);
   });
 
   it("⌘⇧T reopens a wall closed with Keep running, with the terminals it kept that still are", () => {

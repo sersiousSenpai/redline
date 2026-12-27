@@ -14,9 +14,6 @@
     {"name": "top bar command field", "css": [".rl-topbar-field[data-tour=command]"], "expect": {"height": 26, "maxWidth": 420, "fontSize": 12, "borderRadius": 7}},
     {"name": "top bar need you", "css": [".rl-topbar-needs"], "expect": {"height": 24, "fontSize": 12, "fontWeight": 600}},
     {"name": "top bar gear", "css": [".rl-topbar [data-tour=settings] > button"], "expect": {"width": 26, "height": 26}},
-    {"name": "status bar", "css": [".rl-statusbar"], "expect": {"height": 28}},
-    {"name": "status bar Memory chip", "css": [".rl-footer-status .rl-mem-chip"], "expect": {"height": 20}},
-    {"name": "status bar live session", "css": [".rl-footer-meta .rl-live-chip"], "expect": {"height": 20}},
     {"name": "sidebar collapse control", "css": [".rl-sb button[aria-label=\"Hide sidebar\"]", ".rl-topbar button[aria-label=\"Show sidebar\"]"]}
   ],
   "door-min": {

@@ -3,7 +3,10 @@
    opens. Its layer is fixed: it adds no height and never moves the footer.
    The footer pill and its compact card went with D27; the compact composer
    lives on as the chat pane's own (`.rl-compact-composer`, ChatWorkbench.css). */
-.rl-frontdoor-focus { position: fixed; inset: 0; z-index: 55; display: flex; align-items: center; justify-content: center; pointer-events: none; visibility: hidden; }
+.rl-frontdoor-focus { position: fixed; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; pointer-events: none; visibility: hidden; }
+/* At rest it is part of the page it sits on: over the plate, under every menu
+   and dialog (50). Only the open door, and one on its way out, covers them. */
+.rl-frontdoor-focus[data-open="true"], .rl-frontdoor-focus[data-closing] { z-index: 55; }
 /* Closing, the door stays painted while it fades — inert and see-through to
    the pointer from its first frame (MonochatIsland). */
 .rl-frontdoor-focus[data-visible="true"], .rl-frontdoor-focus[data-closing] { visibility: visible; }
@@ -26,7 +29,7 @@
 /* ⌄ comes in with the paper, a beat behind it and never ahead of it, and
    goes a beat ahead of it — as a stand-in that never takes the pointer
    (`data-leaving`, MonochatIsland). */
-.rl-frontdoor-return { position: fixed; left: 50%; bottom: var(--portal-return-bottom, 12px); transform: translateX(-50%); width: 144px; height: 32px; border-radius: 18px; display: grid; place-items: center; background: var(--color-bg-elevated); border: 1px solid var(--color-rule); color: var(--color-ink-muted); cursor: pointer; z-index: 2; animation: rl-return-in 200ms ease-out 80ms backwards; }
+.rl-frontdoor-return { position: fixed; left: 50%; bottom: 4px; transform: translateX(-50%); width: 144px; height: 32px; border-radius: 18px; display: grid; place-items: center; background: var(--color-bg-elevated); border: 1px solid var(--color-rule); color: var(--color-ink-muted); cursor: pointer; z-index: 2; animation: rl-return-in 200ms ease-out 80ms backwards; }
 .rl-frontdoor-return[data-leaving] { pointer-events: none; animation: rl-return-out 120ms ease-in forwards; }
 @keyframes rl-return-in { from { opacity: 0; } }
 @keyframes rl-return-out { to { opacity: 0; } }
@@ -85,12 +88,6 @@
 .rl-frontdoor-chat-slot[hidden] { display: none; }
 .rl-monochat [data-chat-empty="true"] { justify-content: center; }
 .rl-monochat [data-chat-empty="true"] [data-chat-messages] { display: none; }
-
-/* The entrance occupies the status bar's centre without adding a row or
-   height. On narrow windows each side scrolls within its own half. */
-.rl-footer-status, .rl-footer-meta { min-width: 0; max-width: calc(50% - 88px); white-space: nowrap; overflow-x: auto; scrollbar-width: none; }
-.rl-footer-status::-webkit-scrollbar, .rl-footer-meta::-webkit-scrollbar { display: none; }
-.rl-footer-status > *, .rl-footer-meta > * { flex-shrink: 0; }
 
 /* ── The resting door ──────────────────────────────────────────────────────
    On the empty plate the door lands in the plate's free area (header →

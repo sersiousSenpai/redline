@@ -39,7 +39,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex as StdMutex, OnceLock};
 use std::time::Duration;
 
-use tauri::AppHandle;
+use tauri::{AppHandle, Emitter};
 
 use crate::db::Database;
 use crate::ledger::now_millis;
@@ -163,9 +163,10 @@ fn mirror_act(ctx: &WatchCtx, _now: i64) {
 fn backup_act(ctx: &WatchCtx, _now: i64) {
     let db = ctx.db.clone();
     let dir = ctx.data_dir.clone();
+    let app = ctx.app.clone();
     tokio::task::spawn_blocking(move || {
         let snapshot = crate::snapshot_database(&db, &dir, crate::LEDGER_BACKUP_KEEP);
-        // The DEEP chain check, and the reason the memory pill can afford a
+        // The DEEP chain check, and the reason `memory_status` can afford a
         // cheap one. `verify_ledger_chain_incremental` re-walks only what grew
         // since its stored anchor, so it cannot see a retroactive edit to a
         // row it already verified; this full re-hash can, and runs on the same
@@ -184,6 +185,14 @@ fn backup_act(ctx: &WatchCtx, _now: i64) {
             Some(Ok(copy)) => copy.verify_ledger_chain(),
             _ => db.verify_ledger_chain(),
         };
+        // Kept, not only logged: a failure lights the Settings gear and says
+        // what is wrong on the Memory page, until a later walk passes.
+        if let Ok(v) = &verdict {
+            if let Err(e) = crate::memstatus::record_deep_check(&db, v, crate::now_millis()) {
+                tracing::warn!(error = %e, "deep ledger verdict not saved");
+            }
+            let _ = app.emit("memory-changed", ());
+        }
         match verdict {
             Ok(v) if v.ok => {
                 tracing::info!(checked = v.checked, "ledger chain verified (deep walk)")

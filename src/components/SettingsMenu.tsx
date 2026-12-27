@@ -5,7 +5,6 @@ import type { ReactNode } from "react";
 import { warmableChunk } from "../lib/warmableChunk";
 import { useMenuOverlay } from "./menuOverlay";
 import { MenuSurface } from "./ui/MenuSurface";
-import { Button } from "./ui/Button";
 
 type Rows = typeof import("./settingsRows");
 const loadRows = () => import("./settingsRows");
@@ -27,8 +26,7 @@ const warmRows = () => {
 
 // One "Settings" entry point that folds the formerly-loose header controls —
 // interception mode, theme, font, notifications — into a single dropdown, so
-// the header reads as a few clear verbs plus Settings + Options. (The memory
-// pill graduated to header chrome when Memory became a main surface.)
+// the header reads as a few clear verbs plus Settings + Options.
 // The controls are passed in already-wired (render props) so this component
 // owns only layout + open/close; each nested control keeps its own popover.
 
@@ -48,8 +46,11 @@ interface SettingsMenuProps {
   /** Extensions — the WASM extension host's management view. */
   extensions: ReactNode;
   notifications: ReactNode;
-  /** Opens the shared integration-hook modal after closing this menu. */
-  onOpenIntegrationHooks?: () => void;
+  /** The rows that open something (Memory, the live session, the integration
+   *  hooks: SettingsLinks). `go` closes this menu first. */
+  links?: (go: (run: () => void) => void) => ReactNode;
+  /** Worn on the gear itself (MemoryDot). */
+  badge?: ReactNode;
   /** The flow top bar's bare gear: the glyph alone (`icon`, else the
    *  built-in gear), styled by `triggerClassName`, instead of the classic
    *  "⚙ Settings ▾" button. */
@@ -92,7 +93,8 @@ export function SettingsMenu({
   surfaces,
   extensions,
   notifications,
-  onOpenIntegrationHooks,
+  links,
+  badge,
   compact = false,
   triggerClassName,
   icon,
@@ -171,6 +173,7 @@ export function SettingsMenu({
           ▾
         </span>
         </>}
+        {badge}
       </button>
 
       {open && (
@@ -197,13 +200,11 @@ export function SettingsMenu({
             <Row label="Surfaces">{surfaces}</Row>
             <Row label="Extensions">{extensions}</Row>
             <Row label="Notifications">{notifications}</Row>
-            {onOpenIntegrationHooks && <Row label="Integration hooks">
-              <Button ariaLabel="Review integration hooks" onClick={() => {
-                setOpen(false);
-                rootRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
-                onOpenIntegrationHooks();
-              }}>Review…</Button>
-            </Row>}
+            {links?.((run) => {
+              setOpen(false);
+              rootRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+              run();
+            })}
           </Suspense>
         </MenuSurface>
       )}

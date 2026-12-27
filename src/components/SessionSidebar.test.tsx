@@ -604,6 +604,27 @@ describe("the grouped sidebar", () => {
     expect(planRow("Plan a").querySelector(".rl-spinner")).not.toBeNull();
   });
 
+  it("an agent waiting on its code review reads Review ready, and pressing that opens the review, not the session", async () => {
+    const onOpenReview = vi.fn(), onSelectLaunch = vi.fn();
+    handlers.onSelect.mockClear();
+    await renderWith({
+      sessions: [summary("a", 2)], needs: { "plan:a": "Review", "launch:t9": "Review" }, onOpenReview, onSelectLaunch,
+      launches: [{ terminalId: "t9", title: "Tidy the parser", startedAt: 1, projectPath: "/repo/redline", working: false }],
+    });
+    const word = planRow("Plan a").querySelector<HTMLElement>(".rl-sb-needword")!;
+    expect(word.textContent).toBe("Review ready");
+    expect(planRow("Plan a").querySelector(".rl-spinner")).toBeNull();
+    await click(word);
+    await press(word, "Enter");
+    expect(onOpenReview.mock.calls).toEqual([["plan:a"], ["plan:a"]]);
+    const tag = lightRow("Tidy the parser").querySelector(".rl-sb-tag")!;
+    expect(tag.textContent).toBe("Review ready");
+    await click(tag);
+    expect(onOpenReview).toHaveBeenLastCalledWith("launch:t9");
+    expect(handlers.onSelect).not.toHaveBeenCalled();
+    expect(onSelectLaunch).not.toHaveBeenCalled();
+  });
+
   it("a chat row: opens the chat, and its menu archives and deletes the chat", async () => {
     openChats();
     await renderWith({ sessions: [], chats: [{ companionId: "c", title: "Status check", updatedAt: 1, projectPath: "/repo/redline" }] });

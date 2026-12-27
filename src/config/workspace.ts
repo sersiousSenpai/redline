@@ -79,9 +79,9 @@ export interface SurfaceDescriptor {
 
 /** The main-pane radio group, in default order. This IS today's hardcoded
  *  header tuple, relocated — the snapshot test pins it. Deliberately NOT
- *  every `Surface`: memory's entry is the ambient header pill — surfaces
- *  earn a permanent header button only when they're a daily destination, not
- *  per feature shipped. Chat is absent for the same reason: you reach it
+ *  every `Surface`: Memory opens from Settings and ⌘K (`MEMORY_SURFACE`) —
+ *  surfaces earn a permanent header button only when they're a daily
+ *  destination, not per feature shipped. Chat is absent for the same reason: you reach it
  *  from the front door's destination picker or a recent-chat pill, both of
  *  which are contextual entries on the resting state. */
 export const MAIN_SURFACE_DESCRIPTORS: readonly SurfaceDescriptor[] = [
@@ -91,6 +91,9 @@ export const MAIN_SURFACE_DESCRIPTORS: readonly SurfaceDescriptor[] = [
   { id: "review", label: "Code Review", title: "Review code changes" },
   { id: "servers", label: "Localhost", title: "See your local dev servers" },
 ];
+
+/** Memory, as ⌘K lists it. Not one of the main surfaces above. */
+export const MEMORY_SURFACE: SurfaceDescriptor = { id: "memory", label: "Memory", title: "What Redline remembers" };
 
 /** Human-readable names for the surface checkboxes and context menus. */
 export const SURFACE_LABELS: Record<ToggleableSurface, string> = {

@@ -7,6 +7,7 @@ import type { ThemeName } from "../theme/themes";
 import type { FontName } from "../theme/fonts";
 import type { LintName } from "../theme/lint";
 import type { SoundConfig } from "../audio/beep";
+import type { SettingsLinksProps } from "./SettingsLinks";
 import { SettingsMenu, settingsRow } from "./SettingsMenu";
 
 // The gear and everything behind it, mounted by the header: the classic Header
@@ -35,9 +36,10 @@ const TransparencySettings = settingsRow("TransparencySettings");
 const LintPicker = settingsRow("LintPicker");
 const AlertSettings = settingsRow("AlertSettings");
 const AutoSaveSetting = settingsRow("AutoSaveSetting");
+const SettingsLinks = settingsRow("SettingsLinks");
+const MemoryDot = lazy(() => import("./MemoryDot"));
 
-export interface SettingsGearProps {
-  onOpenIntegrationHooks?: () => void;
+export interface SettingsGearProps extends Omit<SettingsLinksProps, "go"> {
   theme: ThemeName;
   onThemeChange: (name: ThemeName) => void;
   font: FontName;
@@ -67,6 +69,8 @@ export interface SettingsGearProps {
 
 export function SettingsGear({
   onOpenIntegrationHooks,
+  onOpenMemory,
+  live,
   theme,
   onThemeChange,
   font,
@@ -98,7 +102,8 @@ export function SettingsGear({
       terminal={<TerminalSettings />}
       transparency={<TransparencySettings />}
       autoSave={<AutoSaveSetting />}
-      onOpenIntegrationHooks={onOpenIntegrationHooks}
+      links={(go) => <SettingsLinks go={go} onOpenMemory={onOpenMemory} live={live} onOpenIntegrationHooks={onOpenIntegrationHooks} />}
+      badge={onOpenMemory && <Suspense fallback={null}><MemoryDot /></Suspense>}
       mode={<ModeToggle mode={mode} onChange={onModeChange} />}
       theme={<ThemePicker theme={theme} onThemeChange={onThemeChange} />}
       font={<FontPicker font={font} onFontChange={onFontChange} />}

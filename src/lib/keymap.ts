@@ -57,7 +57,7 @@ export const GLOBAL_KEYMAP: KeyBinding[] = [
   { id: "dock", keys: ["⌘", "J"], label: "Talk: open or put away the conversation", group: "Global", wired: true },
   // The way back to a blocked agent from anywhere — including from inside a
   // terminal, so App matches it in the capture phase, ahead of xterm.
-  { id: "needs-you", keys: ["⌘", "⇧", "J"], label: "Jump to the terminal that needs you", group: "Global", wired: true },
+  { id: "needs-you", keys: ["⌘", "⇧", "J"], label: "Jump to what needs you", group: "Global", wired: true },
   // Not a chord: a modifier held on its own (audio/voiceHotkey.ts, which owns
   // its listener). Double-tap locks the mic open; Voice settings changes it,
   // and the renderings name the key it chose (`shownKeymap`). One cap for the
@@ -219,7 +219,7 @@ export function isDockKey(e: KeyComboInfo): boolean {
   return e.key === "j" || e.key === "J";
 }
 
-/** ⌘⇧J — jump to the next terminal that needs you. `e.code` for the same
+/** ⌘⇧J — jump to the next review or terminal that needs you. `e.code` for the same
  *  reason as snap-back (Shift rewrites e.key), and Alt excluded so ⌥⌘⇧J
  *  stays free. */
 export function isNeedsYouKey(e: KeyComboInfo): boolean {

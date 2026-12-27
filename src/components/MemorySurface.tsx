@@ -2,6 +2,7 @@
 // Copyright 2026 Yusuf Al-Bazian
 import { dropListener } from "../lib/dropListener";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
@@ -78,9 +79,8 @@ import {
   parseStoredRun,
   type LibrarianRun,
 } from "../lib/librarian";
-import { relativeTime, type MemoryStatus } from "./MemoryStatusPill";
-import { readMemoryStatus } from "../lib/memoryStatus";
-import { ClassTreeRow, SettingsTab as PortabilitySections } from "./MemoryInspector";
+import { memoryTrouble, readMemoryStatus, relativeTime, type MemoryStatus } from "../lib/memoryStatus";
+import { ClassTreeRow, MemoryInspector, SettingsTab as PortabilitySections } from "./MemoryInspector";
 
 // The Memory surface — the lake as a main-pane citizen (Memory-as-a-Second-
 // Brain P1+P2+P4+P5+P6). Five tabs: Ask (one persisted conversation over the
@@ -92,7 +92,7 @@ import { ClassTreeRow, SettingsTab as PortabilitySections } from "./MemoryInspec
 // queue "waiting for a run", and the RunTimeline's Undo is the one lever the
 // surface keeps), the Map (the record's shape under §3's
 // four rules — node clicks land back on the Timeline; see MemoryMap.tsx),
-// and Health (the status the pill compresses, rendered in full, the P6
+// and Health (the record's status in full, the P6
 // Librarian attention strip — on-demand, advisory only — the gardener's
 // catalog health (§6.3), the catalog mass treemap, plus the portability
 // sections shared with the quick inspector).
@@ -2548,7 +2548,7 @@ function HealthTab({
   // The catalog mass rollup behind "where does my memory live" — the same
   // `memory_map` payload the Map tab draws, reduced to root masses here — and
   // the gardener's own health (§6.3), read lazily here rather than folded
-  // into the status the pill polls.
+  // into the status the gear's dot polls.
   useEffect(() => {
     const load = () => {
       void invoke<MemoryMapData>("memory_map").then(setMapData).catch(() => {});
@@ -2562,6 +2562,8 @@ function HealthTab({
   const verify = async () => {
     setVerifying(true);
     try {
+      // The daemon keeps the verdict and says memory changed: the notice
+      // above the tabs and the gear's dot follow it.
       setVerdict(await invoke<ChainVerdict>("ledger_verify"));
     } finally {
       setVerifying(false);
@@ -2668,9 +2670,9 @@ function HealthTab({
             Chain integrity
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <GlowDot on={status?.chainOk ?? false} />
+            <GlowDot on={!!status && !memoryTrouble(status, now)} />
             <span className="font-sans" style={{ fontSize: 12 }}>
-              {status ? (status.chainOk ? "Chain verifies" : "Chain BROKEN") : "—"}
+              {status ? (memoryTrouble(status, now) ? "Chain BROKEN" : "Chain verifies") : "—"}
             </span>
             <div style={{ flex: 1 }} />
             <button
@@ -2807,6 +2809,55 @@ const SURFACE_TABS: readonly SurfaceTab[] = [
   "health",
 ];
 
+/** What the gear's amber dot leads to: what is wrong with the record, on every
+ *  tab, and the full check to run again. A pass clears both. */
+function TroubleNotice({ trouble }: { trouble: string }) {
+  const [state, setState] = useState<"idle" | "checking" | "failed" | "error">("idle");
+  const check = async () => {
+    setState("checking");
+    try {
+      setState((await invoke<ChainVerdict>("ledger_verify")).ok ? "idle" : "failed");
+    } catch {
+      setState("error");
+    }
+  };
+  return (
+    <div
+      role="alert"
+      className="font-sans"
+      data-memory-trouble
+      style={{
+        flexShrink: 0,
+        display: "flex",
+        flexWrap: "wrap",
+        alignItems: "center",
+        gap: "6px 12px",
+        padding: "9px 20px",
+        fontSize: "12px",
+        lineHeight: 1.45,
+        color: "var(--color-ink)",
+        background: "color-mix(in srgb, var(--color-warning) 12%, transparent)",
+        borderBottom: "1px solid color-mix(in srgb, var(--color-warning) 35%, var(--color-rule))",
+      }}
+    >
+      <span style={{ flex: "1 1 260px" }}>
+        <strong>The integrity check failed.</strong> {trouble}
+        {state === "failed" && " Checked again just now: still failing."}
+        {state === "error" && " The check could not run. Try again."}
+      </span>
+      <button
+        type="button"
+        className="font-sans"
+        onClick={() => void check()}
+        disabled={state === "checking"}
+        style={{ ...chipStyle(false), fontSize: "11px", padding: "3px 12px" }}
+      >
+        {state === "checking" ? "Checking…" : "Check again"}
+      </button>
+    </div>
+  );
+}
+
 export function MemorySurface({
   activeSessionId,
   activeSessionName,
@@ -2841,7 +2892,10 @@ export function MemorySurface({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabNonce]);
 
-  // Shared with the status chip (lib/memoryStatus.ts), and kept by value: a
+  const [inspecting, setInspecting] = useState(false);
+  const closeInspector = useCallback(() => setInspecting(false), []);
+
+  // Shared with the gear's dot (lib/memoryStatus.ts), and kept by value: a
   // re-read that found nothing new re-renders nothing.
   const statusKeyRef = useRef("");
   const loadStatus = useCallback(async () => {
@@ -2858,7 +2912,7 @@ export function MemorySurface({
 
   useEffect(() => {
     void loadStatus();
-    // Debounced for the same reason as the pill's: a browse capture burst
+    // Debounced for the same reason as the dot's: a browse capture burst
     // emits one `memory-changed` per page, and the hero only needs the
     // settled number.
     let coalesce: number | undefined;
@@ -2879,9 +2933,10 @@ export function MemorySurface({
 
   const now = Date.now();
   const queued = status?.queuedProposals ?? 0;
+  const trouble = memoryTrouble(status, now);
   const sentence = status
     ? `${status.itemCount.toLocaleString()} event${status.itemCount === 1 ? "" : "s"} · chain ${
-        status.chainOk ? "OK" : "BROKEN"
+        trouble ? "BROKEN" : "OK"
       } · organized ${status.lastOrganizedTs ? relativeTime(status.lastOrganizedTs, now) : "never"}${
         queued > 0 ? ` · ${queued} waiting for a run` : ""
       }`
@@ -2968,6 +3023,15 @@ export function MemorySurface({
                 )}
               </button>
             ))}
+            <button
+              type="button"
+              className="font-sans"
+              onClick={() => setInspecting(true)}
+              title="The raw record: every event, its hash, and Forget"
+              style={{ ...chipStyle(false), fontSize: "11px", marginLeft: 6 }}
+            >
+              Inspector
+            </button>
           </div>
         </div>
       </header>
@@ -2982,6 +3046,16 @@ export function MemorySurface({
             "linear-gradient(90deg, var(--color-info), color-mix(in srgb, var(--color-info) 20%, transparent))",
         }}
       />
+      {trouble && <TroubleNotice trouble={trouble} />}
+      {inspecting &&
+        createPortal(
+          <MemoryInspector
+            onClose={closeInspector}
+            activeSessionId={activeSessionId}
+            activeSessionName={activeSessionName}
+          />,
+          document.body,
+        )}
       {tab === "ask" ? (
         <MemoryAsk onCite={cite} />
       ) : tab === "timeline" ? (

@@ -8,7 +8,7 @@
 // pane is at rest (W5): it shows its box and recents (`restingDoor`), never
 // an empty plate.
 
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useLayoutEffect } from "react";
 
 import type { DoorRecent } from "../../lib/doorRecents";
 import type { PaneContext } from "../WorkbenchStage";
@@ -27,6 +27,10 @@ export function DoorPane({ ctx, draftKey, recents = [], onWake, onOpenRecent }: 
   // the commit that makes its tab active (App's `landing` reads the same
   // undeferred view), so the attribute must be there on that commit.
   const landed = ctx.active && ctx.focused;
+  // And when this plate lands after that commit, the island measures again.
+  useLayoutEffect(() => {
+    if (landed) window.dispatchEvent(new Event("redline:door-plate"));
+  }, [landed]);
   return (
     <div className="rl-wb-door-plate" data-rl-door-plate={landed ? "" : undefined}>
       {ctx.active && !ctx.focused && draftKey && onWake && (
