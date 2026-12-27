@@ -678,7 +678,9 @@ button.rl-convo-chip:hover,
   min-width: 0;
 }
 .rl-agent-pane > .rl-convo { flex: 1; min-height: 0; height: auto; }
-.rl-agent-pane[data-view="cli"] > .rl-convo { flex: none; }
+/* In the CLI view it is the header alone, its height the header's own: sized
+   as a container (activity.css) it would be 0 px tall, under the terminal. */
+.rl-agent-pane[data-view="cli"] > .rl-convo { flex: none; container-type: inline-size; }
 .rl-agent-pane[data-view="cli"] .rl-convo-scroll,
 .rl-agent-pane[data-view="cli"] .rl-convo-dock { display: none; }
 .rl-agent-cli {
