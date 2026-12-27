@@ -207,6 +207,15 @@
   align-items: center;
   gap: 10px;
 }
+/* The question before its buttons keeps its words: a narrow tile gives them a
+   second line. */
+.rl-plan-foot-actions:has(> .rl-plan-foot-confirm),
+.rl-plan-foot-confirm {
+  min-width: 0;
+}
+.rl-plan-foot-confirm > .rl-plan-btn {
+  flex: none;
+}
 
 /* The footer's buttons — 34px, r9: outlined, and the ink-filled primary. */
 .rl-plan-btn {
@@ -420,13 +429,18 @@
   /* The strip's width, for the fold below. */
   container-type: inline-size;
 }
+/* The Agent pane has no rail over it. */
+.rl-convo-notices {
+  padding-left: 0;
+}
 .rl-plan-notice {
   box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 8px;
   height: 28px;
-  padding: 0 6px 0 22px;
+  /* The right edge clears the pane's grip, which hovers in that corner. */
+  padding: 0 28px 0 22px;
   overflow: hidden;
   white-space: nowrap;
   background: var(--color-mode-redline-bg);
@@ -440,6 +454,15 @@
 .rl-plan-notice[data-tone="quiet"] {
   background: var(--color-fill-1);
   color: var(--color-ink-3);
+}
+/* Why a Reattach failed is read, never cut short. */
+.rl-plan-notice[data-wrap] {
+  height: auto;
+  min-height: 28px;
+  padding-block: 4px;
+}
+.rl-plan-notice[data-wrap] .rl-plan-notice-text {
+  white-space: normal;
 }
 .rl-plan-notice-mark {
   flex: none;
@@ -517,8 +540,8 @@
   background: var(--color-fill-2);
   color: var(--color-ink);
 }
-/* Copy command folds into a ▾ menu beside Restore under 480 px of strip
-   (PlanNotices `CopyCommand`), so Restore and × always fit. */
+/* Copy command folds into a ▾ menu under 480 px of strip (PlanNotices
+   `CopyCommand`), so the reason always fits. */
 .rl-plan-notice-x.rl-plan-notice-more {
   display: none;
 }

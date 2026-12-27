@@ -1,22 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
 
-// Which harness restores a detached plan — and everything the reviewer is told
+// Which harness reattaches a detached plan — and what the reviewer is told
 // about it.
 //
-// There are two restore paths and they must never disagree: the embedded
-// terminal ("Restore plan session") and the clipboard fallback ("Copy resume
-// command"). They differ only in where the command lands, so every decision
-// upstream of that — which binary resumes, whether the reviewer still has to
-// pick, and what the toast says — is made HERE, once, and read by both. A
-// second copy of this reasoning is how a Codex reviewer ends up with a
-// clipboard command that runs `claude --resume` on a thread id: no error, a
-// silently FRESH conversation, and a phantom plan showing literal sentinel
-// text.
+// There are two ways back and they must never disagree: the Reattach button
+// and "Copy command". They differ only in where the command lands, so which
+// binary resumes, and what is said about it, is decided HERE, once, and read
+// by both. A second copy of this reasoning is how a Codex reviewer ends up
+// with a clipboard command that runs `claude --resume` on a thread id: no
+// error, a silently FRESH conversation, and a phantom plan showing literal
+// sentinel text.
 //
 // Pure. No Tauri, no React, no clock — the whole point is that it can be
 // pinned by a test that costs nothing to run.
 
+import type { DetachReason } from "../types";
 import { parseBackend, backendLabel, type Backend } from "./backendChoice";
 export type RestoreHarness = Backend;
 
@@ -40,7 +39,7 @@ export interface RestorePrep {
 export interface HarnessInput {
   /** Stored provenance, from `sessions.backend`. */
   backend?: string | null;
-  /** What the reviewer picked in the detached banner. Only ever consulted for
+  /** What the reviewer picked in the detached strip. Only ever consulted for
    *  a row that has no stored provenance. */
   choice?: RestoreHarness | null;
 }
@@ -49,7 +48,7 @@ export interface HarnessDecision {
   /** The harness this restore will actually use. */
   harness: RestoreHarness;
   /** Nothing was stored, so this is a guess (or the reviewer's own pick). The
-   *  banner shows a harness choice when this is true — and only then, because
+   *  strip shows a harness choice when this is true — and only then, because
    *  asking a known-Codex reviewer which harness wrote their plan is asking
    *  them to confirm something Redline already knows. */
   legacy: boolean;
@@ -66,7 +65,7 @@ export function harnessLabel(h: RestoreHarness): string {
 }
 
 /** The short name for mid-sentence use ("Codex is no longer waiting"). */
-function harnessShortLabel(h: RestoreHarness): string {
+export function harnessShortLabel(h: RestoreHarness): string {
   return backendLabel(h);
 }
 
@@ -109,109 +108,57 @@ export interface RestoreNote {
   ms: number;
 }
 
-/** Told once the resume command has gone into its terminal.
- *
- *  Read by the detached banner rather than a toast: the restore runs in a
- *  BACKGROUND terminal now, so there is no "below ↓" to point at and no moment
- *  where the reviewer sees the harness working. The banner they are already
- *  looking at becomes the progress surface, which is also why this copy no
- *  longer expires out from under them — `ms` survives for the callers that
- *  still toast. */
-export function restoreStartedNote(
-  d: HarnessDecision,
-  prep: RestorePrep,
-): RestoreNote {
-  // The one genuinely bad outcome, and only Claude can report it: the
-  // conversation isn't on disk, so the resume starts a FRESH session. The
-  // restore still lands — the sentinel carries the held plan's id — but the
-  // plan's history is gone from that session's context, and the reviewer is
-  // owed the distinction. `unchecked` is NOT this: it means nobody looked.
-  if (prep.history === "missing") {
-    return {
-      message:
-        "No saved transcript for this session — reopening as a fresh " +
-        "conversation, without the plan's history.",
-      ms: 8000,
-    };
-  }
-  return {
-    message: `Reopening the ${d.label} session — the plan comes back when it answers.`,
-    ms: 6000,
-  };
-}
+/** Said while a reattach waits on a conversation that isn't on disk: only
+ *  Claude can report it, and the plan still comes back, without its history.
+ *  (`unchecked` is NOT this: it means nobody looked.) */
+export const FRESH_NOTE = "Its conversation is no longer saved, so the plan comes back without that history.";
 
-/** The one thing the clipboard path owes a reviewer that the embedded path
- *  does not.
+/** The one thing the clipboard path owes a reviewer that the button does not.
  *
- *  Redline hides the restore's raw terminal because a resumed session replays
- *  its earlier user turns, and Redline's own control events replayed back read
- *  as an accidental double-send. Outside Redline there is no presentation to
- *  manage: the reviewer's own terminal shows the conversation as the harness
- *  draws it, prior restore events and all. Say that — and say it as what it is,
- *  a difference in what is being *shown*. Nothing was removed from anyone's
- *  transcript, and claiming otherwise would be a lie about their own files. */
+ *  Redline keeps the resume's raw terminal out of sight because a resumed
+ *  session replays its earlier user turns, and Redline's own control events
+ *  replayed back read as an accidental double-send. The reviewer's own
+ *  terminal shows the conversation as the harness draws it, prior control
+ *  events and all. Say it as what it is, a difference in what is being
+ *  *shown*: nothing was removed from anyone's transcript, and claiming
+ *  otherwise would be a lie about their own files. */
 const EXTERNAL_PRESENTATION_NOTE =
-  " Running outside Redline, so earlier restore events in that conversation " +
-  "stay on screen — nothing was removed from it.";
+  " Earlier Redline messages in that conversation will show there; nothing was removed from it.";
 
-/** Told after the resume command has been put on the clipboard. */
-export function restoreCopiedNote(
-  d: HarnessDecision,
-  prep: RestorePrep,
-): RestoreNote {
-  if (prep.history === "missing") {
-    return {
-      message:
-        "Copied — but there is no saved transcript for this session, so it " +
-        "will resume as a fresh conversation without the plan's history." +
-        EXTERNAL_PRESENTATION_NOTE,
-      ms: 10000,
-    };
-  }
-  return {
-    message:
-      `${d.label} resume command copied — paste it into a shell prompt.` +
-      EXTERNAL_PRESENTATION_NOTE,
-    ms: 10000,
-  };
-}
-
-/** The detached notice's few words (`lede`, short enough for a narrow
- *  strip) and its tooltip (`body`, the whole sentence and what Restore does).
- *  The notice is the first thing a reviewer reads when their plan goes
- *  quiet; naming the wrong harness there turns a recoverable state into an
- *  apparent bug in Redline. */
-export function detachedBannerCopy(d: HarnessDecision): {
-  lede: string;
-  body: string;
-} {
-  const restore =
-    "Restore reopens the same conversation and re-presents the plan for " +
-    "review, in the background — nothing is retyped and nothing is lost.";
-  if (d.legacy && !d.chosen) {
-    // Nothing stored and nothing picked. Claim neither harness — say the true
-    // thing, which is that the hold is gone.
-    return {
-      lede: "No longer held for review",
-      body:
-        "This plan is no longer held for review. The session that wrote it " +
-        "ended (or the hold timed out). Your " +
-        `comments are preserved — pick the harness it was written in. ${restore}`,
-    };
-  }
+/** Told after the resume command has been put on the clipboard. `open`: a CLI
+ *  still has the conversation, and pasting now would run it twice. */
+export function restoreCopiedNote(d: HarnessDecision, prep: RestorePrep, open = false): RestoreNote {
   const who = harnessShortLabel(d.harness);
-  return {
-    lede: `${who} stopped waiting`,
-    body:
-      `${who} stopped waiting on this plan. The ${d.label} session ended (or the hold timed out). Your comments ` +
-      `are preserved. ${restore}`,
-  };
+  const message = open
+    ? `${d.label} command copied. ${who} still has this conversation open: quit it there before you paste.`
+    : prep.history === "missing"
+      ? `${d.label} command copied. Its conversation is no longer saved, so it starts fresh.`
+      : `${d.label} command copied. Paste it into a terminal.`;
+  return { message: message + EXTERNAL_PRESENTATION_NOTE, ms: 10000 };
 }
+
+/** The detached strip's few words: only why, short enough for a narrow one.
+ *  It is the first thing a reviewer reads when their plan goes quiet; naming
+ *  the wrong harness there turns a recoverable state into an apparent bug. */
+export function detachedReason(d: HarnessDecision, reason: DetachReason | null | undefined): string {
+  // Nothing stored and nothing picked: claim neither harness.
+  const who = d.legacy && !d.chosen ? "Its agent" : harnessShortLabel(d.harness);
+  switch (reason) {
+    case "expired":
+      return "The wait for your review ran out";
+    case "restarted":
+      return `Redline restarted, so ${lower(who)} stopped waiting`;
+    case "undone":
+      return "You undid the approval";
+    case "archived":
+      return `You archived this plan, so ${lower(who)} stopped waiting`;
+    default:
+      return `${who} stopped waiting`;
+  }
+}
+const lower = (who: string) => (who === "Its agent" ? "its agent" : who);
 
 /** The sidebar's `detached` pill tooltip. */
-export function detachedPillTitle(backend?: string | null): string {
-  const d = resolveRestoreHarness({ backend });
-  const who = d.legacy ? "The session that wrote this plan" : `${d.label}`;
-  const verb = d.legacy ? "is gone" : "is no longer waiting on this plan";
-  return `${who} ${verb} — open the session and use “Restore” before sending.`;
+export function detachedPillTitle(backend?: string | null, reason?: DetachReason | null): string {
+  return `${detachedReason(resolveRestoreHarness({ backend }), reason)}. Open the plan and press Reattach.`;
 }

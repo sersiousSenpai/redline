@@ -12,7 +12,7 @@ const HOOK_URL: &str = "http://127.0.0.1:7676/v1/plan";
 // so we hold it like a plan-mode terminal that waits for you — not for 10
 // minutes. Claude Code honors a large `timeout` (verified: 600 is honored well
 // past 120s; the documented 30s is a default, not a cap). 12h covers any real
-// desk session; if a hold genuinely ends, the UI offers "Restore plan session".
+// desk session; if a hold genuinely ends, the UI offers Reattach.
 pub(crate) const HOOK_TIMEOUT_SECS: u32 = 43_200;
 
 /// Pre-authorizes the one loopback GET the redline skill's agent-in-doc flow
@@ -472,7 +472,7 @@ pub const CAPTURE_AGENT_HEADER: &str = "X-Redline-Agent";
 /// value as "skip this, it's machine text", which is fail-safe: forging it can
 /// only cause a prompt to be dropped from your own lake, never to be read. The
 /// three restore variables (`restore_context::ENV_*`) ride the resumed
-/// `claude`'s environment on a "Restore plan session", and are how the route
+/// `claude`'s environment on a Reattach, and are how the route
 /// recognises the compact restore trigger.
 ///
 /// Stdout is the reason the command is no longer a fire-and-forget `>/dev/null`.

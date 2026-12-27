@@ -202,7 +202,7 @@ const DEFAULT_COLLAB_SIGNALING: &str = "ws://127.0.0.1:4444";
 /// Seconds the Ambient decision window stays open before auto-approving.
 const AMBIENT_WINDOW_SECS: u64 = 20;
 
-/// Marker a resumed `claude` writes into its plan file on "Restore plan session"
+/// Marker a resumed `claude` writes into its plan file on Reattach
 /// (see `src/lib/resumeCommand.ts`). The daemon already holds the authoritative
 /// plan, so on restore it re-presents its own latest revision and ignores the
 /// submitted body — this sentinel both triggers that path and guards against a
@@ -8560,7 +8560,7 @@ fn claim_review(claims: tauri::State<'_, ClaimFlags>, session_id: String) -> boo
 }
 
 /// Arm a one-shot restore for a session. Called when the reviewer clicks
-/// "Restore plan session" (or copies the command for their own terminal) so the
+/// Reattach (or copies the command for their own terminal) so the
 /// next inbound plan that re-presents the identical body is tagged as a restore
 /// ("vN restored") rather than a fresh version. See `SessionStore::arm_restore`.
 ///
@@ -8569,10 +8569,22 @@ fn claim_review(claims: tauri::State<'_, ClaimFlags>, session_id: String) -> boo
 /// to the hidden protocol and keeps it out of the lake. Two one-shots for one
 /// click, consumed by the two different events a restore produces (the prompt
 /// going in, the plan coming back).
+///
+/// `armed: false` takes both back: a Reattach that failed must not leave the
+/// next real plan from this session to be read as its answer.
 #[tauri::command]
-fn arm_restore(store: tauri::State<'_, SessionStore>, session_id: String) {
-    store.arm_restore(&session_id);
-    restore_context::arm(&session_id);
+fn arm_restore(store: tauri::State<'_, SessionStore>, session_id: String, armed: Option<bool>) {
+    set_restore_armed(&store, &session_id, armed.unwrap_or(true));
+}
+
+fn set_restore_armed(store: &SessionStore, session_id: &str, armed: bool) {
+    if armed {
+        store.arm_restore(session_id);
+        restore_context::arm(session_id);
+    } else {
+        store.take_restore(session_id);
+        restore_context::claim(session_id);
+    }
 }
 
 /// Restore a Codex plan through the server still holding its thread, if one is.
@@ -8751,7 +8763,7 @@ fn unprime_plan_file(plan_file: &str, body: &str) -> bool {
     std::fs::write(path, body).is_ok()
 }
 
-/// Everything a "Restore plan session" needs to know, resolved against the
+/// Everything a Reattach needs to know, resolved against the
 /// transcripts on disk: where the conversation can be resumed from, whether it
 /// exists at all, and whether its plan file has been primed with the restore
 /// marker (which lets the caller ask for a one-tool-call handshake).

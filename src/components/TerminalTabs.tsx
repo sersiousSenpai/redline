@@ -65,7 +65,6 @@ import {
   attentionText,
   deriveTermState,
   effectiveAttention,
-  isAgentComm,
   isLoud,
   loudOldestFirst,
   mergeAttention,
@@ -140,9 +139,8 @@ interface Tab {
 export interface TerminalStatus {
   state: TermState;
   label: string;
-  /** An agent holds the foreground (the fleet poll's last sample); absent
-   *  until a sample has come in. Whether a kept session's CLI still runs. */
-  agent?: boolean;
+  /** Its shell is gone too: "[process exited]" is all there is to show. */
+  ended?: boolean;
 }
 
 interface TerminalTabsProps {
@@ -328,7 +326,7 @@ export interface TerminalTabsHandle {
    *  isn't open, or isn't currently tiled. */
   hailTerminal: (id: string) => void;
   /** Open a fresh terminal in `cwd` and return its id so the host can drive
-   *  it (e.g. "Restore plan session" writes `claude --resume …` into it).
+   *  it (e.g. Reattach writes `claude --resume …` into it).
    *  cwd null → backend resolves to $HOME. The PTY spawns and the shell
    *  runs whether or not a wall shows it (every terminal's `<TerminalView>`
    *  stays mounted; one off the wall is `display:none`): where it shows is
@@ -1266,13 +1264,7 @@ export const TerminalTabs = memo(
   }, [asking, attention, exited, presence, acks]);
   // Keyed on what the host reads, so an OSC title or a cwd tick that moved
   // no state and no label never reaches it.
-  const agentInFront = (id: string): boolean | undefined => {
-    const proc = procs.get(id);
-    return proc ? !proc.fgIsShell && isAgentComm(proc.fgComm ?? null, attention.has(id)) : undefined;
-  };
-  const agentRef = useRef(agentInFront);
-  agentRef.current = agentInFront;
-  const statusKey = tabs.map((t) => `${t.id}\u0001${termStates.get(t.id) ?? "idle"}\u0001${identity.byId.get(t.id)?.label ?? ""}\u0001${agentInFront(t.id) ?? ""}`).join("\u0002");
+  const statusKey = tabs.map((t) => `${t.id}\u0001${termStates.get(t.id) ?? "idle"}\u0001${identity.byId.get(t.id)?.label ?? ""}\u0001${exited.has(t.id) ? "ended" : ""}`).join("\u0002");
   useEffect(() => {
     // Not before the daemon's snapshot has landed: until then a terminal's
     // state is its process sample alone, and a reload would paint every
@@ -1281,8 +1273,7 @@ export const TerminalTabs = memo(
     if (!onStatesChange || !attentionReady) return;
     const out = new Map<string, TerminalStatus>();
     for (const t of tabsRef.current) {
-      const agent = agentRef.current(t.id);
-      out.set(t.id, { state: statesRef.current.get(t.id) ?? "idle", label: identity.byId.get(t.id)?.label ?? "terminal", ...(agent === undefined ? {} : { agent }) });
+      out.set(t.id, { state: statesRef.current.get(t.id) ?? "idle", label: identity.byId.get(t.id)?.label ?? "terminal", ...(exitedRef.current.has(t.id) ? { ended: true } : {}) });
     }
     onStatesChange(out);
     // `statusKey` is the change; the rest is read fresh.

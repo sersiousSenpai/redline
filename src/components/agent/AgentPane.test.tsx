@@ -165,7 +165,7 @@ describe("AgentPane", () => {
     expect(facts).toContain("planState: activeAgentPlanState,");
     expect(facts).toContain("fallbackModel: activeAgentModel,");
     expect(app).toContain("facts={ownFacts}");
-    expect(app).toContain('onRetryReview: () => scopedAction("restore")');
+    expect(app).toContain("reattach: agentSid ? { onReattach: (stop) => planReattach.onReattach(agentSid, stop)");
     expect(app).toContain("setPendingPlanAction({ sessionId: agentSid, action })");
     expect(app).toContain("const agentPaneHandlers = useStableHandlers({");
   });

@@ -153,7 +153,7 @@ const compactRestorePrompt = (
   );
 };
 
-/** The "Restore plan session" command. Used both by the embedded terminal (with
+/** The Reattach command. Used both by the embedded terminal (with
  *  a trailing \r appended by the caller) and the copy-to-clipboard fallback.
  *
  *  `projectPath` pins the command to the plan's project directory. Claude scopes

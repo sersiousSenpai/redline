@@ -7,7 +7,8 @@ import type { AskQuestion, ConvoAsk } from "./convo/types";
 
 const { answers } = vi.hoisted(() => ({ answers: [] as unknown[] }));
 vi.mock("./convo/api", () => ({ answerAsk: vi.fn(async (askId: string, answer: unknown) => void answers.push({ askId, answer })) }));
-import { AskCard, StoppedCard, answerFor } from "./AskCard";
+import type { ReattachView } from "../../lib/autoResume";
+import { AskCard, StoppedCard, TerminalAskCard, answerFor } from "./AskCard";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root, host: HTMLDivElement;
@@ -39,9 +40,9 @@ describe("answerFor: what updatedInput.answers carries", () => {
   });
 });
 
-describe("AskCard", () => {
-  const permission = (over: Partial<ConvoAsk> = {}): ConvoAsk => ({ askId: "a1", kind: "permission", toolName: "Bash", summary: "rm -rf build", openedAt: 0, ...over });
+const permission = (over: Partial<ConvoAsk> = {}): ConvoAsk => ({ askId: "a1", kind: "permission", toolName: "Bash", summary: "rm -rf build", openedAt: 0, ...over });
 
+describe("AskCard", () => {
   it("a permission with no suggestions has no Always", async () => {
     await act(async () => root.render(<AskCard ask={permission()} onShowTerminal={() => {}} />));
     expect([...host.querySelectorAll(".rl-ask-btn")].map((b) => b.textContent)).toEqual(["Allow once", "Deny"]);
@@ -88,26 +89,53 @@ describe("AskCard", () => {
 });
 
 describe("StoppedCard: an agent that died is never a bare needs-you", () => {
-  it("offers Retry mid-build, and the terminal", async () => {
-    const onRetry = vi.fn(), onShowTerminal = vi.fn();
-    await act(async () => root.render(<StoppedCard harness="Claude" building onRetry={onRetry} onShowTerminal={onShowTerminal} />));
+  it("offers Retry mid-build, and no terminal button: the pane's Chat | CLI is that", async () => {
+    const onRetry = vi.fn();
+    await act(async () => root.render(<StoppedCard harness="Claude" building onRetry={onRetry} reattach={null} />));
     expect(host.textContent).toContain("Claude stopped before the build finished");
     // The notice strip: amber pulse, one sentence, text actions — no box, no
     // filled button (D42).
     expect(host.querySelector(".rl-ask-card, .rl-ask-btn")).toBeNull();
     expect(host.querySelector(".rl-plan-notice .rl-plan-notice-mark .rl-term-badge--needs")).not.toBeNull();
-    expect([...host.querySelectorAll(".rl-plan-notice-btn")].map((b) => b.textContent)).toEqual(["Retry", "Open terminal"]);
+    expect([...host.querySelectorAll(".rl-plan-notice-btn")].map((b) => b.textContent)).toEqual(["Retry"]);
     const retry = [...host.querySelectorAll("button")].find((b) => b.textContent === "Retry")!;
     await act(async () => retry.click());
     expect(onRetry).toHaveBeenCalledOnce();
     expect(retry.textContent).toBe("Resuming…");
-    await act(async () => [...host.querySelectorAll("button")].find((b) => b.textContent === "Open terminal")!.click());
-    expect(onShowTerminal).toHaveBeenCalledOnce();
   });
 
-  it("outside a build there is no Retry (a plan in review has its own Restore)", async () => {
-    await act(async () => root.render(<StoppedCard harness="Claude" building={false} onRetry={null} onShowTerminal={() => {}} />));
+  it("a plan in review says Reattach, in its pane's own words: running, asking, failed", async () => {
+    const onReattach = vi.fn(), onNotNow = vi.fn();
+    const view = (over: Partial<ReattachView>): ReattachView => ({ phase: null, failure: null, blockers: [], againIn: null, fresh: false, harness: null, ...over });
+    const show = (v: ReattachView | null) => act(async () => root.render(<StoppedCard harness="Claude" building={false} onRetry={null} reattach={{ view: v, onReattach, onNotNow }} />));
+    const labels = () => [...host.querySelectorAll("button")].map((b) => b.textContent);
+    await show(null);
     expect(host.textContent).toContain("Claude stopped");
-    expect([...host.querySelectorAll("button")].some((b) => b.textContent === "Retry")).toBe(false);
+    expect(labels()).toEqual(["Reattach"]);
+    await act(async () => host.querySelector("button")!.click());
+    expect(onReattach).toHaveBeenCalledWith(false);
+    await show(view({ phase: "reattaching" }));
+    expect(labels()).toEqual(["Reattaching…"]);
+    expect(host.querySelector("button")!.disabled).toBe(true);
+    await show(view({ phase: "asking" }));
+    expect(host.textContent).toContain("Claude is working. Stop it and reattach?");
+    expect(labels()).toEqual(["Stop and reattach", "Cancel"]);
+    await act(async () => host.querySelectorAll("button")[0].click());
+    expect(onReattach).toHaveBeenLastCalledWith(true);
+    await act(async () => host.querySelectorAll("button")[1].click());
+    expect(onNotNow).toHaveBeenCalledOnce();
+    await show(view({ phase: "failed", failure: "Claude closed before the plan came back." }));
+    expect(host.textContent).toContain("Couldn't reattach. Claude closed before the plan came back.");
+    expect(labels()).toEqual(["Reattach"]);
+  });
+});
+
+describe("no live terminal: nothing offers one", () => {
+  it("the cards keep their answers and lose Answer in terminal", async () => {
+    await act(async () => root.render(<AskCard ask={permission()} onShowTerminal={null} />));
+    expect(host.querySelector(".rl-ask-terminal")).toBeNull();
+    expect([...host.querySelectorAll("button")].map((b) => b.textContent)).toContain("Allow once");
+    await act(async () => root.render(<TerminalAskCard harness="Claude" onShowTerminal={null} />));
+    expect(host.querySelector("button")).toBeNull();
   });
 });

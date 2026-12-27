@@ -1,34 +1,34 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
-//! "Resuming…": a plan session coming back on its own (lib/autoResume),
-//! said where the session is — its sidebar row and its Agent pane's header
-//! (the Plan tab's dot and the Detached notice read the same store in App).
+//! "Reattaching…": a plan session getting its agent back (lib/reattach), said
+//! where the session is — its sidebar row and its Agent pane's header; the
+//! Plan tab's dot and the plan's own button and strip read the same store.
 //! The one status vocabulary: the shared Spinner while it runs or is about
 //! to, the amber opacity pulse on an HTML element once it failed and needs
 //! you. No red.
 //!
 //! A tiny external store rather than props: the rows and the header are
 //! memoized and live far from App, and only the row whose pill changed
-//! should re-render. The controller (lib/autoResumeController, loaded on the
-//! first death) publishes; until it has, every session says nothing. Only
+//! should re-render. The controller (lib/reattachController, loaded on the
+//! first detach) publishes; until it has, every session says nothing. Only
 //! types come from lib/autoResume, so the boot path carries none of it —
 //! this file is the store and the pill, nothing else.
 
 import { useSyncExternalStore } from "react";
 
 import { Spinner } from "./Spinner";
-import type { AutoNotice, ResumePill as Pill } from "../lib/autoResume";
+import type { ReattachView, ResumePill as Pill } from "../lib/autoResume";
 
 let pills: ReadonlyMap<string, Pill> = new Map();
-let notices: ReadonlyMap<string, AutoNotice> = new Map();
+let views: ReadonlyMap<string, ReattachView> = new Map();
 const subscribers = new Set<() => void>();
 
-/** Replace every session's pill and notice. The controller keeps the
- *  objects of unchanged entries (`mergeResume`), so only the sessions whose
- *  state moved re-render. */
-export function setResume(nextPills: ReadonlyMap<string, Pill>, nextNotices: ReadonlyMap<string, AutoNotice>): void {
+/** Replace every session's pill and view. The controller keeps the objects of
+ *  unchanged entries (`mergeStable`), so only the sessions whose state moved
+ *  re-render. */
+export function setResume(nextPills: ReadonlyMap<string, Pill>, nextViews: ReadonlyMap<string, ReattachView>): void {
   pills = nextPills;
-  notices = nextNotices;
+  views = nextViews;
   for (const notify of subscribers) notify();
 }
 
@@ -49,9 +49,9 @@ export function useResumePills(): ReadonlyMap<string, Pill> {
   return useSyncExternalStore(subscribe, () => pills);
 }
 
-/** What the Detached notice says about an automatic resume of `sessionId`. */
-export function useAutoNotice(sessionId: string | null | undefined): AutoNotice | null {
-  return useSyncExternalStore(subscribe, () => (sessionId ? notices.get(sessionId) ?? null : null));
+/** Where a plan's reattach stands, for its own pane. */
+export function useReattachView(sessionId: string | null | undefined): ReattachView | null {
+  return useSyncExternalStore(subscribe, () => (sessionId ? views.get(sessionId) ?? null : null));
 }
 
 /** The pill itself; draws nothing while the session has nothing to say. */

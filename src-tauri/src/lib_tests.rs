@@ -988,6 +988,24 @@ fn restore_handshake_matches_only_sentinel_only_bodies() {
 }
 
 #[test]
+fn a_failed_reattach_takes_its_arming_back() {
+    let store = make_store();
+    let sid = "disarm-both-sides";
+    set_restore_armed(&store, sid, true);
+    set_restore_armed(&store, sid, false);
+    // The next real plan and the next prompt are the session's own.
+    assert!(!store.take_restore(sid));
+    assert!(!restore_context::claim(sid));
+
+    // Pressed again, it arms both; taking one back that never was is nothing.
+    set_restore_armed(&store, sid, true);
+    assert!(store.take_restore(sid));
+    assert!(restore_context::claim(sid));
+    set_restore_armed(&store, sid, false);
+    assert!(!store.take_restore(sid));
+}
+
+#[test]
 fn rekey_gate_accepts_provider_ids_but_rejects_path_like_input() {
     assert!(valid_session_id("57b38664-9fa4-4b71-a5a2-fe88f70ac1b9"));
     assert!(valid_session_id("thr_0199a213-81c0-7800-8aa1-bbab2a035a53"));

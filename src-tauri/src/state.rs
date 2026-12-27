@@ -67,7 +67,7 @@ pub struct Revision {
     /// plan renders clean instead of as a redline of the prior plan.
     pub thread_start: bool,
     /// True when this revision is a *restore* — the reviewer re-presented an
-    /// already-reviewed plan via "Restore plan session" (same `session_id`,
+    /// already-reviewed plan via Reattach (same `session_id`,
     /// identical body). It re-uses the prior plan rather than advancing the
     /// substantive version, so the frontend labels it "vN restored" and skips
     /// it when numbering subsequent genuine revisions.
@@ -1513,7 +1513,7 @@ impl SessionStore {
 
     /// Arm a one-shot restore for `session_id`: the next inbound plan that
     /// re-presents the identical body will be tagged as a restore. Called when
-    /// the reviewer clicks "Restore plan session".
+    /// the reviewer clicks Reattach.
     pub fn arm_restore(&self, session_id: &str) {
         self.pending_restores
             .lock()

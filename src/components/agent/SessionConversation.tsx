@@ -88,6 +88,7 @@ import { AttachmentTray } from "../AttachmentTray";
 import { splitFileContext } from "../../lib/fileDropPaths";
 import { WorkDrawer } from "./WorkDrawer";
 import { ActivityPanel } from "./ActivityPanel";
+import { useReattachView } from "../ResumePill";
 import { useRoomHeight } from "../../hooks/useRoomHeight";
 import "./conversation.css";
 
@@ -146,9 +147,11 @@ export interface SessionConversationProps {
    *  agent died mid-build. */
   onRetryBuild?: (() => void) | null;
   /** The Stopped strip's Retry, whatever stopped: a building plan resumes
-   *  its build, a plan in review is restored, a launch stopped before its
-   *  plan starts again. Wins over `onRetryBuild`. */
+   *  its build, a launch stopped before its plan starts again. Wins over
+   *  `onRetryBuild`. */
   onRetry?: (() => void) | null;
+  /** A plan in review's way back instead: the plan's own Reattach. */
+  reattach?: { onReattach: (stop?: boolean) => void; onNotNow: () => void } | null;
   /** The voice panel is open on this conversation. */
   talking?: boolean;
   /** Open or close the voice panel; without it, Talk raises
@@ -650,6 +653,7 @@ function SessionConversation(props: SessionConversationProps) {
   // with Retry for a session building its approved plan.
   const stopped = agentExited && view.openAsks.length === 0;
   const building = props.planState?.kind === "build";
+  const reattachView = useReattachView(props.sessionId);
   // What is only a sentence and its answers — a stopped agent, the build
   // question, a dialog waiting in the terminal — is a notice strip at the
   // top of the conversation, under the pane header (D42), never a box
@@ -666,7 +670,7 @@ function SessionConversation(props: SessionConversationProps) {
             harness={harnessName}
             building={building}
             onRetry={props.onRetry ?? (building ? props.onRetryBuild ?? null : null)}
-            onShowTerminal={onShowTerminal}
+            reattach={props.reattach ? { ...props.reattach, view: reattachView } : null}
           />
         )}
         {planAsks.map((ask) => (

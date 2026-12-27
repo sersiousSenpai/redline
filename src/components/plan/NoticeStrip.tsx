@@ -2,8 +2,8 @@
 // Copyright 2026 Yusuf Al-Bazian
 //! The one notice strip (D41, D42): a status mark in the one vocabulary (the
 //! amber pulse when it needs you, the shared Spinner while something runs),
-//! ONE text element — a short sentence and at most a faint tail, ellipsized,
-//! never a second line — compact 13 px text actions at the right, and a
+//! ONE text element — a short sentence and at most a faint tail, ellipsized
+//! on its one line unless it says why something failed (`wrap`) — compact 13 px text actions at the right, and a
 //! 16 px × where it can be dismissed. 28 px tall. The explanation is the
 //! tooltip. The plan's notices (PlanNotices) and the conversation's stopped
 //! and waiting strips (agent/SessionConversation, agent/AskCard) both draw
@@ -20,6 +20,7 @@ export function NoticeStrip({
   tip,
   mark = "needs",
   quiet = false,
+  wrap = false,
   label,
   attrs,
   onDismiss,
@@ -33,6 +34,8 @@ export function NoticeStrip({
   tip?: string;
   mark?: "needs" | "working";
   quiet?: boolean;
+  /** Take a second line rather than cut the sentence short. */
+  wrap?: boolean;
   /** The strip's accessible name, when the sentence isn't it. */
   label?: string;
   /** `data-*` hooks for the surface that hosts it. */
@@ -46,6 +49,7 @@ export function NoticeStrip({
       data-tone={quiet ? "quiet" : "redline"}
       role={quiet ? undefined : "status"}
       aria-label={label}
+      data-wrap={wrap || undefined}
       title={tip}
       {...attrs}
     >

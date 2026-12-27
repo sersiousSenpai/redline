@@ -48,6 +48,8 @@ interface PtyState {
   sessionId: string | null;
 }
 
+type Cli = "gone" | "idle" | "busy" | "elsewhere" | "unsure";
+
 interface ConvoSub {
   subscriptionId: string;
   channel: Channel<ConvoBatch>;
@@ -68,6 +70,11 @@ const state = {
   convo: new Map<string, ConvoEvent[]>(),
   attention: new Map<string, Record<string, unknown>>(),
   overrides: new Map<string, Handler>(),
+  /** What became of each plan's CLI (`__qa.detach`), as `plan_cli_release`
+   *  finds it. None on record: it has exited. */
+  clis: new Map<string, Cli>(),
+  /** What a resumed CLI does: brings the plan back, or closes. */
+  resume: "holds" as "holds" | "closes",
   sessions: new Map<string, ReturnType<typeof buildSession>>(),
   eventSeq: 0,
   subSeq: 0,
@@ -263,6 +270,7 @@ function buildSession(seed: SeedSession) {
     held: seed.attachState === "held",
     heldTerminalId: null as string | null,
     attachState: seed.attachState ?? "idle",
+    detachReason: seed.detachReason ?? null,
     runState: seed.runState ?? null,
     backend: "claude-code",
     model: seed.model ?? null,
@@ -766,7 +774,38 @@ const handlers: Record<string, Handler> = {
   },
   archive_session: (a) => {
     const s = state.sessions.get(String(a?.sessionId));
-    if (s) s.summary.archivedAt = a?.archived ? clock.now : null;
+    if (!s) return null;
+    s.summary.archivedAt = a?.archived ? clock.now : null;
+    // Archiving ends the wait, as the daemon's does.
+    if (a?.archived && s.summary.held) detach(String(a.sessionId), "archived", "idle");
+    return null;
+  },
+  // Reattach. What `plan_cli_release` finds is `__qa.detach`'s; ending the CLI
+  // leaves its terminal at the shell.
+  plan_cli_release: (a) => {
+    const id = String(a?.sessionId), cli = state.clis.get(id) ?? "gone";
+    if (state.sessions.get(id)?.summary.held) return { state: "held" };
+    if (cli === "elsewhere") return { state: "elsewhere" };
+    if (cli === "unsure") return { state: "unsure", why: "Something else is running in this plan's terminal, so Redline left it alone." };
+    if (cli === "busy" && a?.mayEnd !== "working") return { state: "busy" };
+    if (cli === "idle" && a?.mayEnd === "nothing") return { state: "idle" };
+    state.clis.delete(id);
+    return { state: "free", terminalId: a?.terminalId ?? null };
+  },
+  pty_at_shell: (a) => {
+    const pty = state.ptys.get(String(a?.id));
+    return !!pty && !(pty.sessionId && runs(pty.sessionId));
+  },
+  codex_restore_live: () => "none",
+  prepare_restore: (a) => ({ cwd: a?.projectPath ?? null, history: "available", relocated: false, primed: true }),
+  arm_restore: () => null,
+  convo_prebind: () => null,
+  record_handoff_event: () => null,
+  record_tab_event: () => null,
+  report_agent_exit: () => null,
+  unapprove_plan: (a) => {
+    approveByHand(String(a?.sessionId), "in_review");
+    detach(String(a?.sessionId), "undone", "idle");
     return null;
   },
   delete_session: (a) => state.sessions.delete(String(a?.sessionId)),
@@ -979,6 +1018,38 @@ function sendRound(sessionId: string): null {
   return null;
 }
 
+/** Is the plan's CLI running in its terminal? */
+const runs = (sessionId: string) => state.sessions.get(sessionId)?.summary.attachState !== "detached" || ["idle", "busy"].includes(state.clis.get(sessionId) ?? "gone");
+
+/** Nobody waits on the plan any more, and why; `cli` is what is left. */
+function detach(sessionId: string, detachReason: string, cli: Cli): void {
+  const s = state.sessions.get(sessionId);
+  if (!s) return;
+  state.clis.set(sessionId, cli);
+  s.full = { ...s.full, attachState: "detached" };
+  s.summary = { ...s.summary, held: false, heldTerminalId: null, attachState: "detached", detachReason: detachReason as typeof s.summary.detachReason };
+  queueMicrotask(() => dispatch("session-detached", { sessionId, reason: detachReason }));
+}
+
+/** The resume was typed: the CLI holds the plan again, or closes. */
+function resumed(sessionId: string, pty: PtyState): void {
+  if (state.resume === "closes") return;
+  pty.sessionId = sessionId;
+  setTimeout(() => holdAgain(sessionId, { restored: true }), 1500);
+}
+
+/** The plan Redline has, back unchanged: from a resume, or sent again. */
+function holdAgain(sessionId: string, over: { restored?: boolean; version?: "new" }): void {
+  const s = state.sessions.get(sessionId);
+  if (!s) return;
+  const last = s.full.revisions[s.full.revisions.length - 1];
+  if (over.version) s.full = { ...s.full, revisions: [...s.full.revisions, { ...last, versionNumber: last.versionNumber + 1, receivedAt: Date.now(), comments: [], threadStart: false }] };
+  const version = s.full.revisions[s.full.revisions.length - 1].versionNumber;
+  s.full = { ...s.full, attachState: "held" };
+  s.summary = { ...s.summary, held: true, attachState: "held", latestVersion: version, revisions: s.full.revisions.map((r) => ({ versionNumber: r.versionNumber, receivedAt: r.receivedAt, threadStart: r.threadStart, restored: false })) };
+  dispatch("plan-received", { launchId: null, sessionId, version, isNewSession: false, threadStart: false, resolutionsAttached: 0, unmatchedResolutionIds: [], unresolvedSubmittedIds: [], resolutionParseError: null, mode: "revise", restored: !!over.restored, unchanged: !over.version });
+}
+
 function approveByHand(sessionId: string, status: "approved" | "in_review" = "approved"): null {
   const s = state.sessions.get(sessionId);
   if (!s) return null;
@@ -1025,7 +1096,9 @@ function writePty(a: Args): null {
   pty.input.push(data);
   // The tty echoes what was typed; a launch command starts the agent.
   send(pty, data.replace(/\r/g, "\r\n"));
-  if (/\bclaude\b/.test(data) && data.includes("\r")) startLaunch(pty);
+  const back = data.includes("--resume") && [...state.sessions].find(([id, s]) => s.summary.attachState === "detached" && data.includes(id));
+  if (back) resumed(back[0], pty);
+  else if (/\bclaude\b/.test(data) && data.includes("\r")) startLaunch(pty);
   return null;
 }
 
@@ -1067,6 +1140,12 @@ export interface QaHandle {
   convoPush: (terminalId: string, events: ConvoEvent[], reset?: boolean) => boolean;
   /** Write bytes to a terminal's screen. */
   ptyOutput: (terminalId: string, text: string) => boolean;
+  /** End a plan's wait: why, and what became of its CLI. */
+  detach: (sessionId: string, reason: string, cli?: Cli) => void;
+  /** Its agent sends the plan: the same again, or a new version. */
+  sendPlan: (sessionId: string, version?: "new") => void;
+  /** What the next resumed CLI does. */
+  resumeWill: (what: "holds" | "closes") => void;
   /** Replace or add a command handler from the script. */
   handle: (cmd: string, answer: unknown) => void;
   advance: (ms: number) => number;
@@ -1081,7 +1160,7 @@ export const qa: QaHandle = {
     const launch = [...state.calls].reverse().find(call => call.cmd === "record_plan_launch")?.args as Record<string, unknown> | undefined;
     const seed = state.scenario?.sessions[0];
     const terminal = [...state.ptys.values()].reverse().find(pty => !state.scenario?.terminals.some(seed => seed.id === pty.id));
-    if (!launch?.draftId || !seed || !terminal) throw new Error("Draft launch not ready");
+    if (!launch?.launchId || !seed || !terminal) throw new Error("Launch not ready");
     const sessionId = "qa-drafted-plan";
     const built = buildSession({ ...seed, sessionId, titleOverride: "Drafted queue implementation", attachState: "idle", status: "in_review", revisions: [{ version: 1, receivedAt: clock.now, markdown: "# Drafted queue implementation\n\nImplement durable jobs from the authored brief.\n\n## Validation\n\n- Preserve the draft and agent in this session.\n- Verify queue retries." }] });
     state.sessions.set(sessionId, built);
@@ -1105,6 +1184,9 @@ export const qa: QaHandle = {
     send(pty, text);
     return true;
   },
+  detach: (sessionId, reason, cli = "gone") => detach(sessionId, reason, cli),
+  sendPlan: (sessionId, version) => holdAgain(sessionId, { version }),
+  resumeWill: (what) => void (state.resume = what),
   handle: (cmd, answer) => {
     state.overrides.set(cmd, () => answer);
   },

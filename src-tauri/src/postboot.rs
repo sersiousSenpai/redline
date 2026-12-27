@@ -167,7 +167,7 @@ fn external_repairs() {
     crate::hook::ensure_timeout_current();
 
     // Backfill the restore-curl permission for installs that predate
-    // it, so "Restore plan session" runs its daemon fetch hands-free
+    // it, so Reattach runs its daemon fetch hands-free
     // instead of stalling on an approval prompt. No-op if not
     // installed / present.
     crate::hook::ensure_restore_permission();

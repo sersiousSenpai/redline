@@ -21,8 +21,8 @@ it("hands global refs between retained panes in either order without replacing t
   async function render(active: string | null) {
     const session = active ? fixture.session(active) as unknown as ReviewSession : null;
     const body = { activeId: active, docScrollerRef: scroller, documentRef: article, viewedRevision: session?.revisions[0] } as PlanBodyProps;
-    const chrome = { session, planMenu: {} } as Omit<PlanPaneProps, "children">;
-    await act(async () => root.render(<>{["a", "b"].map(id => <ScopedPlan key={id} sessionId={id} active={active === id} version={null} body={body} chrome={chrome} onAction={() => {}} />)}</>));
+    const chrome = { session, planMenu: {} } as Omit<PlanPaneProps, "children" | "summary">;
+    await act(async () => root.render(<>{["a", "b"].map(id => <ScopedPlan key={id} sessionId={id} summary={null} active={active === id} version={null} body={body} chrome={chrome} onAction={() => {}} />)}</>));
   }
   try {
     await render("a");
@@ -56,8 +56,8 @@ it("rebinds geometry after a late pane mount and each focused document change", 
     }, [documentNode]);
     const session = active ? fixture.session(active) as unknown as ReviewSession : null;
     const body = { activeId: active, docScrollerRef: scroller, documentRef, viewedRevision: session?.revisions[0] } as PlanBodyProps;
-    const chrome = { session, planMenu: {} } as Omit<PlanPaneProps, "children">;
-    return mounted ? <>{["a", "b"].map(id => <ScopedPlan key={id} sessionId={id} active={active === id} version={null} body={body} chrome={chrome} onAction={() => {}} />)}</> : null;
+    const chrome = { session, planMenu: {} } as Omit<PlanPaneProps, "children" | "summary">;
+    return mounted ? <>{["a", "b"].map(id => <ScopedPlan key={id} sessionId={id} summary={null} active={active === id} version={null} body={body} chrome={chrome} onAction={() => {}} />)}</> : null;
   }
   try {
     await act(async () => root.render(<Shell mounted={false} active="a" />));

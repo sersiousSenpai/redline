@@ -2,12 +2,11 @@
 // Copyright 2026 Yusuf Al-Bazian
 import { describe, expect, it } from "vitest";
 import {
-  detachedBannerCopy,
+  detachedReason,
   detachedPillTitle,
   harnessLabel,
   resolveRestoreHarness,
   restoreCopiedNote,
-  restoreStartedNote,
   type RestorePrep,
 } from "./restoreHarness";
 
@@ -91,98 +90,52 @@ describe("resolveRestoreHarness", () => {
   });
 });
 
-describe("restore notes — the two paths cannot diverge", () => {
-  it("names the harness the restore actually runs", () => {
-    const codex = resolveRestoreHarness({ backend: "codex" });
-    expect(restoreStartedNote(codex, prep()).message).toContain("Codex session");
-    expect(restoreCopiedNote(codex, prep()).message).toContain(
-      "Codex resume command copied",
-    );
+describe("Copy command's note", () => {
+  const claude = resolveRestoreHarness({ backend: "claude-code" });
 
-    const claude = resolveRestoreHarness({ backend: "claude-code" });
-    expect(restoreStartedNote(claude, prep()).message).toContain(
-      "Claude Code session",
-    );
+  it("names the harness the command actually runs", () => {
+    expect(restoreCopiedNote(resolveRestoreHarness({ backend: "codex" }), prep()).message).toContain("Codex command copied");
+    expect(restoreCopiedNote(claude, prep()).message).toContain("Claude Code command copied");
   });
 
-  it("never warns a Codex reviewer about a missing Claude transcript", () => {
-    // `unchecked` is what a Codex preparation reports: nobody looked. Spending
-    // the "resuming as a fresh conversation" warning on it would be a claim
-    // about a private session-file layout Redline deliberately never reads.
-    const codex = resolveRestoreHarness({ backend: "codex" });
-    const started = restoreStartedNote(codex, prep({ history: "unchecked" }));
-    const copied = restoreCopiedNote(codex, prep({ history: "unchecked" }));
-    for (const m of [started.message, copied.message]) {
-      expect(m).not.toContain("transcript");
-      expect(m).not.toContain("fresh conversation");
-      expect(m).not.toContain("Claude");
-    }
+  it("says a conversation is gone only when Claude really has nothing to resume", () => {
+    expect(restoreCopiedNote(claude, prep({ history: "missing" })).message).toContain("no longer saved");
+    // `unchecked`: nobody looked, so nothing is claimed.
+    const codex = restoreCopiedNote(resolveRestoreHarness({ backend: "codex" }), prep({ history: "unchecked" })).message;
+    expect(codex).not.toContain("no longer saved");
+    expect(codex).not.toContain("Claude");
   });
 
-  it("still warns when Claude really has nothing to resume into", () => {
-    // The one genuinely bad outcome, and the reviewer is owed it: the restore
-    // lands (the sentinel carries the held plan's id) but the plan's history
-    // is gone from that session's context.
-    const claude = resolveRestoreHarness({ backend: "claude-code" });
-    const started = restoreStartedNote(claude, prep({ history: "missing" }));
-    expect(started.message).toContain("No saved transcript");
-    expect(started.message).toContain("fresh conversation");
-    expect(started.ms).toBe(8000);
-
-    const copied = restoreCopiedNote(claude, prep({ history: "missing" }));
-    expect(copied.message).toContain("no saved transcript");
-  });
-
-  it("says nothing about history when preparation never answered", () => {
-    // The `unchecked` fallback: `prepare_restore` threw. Claiming either
-    // "available" or "missing" from that would be inventing an answer.
-    const claude = resolveRestoreHarness({ backend: "claude-code" });
-    const m = restoreStartedNote(claude, prep({ history: "unchecked" })).message;
-    expect(m).not.toContain("fresh conversation");
-    expect(m).toContain("Claude Code session");
+  it("warns while a CLI still has the conversation open", () => {
+    expect(restoreCopiedNote(claude, prep(), true).message).toContain("quit it there before you paste");
   });
 });
 
-describe("detached copy", () => {
+describe("why nobody is waiting", () => {
   it("names the harness that actually left", () => {
-    const codex = detachedBannerCopy(resolveRestoreHarness({ backend: "codex" }));
-    expect(codex.lede).toBe("Codex stopped waiting");
-    // A Codex reviewer told "the Claude Code session ended" is being pointed
-    // at a process they never started.
-    expect(codex.lede + codex.body).not.toContain("Claude");
-
-    const claude = detachedBannerCopy(
-      resolveRestoreHarness({ backend: "claude-code" }),
-    );
-    expect(claude.lede).toBe("Claude stopped waiting");
-    expect(claude.body).toContain("Claude stopped waiting on this plan.");
-    expect(claude.body).toContain("Claude Code session ended");
+    // A Codex reviewer told that Claude left is being pointed at a process
+    // they never started.
+    expect(detachedReason(resolveRestoreHarness({ backend: "codex" }), "lost")).toBe("Codex stopped waiting");
+    expect(detachedReason(resolveRestoreHarness({ backend: "claude-code" }), null)).toBe("Claude stopped waiting");
   });
 
-  it("claims neither harness on an unanswered legacy row", () => {
-    const legacy = detachedBannerCopy(resolveRestoreHarness({ backend: null }));
-    expect(legacy.lede + legacy.body).not.toContain("Claude");
-    expect(legacy.lede + legacy.body).not.toContain("Codex");
-    expect(legacy.body).toContain("pick the harness");
+  it("claims neither harness on an unanswered legacy row, and names it once picked", () => {
+    expect(detachedReason(resolveRestoreHarness({ backend: null }), "lost")).toBe("Its agent stopped waiting");
+    expect(detachedReason(resolveRestoreHarness({ backend: null, choice: "codex" }), "lost")).toBe("Codex stopped waiting");
   });
 
-  it("names it once the legacy row's reviewer has chosen", () => {
-    const chosen = detachedBannerCopy(
-      resolveRestoreHarness({ backend: null, choice: "codex" }),
-    );
-    expect(chosen.lede).toContain("Codex");
-    expect(chosen.body).not.toContain("pick the harness");
+  it("each reason in its own words", () => {
+    const claude = resolveRestoreHarness({ backend: "claude-code" });
+    expect(detachedReason(claude, "expired")).toBe("The wait for your review ran out");
+    expect(detachedReason(claude, "restarted")).toBe("Redline restarted, so Claude stopped waiting");
+    expect(detachedReason(claude, "undone")).toBe("You undid the approval");
+    expect(detachedReason(claude, "archived")).toBe("You archived this plan, so Claude stopped waiting");
   });
 
-  it("keeps the sidebar pill honest for all three cases", () => {
-    expect(detachedPillTitle("codex")).toContain("Codex");
-    expect(detachedPillTitle("codex")).not.toContain("Claude");
-    expect(detachedPillTitle("claude-code")).toContain("Claude Code");
-    // Legacy: the pill can't name a harness it doesn't know.
-    const legacy = detachedPillTitle(null);
-    expect(legacy).not.toContain("Claude");
-    expect(legacy).not.toContain("Codex");
-    expect(legacy).toContain("“Restore”");
+  it("the sidebar pill says the same, and where the way back is", () => {
+    expect(detachedPillTitle("codex")).toBe("Codex stopped waiting. Open the plan and press Reattach.");
+    expect(detachedPillTitle("claude-code", "expired")).toBe("The wait for your review ran out. Open the plan and press Reattach.");
+    expect(detachedPillTitle(null)).toContain("Its agent");
   });
 
   it("labels both harnesses the way the reviewer would say them", () => {
