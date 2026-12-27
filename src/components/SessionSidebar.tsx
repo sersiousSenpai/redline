@@ -1061,7 +1061,7 @@ function SessionRowBase({
             }}
             className="rl-session-confirm-yes rounded px-1.5"
             style={{
-              color: "var(--color-on-accent)",
+              color: "var(--color-on-warning)",
               background: "var(--color-warning)",
               fontSize: "11px",
               lineHeight: 1.5,
@@ -1285,7 +1285,7 @@ function SessionRowBase({
               className="rounded-full px-1.5"
               style={{
                 background: "var(--color-warning)",
-                color: "var(--color-on-accent)",
+                color: "var(--color-on-warning)",
                 fontSize: "9px",
                 fontWeight: 600,
               }}

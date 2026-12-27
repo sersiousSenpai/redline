@@ -10125,7 +10125,7 @@ function App() {
           {/* Floating document zoom + line-width control over a document on
               screen — the Plan pane or the drafter, never over an Agent tab
               or a browser (workbench/panes/docControls). */}
-          {(stageSurface === "document" ? docSurfaceActive : drafterOpen) &&
+          {(stageSurface === "document" ? docSurfaceActive : drafterOpen || view.visibleKinds.includes("plan")) &&
             plateMode !== "file" &&
             (view.visibleKinds.includes("plan") || view.visibleKinds.includes("drafter")) && (
             <Suspense fallback={null}><DocZoomControl

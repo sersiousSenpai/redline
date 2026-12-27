@@ -677,7 +677,9 @@ const handlers: Record<string, Handler> = {
   adopt_attachments: (args) => (args as { text: string }).text,
   companion_prewarm: () => null,
   companion_release: () => null,
-  companion_get_project: () => null,
+  companion_get_project: (a) => state.scenario?.chats.find((c) => c.companionId === a?.companionId)?.projectPath ?? null,
+  // What its turns run on before a pick: the seat's model.
+  companion_runs_on: () => ({ backend: "claude-code", model: "claude-opus-4-5", effort: "high" }),
   companion_changes: () => [],
   companion_graduations: () => [],
   companion_context: () => null,
@@ -685,6 +687,25 @@ const handlers: Record<string, Handler> = {
   fork_thread_status: () => ({ streaming: false, startedAt: null, partial: null, seq: 0, queued: [] }),
   get_thread: () => [],
   thread_meters: () => ({}),
+  plan_origin_chat: () => null,
+
+  // The page chat of a browser tab, and the browser's missions: nothing said.
+  get_browse_thread: () => [],
+  browse_thread_harness: () => ({ backend: null, model: null, effort: null }),
+  browse_turn_status: () => ({ streaming: false, startedAt: null, partial: null, seq: 0, queued: [] }),
+  mission_turn_status: () => ({ streaming: false, startedAt: null, partial: null, seq: 0, queued: [] }),
+  // No task list yet, and no webview to picture.
+  browse_list_get: () => null,
+  browser_take_thumbnail: () => Promise.reject("no page to capture"),
+
+  // Talk (the voice panel): its session starts and says nothing.
+  voice_session_start: () => 1,
+  voice_session_status: () => ({ up: false, inFlight: false, generation: 0, turn: 0 }),
+  voice_session_stop: () => null,
+  voice_thread: () => [],
+  tts_kokoro_warm: () => null,
+  turn_scorer: () => ({ runtime: false, model: false, warm: false, score: null }),
+  dictation_kill_all: () => null,
   tts_get_settings: () => ({ engine: "system" }),
   pty_set_meta: () => null,
 
@@ -1016,6 +1037,8 @@ for (const cmd of [
   "mission_list",
   "draft_source_list",
   "classmem_tree",
+  "comment_offers_pending",
+  "review_last_push",
 ]) {
   handlers[cmd] ??= () => defaultFor(cmd);
 }

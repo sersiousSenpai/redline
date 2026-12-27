@@ -16,6 +16,7 @@ import type { RefObject } from "react";
 
 import { DocWidthToggle } from "../../components/DocWidthToggle";
 import { ZoomButton } from "../../components/ZoomButton";
+import { useSeat, zoomedDocument } from "./seat";
 
 export interface DocZoomControlProps {
   zoomCtrlRef: RefObject<HTMLDivElement | null>;
@@ -33,6 +34,12 @@ export interface DocZoomControlProps {
 }
 
 export function DocZoomControl({ zoomCtrlRef, zoomColumn, docZoom, zoomIn, zoomOut, zoomReset, docWide, docMeasure, documentRef, setDocWide, setDocMeasure }: DocZoomControlProps) {
+  // 16 px in from the document's own corner: over the plan's text, clear of
+  // its footer, whichever pane of a split it is.
+  useSeat(zoomCtrlRef, zoomedDocument, (el, box) => {
+    el.style.right = `${box.right + 16}px`;
+    el.style.bottom = `${box.bottom + 16}px`;
+  });
   return (
     <div
       ref={zoomCtrlRef}

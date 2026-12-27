@@ -618,7 +618,8 @@ function workbenchScenario(): Scenario {
 }
 
 /** W5's two walls: the workbench world plus two shells, each the only tile
- *  of its own Terminals tab in Home's strip (behind Home's door), so a
+ *  of its own Terminals tab in Home's strip (behind Home's door): moved out
+ *  of the terminal drawer, where a wall starts (`docked: false`), so a
  *  drive can merge one into the other — by drag, or the tab menu. */
 function wallsScenario(): Scenario {
   const base = workbenchScenario();
@@ -645,8 +646,8 @@ function wallsScenario(): Scenario {
         activeTabId: "tab-door",
         tabs: {
           "tab-door": { id: "tab-door", root: { pane: "pane-door" }, focusedPaneId: "pane-door" },
-          "tab-dev": { id: "tab-dev", root: { pane: "wall-dev" }, focusedPaneId: "wall-dev" },
-          "tab-test": { id: "tab-test", root: { pane: "wall-test" }, focusedPaneId: "wall-test" },
+          "tab-dev": { id: "tab-dev", root: { pane: "wall-dev" }, focusedPaneId: "wall-dev", docked: false },
+          "tab-test": { id: "tab-test", root: { pane: "wall-test" }, focusedPaneId: "wall-test", docked: false },
         },
         panes: {
           "pane-door": { id: "pane-door", kind: "door", data: { draftKey: "redline.frontDoor.text" } },
@@ -668,7 +669,7 @@ function wallsScenario(): Scenario {
 }
 
 /** D41's detached notice: the workbench world with the roadmap plan's
- *  Claude gone — the session reconciled to Detached at boot (the startup
+ *  Claude gone (its terminal back at the shell) — the session reconciled to Detached at boot (the startup
  *  sweep's state, so nothing resumes on its own), its plan still in review
  *  and its comment kept. The walk selects the row and the Plan tab shows
  *  the one 28 px strip under its header. */
@@ -679,6 +680,7 @@ function planDetachedScenario(): Scenario {
     id: "plan-detached",
     title: "Detached plan",
     sessions: base.sessions.map((s) => (s.sessionId === DIN_ROADMAP.sessionId ? { ...s, attachState: "detached" as const } : s)),
+    terminals: base.terminals.map((t) => (t.sessionId === DIN_ROADMAP.sessionId ? { id: t.id, cwd: t.cwd, screen: "" } : t)),
   };
 }
 

@@ -75,6 +75,8 @@ try {
     const size = `${width}x${height}`;
     await cdp.call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
     await cdp.call("Page.navigate", { url: report.fixtureUrl });
+    // Each size is a first visit: the last one's widened rail is remembered.
+    if (width !== 1200) { await cdp.evaluate("localStorage.removeItem('redline.browser.railWidth')"); await cdp.call("Page.reload"); await delay(300); }
     let ready = false;
     for (let i = 0; i < 200; i++) { if (await cdp.evaluate("document.documentElement.dataset.qaReady === 'true'")) { ready = true; break; } await delay(100); }
     if (!ready) throw new Error(`Fixture did not render. ${report.errors.join("\n")}`);
