@@ -123,7 +123,7 @@ describe("plans that open themselves", () => {
 
   it("archiving takes its panes, then its agent and terminal", () => {
     const archive = app.slice(app.indexOf("async function archiveSession("), app.indexOf("\n  }\n", app.indexOf("async function archiveSession(")));
-    expect(archive.indexOf('invoke("archive_session"')).toBeLessThan(archive.indexOf("c.archived(id)"));
+    expect(archive.indexOf('const onIt = await invoke<boolean>("archive_session"')).toBeLessThan(archive.indexOf("c.archived(id, onIt)"));
     expect(archive).toContain('byRedline("it was archived"');
   });
 });

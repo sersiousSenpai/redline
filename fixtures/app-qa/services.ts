@@ -843,10 +843,11 @@ const handlers: Record<string, Handler> = {
   archive_session: (a) => {
     const s = state.sessions.get(String(a?.sessionId));
     if (!s) return null;
+    const onIt = !!a?.archived && (s.summary.held || s.summary.attachState === "idle");
     s.summary.archivedAt = a?.archived ? clock.now : null;
     // Archiving ends the wait, as the daemon's does.
     if (a?.archived && s.summary.held) detach(String(a.sessionId), "archived", "idle");
-    return null;
+    return onIt;
   },
   // Reattach. What `plan_cli_release` finds is `__qa.detach`'s; ending the CLI
   // leaves its terminal at the shell.

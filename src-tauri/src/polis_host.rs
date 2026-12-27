@@ -336,6 +336,10 @@ impl IngestObserver for RedlineIngest {
                 cx.cwd.unwrap_or(""),
             );
         }
+        // It is on this now, not on what Redline last told it.
+        if let Some(sid) = cx.session_id {
+            self.store.tell(sid, None);
+        }
         crate::restore_context::answer_with(cx.headers, cx.prompt)
     }
 

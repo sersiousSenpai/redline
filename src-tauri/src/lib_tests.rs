@@ -1381,7 +1381,7 @@ fn archiving_a_held_plan_ends_the_wait_and_keeps_what_was_written() {
     store.set_attach_state("s1", AttachState::Held);
     let pending = PendingResponses::new();
     let (rx, _token) = pending.register("s1", None).unwrap();
-    archive_session_inner(&store, &pending, "s1", true).unwrap();
+    assert!(archive_session_inner(&store, &pending, "s1", true).unwrap(), "its agent was on it");
 
     let told = rx.blocking_recv().expect("the agent is let go").hook_specific_output;
     assert_eq!(told.permission_decision, "deny");
@@ -1392,13 +1392,58 @@ fn archiving_a_held_plan_ends_the_wait_and_keeps_what_was_written() {
     assert_eq!((row.attach_state, row.detach_reason), (AttachState::Detached, Some(DetachReason::Archived)));
     assert_eq!(with_status(&store, "resolved"), ["c-001".to_string()].into(), "the answer is still to read");
 
-    // Its agent, in a terminal Redline can't end, sends a version anyway.
-    store.upsert_plan("s1", "/tmp/d", "# Again\n".into(), vec![], false, false);
+    // Its agent, in a terminal Redline can't end, sends a version anyway:
+    // told to stand down, and nobody asked it for another.
+    let later = store.archived_at("s1").unwrap() + 1;
+    store.upsert_plan("s1", "/tmp/d", "# Again\n".into(), vec![], true, false);
+    unarchive_for_new_plan(&store, "s1", true, later);
     assert!(store.list().remove(0).archived_at.is_some());
+    // Put away once more, by a user who had brought it back: still told.
+    archive_session_inner(&store, &pending, "s1", true).unwrap();
+    assert_eq!(store.told("s1"), Some(Told::StandDown));
+    // Its turn is over, so someone asked it for the next: that is not the plan
+    // put away.
+    store.tell("s1", None);
+    let later = store.archived_at("s1").unwrap() + 1;
+    unarchive_for_new_plan(&store, "s1", false, later);
+    assert!(store.archived_at("s1").is_some(), "a version of it stays with it");
+    unarchive_for_new_plan(&store, "s1", true, later - 1);
+    assert!(store.archived_at("s1").is_some(), "already on its way in when it was put away");
+    unarchive_for_new_plan(&store, "s1", true, later);
+    assert!(store.archived_at("s1").is_none());
+    // No hook to say its turn ended: not taken for the same one for ever.
+    archive_session_inner(&store, &pending, "s1", true).unwrap();
+    store.tell("s1", Some(Told::StandDown));
+    unarchive_for_new_plan(&store, "s1", true, later + 3_600_000);
+    assert!(store.archived_at("s1").is_none());
 
     archive_session_inner(&store, &pending, "s1", false).unwrap();
     assert!(store.list().remove(0).archived_at.is_none());
     assert!(archive_session_inner(&store, &pending, "nope", true).is_err());
+}
+
+/// What archiving may end a working agent for: this plan, and nothing the user
+/// has it doing since.
+#[test]
+fn archiving_says_whether_the_agent_was_on_this_plan() {
+    let on_it = |set: &dyn Fn(&SessionStore, &PendingResponses)| {
+        let (store, submitted, answered) = answered_round();
+        let (tx, _rx) = oneshot::channel();
+        assert!(deliver_round(&store, tx, deny_response("revise"), "s1", SubmissionMode::Revise, &submitted, &answered));
+        store.set_attach_state("s1", AttachState::Idle);
+        let pending = PendingResponses::new();
+        set(&store, &pending);
+        archive_session_inner(&store, &pending, "s1", true).unwrap()
+    };
+    assert!(on_it(&|_, _| {}), "revising it");
+    // The wait lapsed, and the user told that Claude to go ahead.
+    assert!(!on_it(&|store, _| { store.detach("s1", DetachReason::Expired); }), "lapsed");
+    assert!(!on_it(&|store, _| store.tell("s1", None)), "the user has it doing something else");
+    // Held, but its connection ended a moment ago.
+    assert!(!on_it(&|store, pending| {
+        settle_inbound_plan_state(store, "s1");
+        drop(pending.register("s1", None).unwrap());
+    }), "nobody there to stand down");
 }
 
 #[test]
@@ -1407,7 +1452,7 @@ fn archiving_leaves_an_approved_plans_build_alone() {
     let md = "# Plan\n\nBody.\n";
     store.upsert_plan("s1", "/tmp/d", md.to_string(), reparse_sections(md), true, false);
     approve_by_hand(&store, "s1");
-    archive_session_inner(&store, &PendingResponses::new(), "s1", true).unwrap();
+    assert!(!archive_session_inner(&store, &PendingResponses::new(), "s1", true).unwrap());
     let row = store.list().remove(0);
     assert_eq!((row.attach_state, row.detach_reason), (AttachState::Idle, None));
 }

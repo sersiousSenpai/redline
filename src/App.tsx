@@ -4212,13 +4212,13 @@ function App() {
   }
   async function archiveSession(id: string, archived: boolean) {
     try {
-      await invoke("archive_session", { sessionId: id, archived });
+      const onIt = await invoke<boolean>("archive_session", { sessionId: id, archived });
       await refreshSummaries();
       // Archived, it leaves the strip it was a tab of (D29); its own set
       // goes the way it always went. Its wait is over, so its terminal ends.
       if (archived) {
         byRedline("it was archived", () => wb.dispatch({ type: "dropSessionPanes", sessionIds: [id] }));
-        void reattachRef.current?.((c) => c.archived(id));
+        void reattachRef.current?.((c) => c.archived(id, onIt));
       }
       if (archived && id === activeId && wb.getState().activeKey === planKey(id)) { setActiveId(null); setSession(null); }
     } catch (error) { setToast(String(error), 6000); }

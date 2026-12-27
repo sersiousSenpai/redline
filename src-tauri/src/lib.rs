@@ -189,7 +189,7 @@ use crate::skill::SkillStatus;
 use crate::state::{
     now_millis, AttachState, Comment, CommentStatus, DetachReason, InterceptionMode, NewCommentRequest,
     ReviewSession, SessionStatus, SessionStore, SessionSummary, SubmissionMode,
-    UpdateCommentRequest,
+    Told, UpdateCommentRequest,
 };
 
 const SETTING_MODE: &str = "interception_mode";
@@ -1956,6 +1956,21 @@ fn comes_back(store: &SessionStore, session_id: &str, marker: bool, plan: &str) 
     store.get(session_id).is_some_and(|session| marker || (armed && is_latest(&session, plan)))
 }
 
+/// A new plan from a session put away earlier is not the plan that was put
+/// away: its row comes back, or its agent would wait where nobody looks. Not
+/// one from an agent told to stand down that plans on in the same turn, which
+/// nobody asked for (`Told`; the hooks that end it can be missing, so not past
+/// `STAND_DOWN_MS`), and not one that was on its way in already.
+fn unarchive_for_new_plan(store: &SessionStore, session_id: &str, new_plan: bool, arrived: i64) {
+    const STAND_DOWN_MS: i64 = 10 * 60_000;
+    let ignored = if store.told(session_id) == Some(Told::StandDown) { STAND_DOWN_MS } else { 0 };
+    if new_plan && store.archived_at(session_id).is_some_and(|at| at + ignored < arrived) {
+        if let Err(e) = store.database().archive_session(session_id, false) {
+            tracing::error!(error = %e, "failed to unarchive a session with a new plan");
+        }
+    }
+}
+
 async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value) -> HookResponse {
     let arrived = now_millis();
     let session_id = payload
@@ -2329,6 +2344,7 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
     // This POST is about to be held — record it before the event goes out so
     // the listener's summary refresh already sees Held (clearing any stale
     // Detached from a prior orphan).
+    unarchive_for_new_plan(&app_state.store, &session_id, thread_start, arrived);
     settle_inbound_plan_state(&app_state.store, &session_id);
     app_state.store.begin_wait(&session_id, arrived, u64::from(wait_limit));
     let event = PlanReceivedEvent {
@@ -6505,34 +6521,36 @@ const ARCHIVED_STAND_DOWN: &str = "The user archived this plan in Redline. Do NO
 /// Put a plan away, or bring it back. Putting it away ends the wait of an agent
 /// still held on it; its marks and answers stay as they are. The row is
 /// written first: a plan arriving meanwhile either has its hold here to end,
-/// or reads the row and ends it itself (`handle_plan_core`).
-fn archive_session_inner(store: &SessionStore, pending: &PendingResponses, session_id: &str, archived: bool) -> Result<(), String> {
+/// or reads the row and ends it itself (`handle_plan_core`). Returns whether its
+/// agent was on this plan until now, held or revising: only then may a working
+/// one be ended for it. After a lapse the user may have it doing anything.
+fn archive_session_inner(store: &SessionStore, pending: &PendingResponses, session_id: &str, archived: bool) -> Result<bool, String> {
     if !store.database().archive_session(session_id, archived).map_err(|e| e.to_string())? {
         return Err("Session not found.".into());
     }
-    if archived {
-        end_archived_wait(store, pending, session_id);
-    }
-    Ok(())
+    Ok(archived && end_archived_wait(store, pending, session_id))
 }
 
-fn end_archived_wait(store: &SessionStore, pending: &PendingResponses, session_id: &str) {
-    if let Some(tx) = pending.take(session_id) {
-        let _ = tx.send(deny_response(ARCHIVED_STAND_DOWN));
-    }
+fn end_archived_wait(store: &SessionStore, pending: &PendingResponses, session_id: &str) -> bool {
+    let held = pending.take(session_id).is_some_and(|tx| tx.send(deny_response(ARCHIVED_STAND_DOWN)).is_ok());
+    let told = store.told(session_id);
+    let on_it = held || told == Some(Told::Round);
     // A plan still in review has no agent now, held or revising: brought back
     // out of the archive, it shows Reattach.
     if store.get(session_id).is_some_and(|s| s.status == SessionStatus::InReview) {
         store.detach(session_id, DetachReason::Archived);
     }
+    // Put away twice in the same turn, it is still the one told to stop.
+    store.tell(session_id, (held || told.is_some()).then_some(Told::StandDown));
+    on_it
 }
 
 #[tauri::command]
-fn archive_session(app: AppHandle, store: tauri::State<'_, SessionStore>, pending: tauri::State<'_, PendingResponses>, session_id: String, archived: bool) -> Result<(), String> {
-    archive_session_inner(&store, &pending, &session_id, archived)?;
+fn archive_session(app: AppHandle, store: tauri::State<'_, SessionStore>, pending: tauri::State<'_, PendingResponses>, session_id: String, archived: bool) -> Result<bool, String> {
+    let on_it = archive_session_inner(&store, &pending, &session_id, archived)?;
     let _ = app.emit("session-status-changed", SessionEvent { session_id });
     refresh_tray(&app, &store);
-    Ok(())
+    Ok(on_it)
 }
 
 #[tauri::command]
@@ -6598,6 +6616,7 @@ fn fold_pending_into_summaries(sessions: &mut [SessionSummary], pending: &Pendin
 /// the *old* status to tag a post-approval plan as a fresh thread. Factored
 /// out so the invariant is unit-testable without a `tauri::AppHandle`.
 fn settle_inbound_plan_state(store: &SessionStore, session_id: &str) {
+    store.tell(session_id, None);
     store.set_attach_state(session_id, AttachState::Held);
     store.set_status(session_id, SessionStatus::InReview);
 }
@@ -7427,6 +7446,7 @@ fn deliver_round(
         store.unmark_submitted(session_id, submitted);
         return false;
     }
+    store.tell(session_id, Some(Told::Round));
     if mode == SubmissionMode::Revise {
         store.accept_all_answered(session_id, Some(answered));
     }

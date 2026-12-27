@@ -426,21 +426,34 @@ describe("archiving a plan", () => {
     terminal = "t1";
   });
 
-  it("ends its agent, working or not, and its terminal", async () => {
+  it("ends an agent that was on the plan, working or not, and its terminal", async () => {
     release = () => ((shell.t1 = true), free("t1"));
-    await make().archived("s1");
+    await make().archived("s1", true);
     expect(log).toEqual(["release:t1:working", "close:t1"]);
+  });
+
+  it("one that wasn't, only while it is idle", async () => {
+    release = () => ((shell.t1 = true), free("t1"));
+    await make().archived("s1", false);
+    expect(log).toEqual(["release:t1:idle", "close:t1"]);
+  });
+
+  it("told to go ahead after the wait lapsed, it is building: left alone, and said", async () => {
+    release = (mayEnd) => (mayEnd === "working" ? free("t1") : { state: "busy" });
+    await make().archived("s1", false);
+    expect(log).toEqual(["release:t1:idle"]);
+    expect(toasts).toEqual(["Archived. Claude is still working in its terminal, so Redline left it alone."]);
   });
 
   it("an approved plan's agent may be building it: let be", async () => {
     plan = summary({ status: "approved" });
-    await make().archived("s1");
+    await make().archived("s1", true);
     expect(log).toEqual([]);
   });
 
   it("not sure: left alone, and said", async () => {
     release = () => ({ state: "unsure", why: "x" });
-    await make().archived("s1");
+    await make().archived("s1", true);
     expect(log).toEqual(["release:t1:working"]);
     expect(toasts).toEqual(["Archived. Claude may still be open in its terminal, so Redline left it alone."]);
   });
@@ -451,7 +464,8 @@ describe("archiving a plan", () => {
     log.length = 0;
     let looks = 0;
     release = () => (++looks === 1 ? { state: "unsure", why: "starting" } : ((shell.new1 = true), free("new1")));
-    const done = r.archived("s1");
+    // Detached, so nobody was on the plan; but Redline started this one.
+    const done = r.archived("s1", false);
     expect(at(r)).toBeUndefined();
     await vi.advanceTimersByTimeAsync(WATCH_MS);
     await done;
