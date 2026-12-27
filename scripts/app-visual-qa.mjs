@@ -348,7 +348,7 @@ const DRIVES = {
     ...SELECT_PLAN,
     { do: "waitFor", expr: CONTROLS_SEATED(true), timeout: 5000, why: "the outline and the zoom pill sit over the plan's text, clear of its header and footer" },
   ],
-  "plan-detached": [...SELECT_PLAN, { do: "waitFor", expr: "[...document.querySelectorAll('.rl-plan-notice button')].some((b) => /^Restore/.test(b.textContent))", timeout: 15000, why: "the detached strip under the plan header, once its terminal has been asked" }, { do: "waitFor", expr: CONTROLS_SEATED(true), timeout: 5000, why: "the outline starts beside the strip, not under it" }],
+  "plan-detached": [...SELECT_PLAN, { do: "waitFor", expr: "[...document.querySelectorAll('.rl-plan-foot button')].some((b) => b.textContent === 'Reattach' && !b.disabled) && ![...document.querySelectorAll('.rl-plan-foot button')].some((b) => /^(Send|Approve)/.test(b.textContent)) && !!document.querySelector('.rl-plan-notice')", timeout: 15000, why: "Reattach where Send and Approve were, and the reason in the strip above" }, { do: "waitFor", expr: CONTROLS_SEATED(true), timeout: 5000, why: "the outline starts beside the strip, not under it" }],
   agent: [...OPEN_AGENT, { do: "waitFor", expr: COMPOSER_PLACED(".rl-agent-pane"), timeout: 8000, why: "the compact composer, centred and pinned (D27)" }],
   "agent-cli": [
     ...OPEN_AGENT,
