@@ -2,8 +2,8 @@
 // Copyright 2026 Yusuf Al-Bazian
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useFeedbackDraft } from "./useFeedbackDraft";
-import { invoke } from "@tauri-apps/api/core";
-
+import { importFile, savePasted } from "../lib/attachmentCapture";
+import { clipboardFiles } from "../lib/clipboardFiles";
 import { registerFileDropTarget } from "../lib/nativeFileDrop";
 import type { CommentAttachment } from "../types";
 
@@ -60,11 +60,7 @@ export function useAttachmentCapture(sessionId: string, draftKey?: string) {
         void (async () => {
           for (const srcPath of paths) {
             try {
-              const saved = await invoke<CommentAttachment>(
-                "import_attachment",
-                { sessionId, srcPath },
-              );
-              add(saved);
+              add(await importFile(sessionId, srcPath));
             } catch (e) {
               setError(String(e));
             }
@@ -79,12 +75,7 @@ export function useAttachmentCapture(sessionId: string, draftKey?: string) {
   /** `onPaste` for the composer's textarea: pick up clipboard files/images. */
   const onPaste = useCallback(
     (e: React.ClipboardEvent) => {
-      const files: File[] = [];
-      for (const item of Array.from(e.clipboardData?.items ?? [])) {
-        if (item.kind !== "file") continue;
-        const f = item.getAsFile();
-        if (f) files.push(f);
-      }
+      const files = clipboardFiles(e.clipboardData);
       if (files.length === 0) return;
       // Only swallow the paste once we know there's a file on the clipboard —
       // pasting text into the composer must keep working normally.
@@ -94,14 +85,7 @@ export function useAttachmentCapture(sessionId: string, draftKey?: string) {
       void (async () => {
         for (const f of files) {
           try {
-            const base64Data = await fileToBase64(f);
-            const saved = await invoke<CommentAttachment>("save_attachment", {
-              sessionId,
-              // A pasted screenshot often has no name at all.
-              filename: f.name || `pasted-${extensionFor(f.type)}`,
-              base64Data,
-            });
-            add(saved);
+            add(await savePasted(sessionId, f));
           } catch (err) {
             setError(String(err));
           }
@@ -124,26 +108,4 @@ export function useAttachmentCapture(sessionId: string, draftKey?: string) {
     error,
     dismissError: () => setError(null),
   };
-}
-
-/** A plausible filename suffix for a clipboard image with no name. */
-function extensionFor(mime: string): string {
-  const sub = mime.split("/")[1] ?? "bin";
-  return sub === "jpeg" ? "image.jpg" : `image.${sub}`;
-}
-
-/** Read a `File` as bare base64 (no `data:` prefix) for `save_attachment`. */
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error(`could not read ${file.name}`));
-    reader.onload = () => {
-      const result = String(reader.result ?? "");
-      // FileReader hands back `data:<mime>;base64,<payload>`; Rust wants the
-      // payload alone.
-      const comma = result.indexOf(",");
-      resolve(comma >= 0 ? result.slice(comma + 1) : result);
-    };
-    reader.readAsDataURL(file);
-  });
 }

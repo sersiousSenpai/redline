@@ -41,6 +41,8 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type Reac
 import { MoreHorizontal } from "lucide-react";
 
 import { MarkdownView } from "./MarkdownView";
+import { AttachmentTray } from "./AttachmentTray";
+import { splitFileContext } from "../lib/fileDropPaths";
 import { Spinner } from "./Spinner";
 import { StreamingText } from "./StreamingText";
 import { Panel, useClickPopover } from "./popover";
@@ -419,10 +421,14 @@ export function UserTurn({
   /** What rode with it (attachments). */
   children?: ReactNode;
 }) {
+  // The files it was sent with are in the stored message, so they show again
+  // after a restart.
+  const { text, files } = splitFileContext(body);
   return (
     <div className="rl-user-turn" data-user-turn data-room={room || undefined}>
       {context}
-      {body && <MarkdownView body={body} compact room={room} onLinkClick={onOpenLink} />}
+      {text && <MarkdownView body={text} compact room={room} onLinkClick={onOpenLink} />}
+      <AttachmentTray files={files} />
       {children}
       {unsent && <UnsentNote onResend={onResend} />}
     </div>

@@ -629,7 +629,7 @@ pub fn flag_args_override(
 /// The seat config a per-call override resolves to. Split out so
 /// `model_for_override` and `flag_args_override` can never disagree about what
 /// the effective model IS — the lake's model provenance depends on that.
-fn override_config(seat: &str, model: Option<&str>, effort: Option<&str>) -> SeatConfig {
+pub fn override_config(seat: &str, model: Option<&str>, effort: Option<&str>) -> SeatConfig {
     fn pick(over: Option<&str>) -> Option<Option<String>> {
         over.map(str::trim)
             .filter(|v| !v.is_empty())
@@ -643,6 +643,17 @@ fn override_config(seat: &str, model: Option<&str>, effort: Option<&str>) -> Sea
         cfg.effort = e;
     }
     cfg
+}
+
+/// The seat config a pick made for one conversation resolves to: exactly that
+/// model and effort. Unlike an override, an empty one is an answer ("Default":
+/// the CLI's own), so the seat's never takes its place. The seat's fallback
+/// and extra flags still ride along.
+pub fn pick_config(seat: &str, model: Option<&str>, effort: Option<&str>) -> SeatConfig {
+    fn exact(value: Option<&str>) -> Option<String> {
+        value.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+    }
+    SeatConfig { model: exact(model), effort: exact(effort), ..effective(seat) }
 }
 
 /// The model an overridden spawn will actually request — `model_for` with the

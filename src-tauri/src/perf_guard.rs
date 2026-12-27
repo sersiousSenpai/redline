@@ -38,7 +38,7 @@ mod tests {
 
     #[test]
     fn plan_navigation_and_startup_observations_stay_off_main() {
-        for name in ["get_session", "prepare_restore", "resume_startup_cwd", "companion_list", "companion_get_thread", "plan_origin_chat", "companion_graduations", "companion_context", "companion_get_project"] {
+        for name in ["get_session", "prepare_restore", "resume_startup_cwd", "companion_list", "companion_get_thread", "plan_origin_chat", "companion_graduations", "companion_context", "companion_runs_on", "companion_get_project"] {
             let source = if name.starts_with("companion_") || name == "plan_origin_chat" { include_str!("companion.rs") } else { include_str!("lib.rs") };
             assert_off_main_command(source, "plan navigation", name);
         }

@@ -84,8 +84,11 @@ import { setTerminalAsking } from "../../lib/openAsks";
 import { SessionComposer } from "./SessionComposer";
 import { useConversationScroll } from "./useConversationScroll";
 import { JumpToLatest } from "../JumpToLatest";
+import { AttachmentTray } from "../AttachmentTray";
+import { splitFileContext } from "../../lib/fileDropPaths";
 import { WorkDrawer } from "./WorkDrawer";
 import { ActivityPanel } from "./ActivityPanel";
+import { useRoomHeight } from "../../hooks/useRoomHeight";
 import "./conversation.css";
 
 /** What the conversation knows that a header around it wants to say: the
@@ -265,6 +268,8 @@ function SessionConversation(props: SessionConversationProps) {
   }, [terminalOnly, terminalId, boundSession, onShowTerminal]);
 
   // ── Scrolling: follow a new turn from its start, page at the top ──
+  const roomRef = useRef<HTMLDivElement>(null);
+  useRoomHeight(roomRef);
   /** A page in flight: the oldest row it pages back from. */
   const paging = useRef<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -697,7 +702,7 @@ function SessionConversation(props: SessionConversationProps) {
   };
 
   return (
-    <div className="rl-convo" data-layout={layout} onKeyDown={onKeyDown}>
+    <div ref={roomRef} className="rl-convo" data-file-drop-room="Drop to add to this conversation" data-layout={layout} onKeyDown={onKeyDown}>
       {props.header?.(
         { model: view.model ?? props.fallbackModel ?? null, mode: view.mode ?? props.fallbackMode ?? null, working, needsYou, hasOlder: view.hasOlder, boundSessionId: view.bound?.sessionId ?? null, held: reviewHeld && status?.kind === "plan-ready" ? status.label : null },
         { earlier, stop },
@@ -839,6 +844,7 @@ function SessionConversation(props: SessionConversationProps) {
             projectPath={props.projectPath}
             working={working}
             placeholder={placeholder}
+            area={roomRef}
             onSend={onSend}
             onStop={stop}
             onShowTerminal={onShowTerminal}
@@ -1143,9 +1149,10 @@ function sameProceed(prev: ProceedPrompt | null, next: ProceedPrompt | null): Pr
 
 function Bubble({ bubble, queued = false, onShowTerminal, onRetry }: { bubble: UserBubble; queued?: boolean; onShowTerminal: () => void; onRetry?: () => void }) {
   const undelivered = bubble.delivery === "undelivered" && !queued;
+  const { text, files } = splitFileContext(bubble.text);
   return (
     <div className="rl-convo-bubble-wrap" data-row={bubble.id} data-delivery={queued ? "queued" : bubble.delivery}>
-      <div className="rl-convo-bubble">{bubble.text}</div>
+      <div className="rl-convo-bubble">{text}<AttachmentTray files={files} /></div>
       {queued && <div className="rl-convo-bubble-note">Queued</div>}
       {undelivered && (
         <div className="rl-convo-bubble-note" role="alert">

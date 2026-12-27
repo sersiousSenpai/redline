@@ -3,6 +3,10 @@
 import { useMonochat } from "./MonochatContext";
 import { useEffect } from "react";
 import { useSharedDraft } from "../hooks/useSharedDraft";
+import { useChatFiles } from "../hooks/useChatFiles";
+import { useDraftFiles } from "../hooks/useDraftFiles";
+import { joinMessages } from "../lib/fileDropPaths";
+import { AttachmentTray } from "./AttachmentTray";
 
 import { useAgentTurn } from "../hooks/useAgentTurn";
 import { priorUserBody } from "../lib/agentTurn";
@@ -38,7 +42,8 @@ interface ReviewThreadProps {
 export function ReviewThread({ reviewId, annotationId, kind = "annotation" }: ReviewThreadProps) {
   const monochat = useMonochat();
   const [input, setInput] = useSharedDraft(`rl.reviewThread.${reviewId}.${annotationId}`);
-  const inputRef = useAutoGrow<HTMLTextAreaElement>(input);
+  const box = useDraftFiles(input, setInput);
+  const inputRef = useAutoGrow<HTMLTextAreaElement>(box.text);
 
   const turn = useAgentTurn<ThreadMessage>({
     surface: "fork",
@@ -65,7 +70,7 @@ export function ReviewThread({ reviewId, annotationId, kind = "annotation" }: Re
     // `Turns::begin` rejects-when-busy: no queue to type ahead into.
     queueing: false,
     sendFailPrefix: "Couldn't reach the review agent",
-    onSendFailed: text => setInput(current => current.trim() ? `${current}\n\n${text}` : text),
+    onSendFailed: text => setInput(current => joinMessages(current, text)),
     buildSendArgs: (text) =>
       kind === "question"
         ? { reviewId, questionId: annotationId, text, harness: monochat?.harness, conversationId: monochat?.conversationId }
@@ -91,10 +96,11 @@ export function ReviewThread({ reviewId, annotationId, kind = "annotation" }: Re
   // The thread grows in the pane's scroller, with the cards around it: a send
   // from here follows its reply, and nothing else moves the pane.
   const { ref: threadRef, stick, jump, away } = useStickToBottom<HTMLDivElement>([messages, liveText], { nested: true });
+  const files = useChatFiles({ area: threadRef, keeper: { owner: `review-${reviewId}` }, add: box.add, send: () => send() });
 
   const send = () => {
     const text = input.trim();
-    if (!text || streaming) return;
+    if (!text || streaming || files.hold()) return;
     setInput("");
     stick();
     turn.send(text);
@@ -116,7 +122,7 @@ export function ReviewThread({ reviewId, annotationId, kind = "annotation" }: Re
   };
 
   return (
-    <div ref={threadRef} className="rl-review-thread">
+    <div ref={threadRef} className="rl-review-thread" data-file-drop-room="Drop to add to this discussion">
       {messages.map((m, i) =>
         m.role === "assistant" ? (
           <ReplyBlock
@@ -155,14 +161,17 @@ export function ReviewThread({ reviewId, annotationId, kind = "annotation" }: Re
           retrying={turn.retrying}
         />
       )}
+      <AttachmentTray files={box.files} onRemove={box.remove} />
+      {files.error && <div role="status" style={{ fontSize: "11px", color: "var(--color-warning-text)" }}>{files.error}</div>}
       <div className="rl-review-thread-composer">
         <textarea
           ref={inputRef}
           className="rl-review-card-input"
           rows={1}
-          value={input}
+          value={box.text}
           placeholder="Discuss with the agent…"
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => box.setText(e.target.value)}
+          onPaste={files.onPaste}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();

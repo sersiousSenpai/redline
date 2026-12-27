@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
-import { useFileDropTarget } from "../hooks/useFileDropTarget";
-import { appendFileContext } from "../lib/fileDropPaths";
+import { useChatFiles } from "../hooks/useChatFiles";
+import { useDraftFiles } from "../hooks/useDraftFiles";
+import { joinMessages } from "../lib/fileDropPaths";
+import { AttachmentTray } from "./AttachmentTray";
 import { useEffect, useRef, useState } from "react";
 
 import type { DraftComment, ThreadMessage } from "../types";
@@ -15,6 +17,8 @@ import { useMonochat } from "./MonochatContext";
 import { useSharedDraft } from "../hooks/useSharedDraft";
 import { useStickToBottom } from "../hooks/useStickToBottom";
 import { JumpToLatest } from "./JumpToLatest";
+import { useAutoGrow } from "../hooks/useAutoGrow";
+import { useRoomHeight } from "../hooks/useRoomHeight";
 
 interface DrafterSidecarProps {
   draftId: string;
@@ -44,8 +48,11 @@ export function DrafterSidecar({
   onClose,
   embedded = false,
 }: DrafterSidecarProps) {
+  const roomRef = useRef<HTMLDivElement>(null);
+  useRoomHeight(roomRef);
   return (
     <div
+      ref={roomRef}
       className="flex h-full min-h-0 flex-col"
       style={{
         width: embedded ? "100%" : "300px",
@@ -208,8 +215,8 @@ function DraftCommentCard({
 export function DraftThread({ draftId, commentId }: { draftId: string; commentId: string }) {
   const monochat = useMonochat();
   const [draft, setDraft] = useSharedDraft(`rl.draftThread.${draftId}.${commentId}`);
-  const dropRef = useRef<HTMLDivElement>(null);
-  useFileDropTarget(dropRef, paths => setDraft(current => appendFileContext(current, paths)));
+  const box = useDraftFiles(draft, setDraft);
+  const boxRef = useAutoGrow<HTMLTextAreaElement>(box.text);
 
   const turn = useAgentTurn<ThreadMessage>({
     surface: "fork",
@@ -232,7 +239,7 @@ export function DraftThread({ draftId, commentId }: { draftId: string; commentId
     // `Turns::begin` rejects-when-busy: no queue to type ahead into.
     queueing: false,
     sendFailPrefix: "Couldn't reach the discussion agent",
-    onSendFailed: text => setDraft(current => current.trim() ? `${current}\n\n${text}` : text),
+    onSendFailed: text => setDraft(current => joinMessages(current, text)),
     // …but `draft_thread_send` names the scope `draftId`, not `sessionId`.
     buildSendArgs: (text) => ({ draftId, commentId, text, harness: monochat?.harness, conversationId: monochat?.conversationId }),
     makeMessage: ({ id, role, body, status }) => ({
@@ -256,6 +263,7 @@ export function DraftThread({ draftId, commentId }: { draftId: string; commentId
   // The thread grows in the pane's scroller, with the cards around it: a send
   // from here follows its reply, and nothing else moves the pane.
   const { ref: threadRef, stick, jump, away } = useStickToBottom<HTMLDivElement>([messages, liveText], { nested: true });
+  const files = useChatFiles({ area: threadRef, keeper: { owner: `draft-${draftId}` }, add: box.add, send: () => sendDraft() });
 
   /** Whether it went: the agent can't queue, so a send while it replies
    *  keeps the text in the box. */
@@ -265,6 +273,10 @@ export function DraftThread({ draftId, commentId }: { draftId: string; commentId
     stick();
     turn.send(trimmed);
     return true;
+  };
+
+  const sendDraft = () => {
+    if (!files.hold() && send(draft)) setDraft("");
   };
 
   /** Re-send the question an error row is the failed answer to. Last row only
@@ -277,6 +289,7 @@ export function DraftThread({ draftId, commentId }: { draftId: string; commentId
   return (
     <div
       ref={threadRef}
+      data-file-drop-room="Drop to add to this discussion"
       className="relative flex flex-col gap-1.5 pt-1"
       style={{ borderTop: "1px solid var(--color-rule)" }}
       onClick={(e) => e.stopPropagation()}
@@ -317,19 +330,23 @@ export function DraftThread({ draftId, commentId }: { draftId: string; commentId
           retrying={turn.retrying}
         />
       )}
-      <div ref={dropRef} className="flex items-end gap-1">
+      <AttachmentTray files={box.files} onRemove={box.remove} />
+      {files.error && <div role="status" style={{ fontSize: "11px", color: "var(--color-warning-text)" }}>{files.error}</div>}
+      <div className="flex items-end gap-1">
         <textarea
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
+          ref={boxRef}
+          value={box.text}
+          onChange={(e) => box.setText(e.target.value)}
+          onPaste={files.onPaste}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
-              if (send(draft)) setDraft("");
+              sendDraft();
             }
           }}
           placeholder="Ask about this part…"
           rows={1}
-          className="flex-1 rounded px-1.5 py-1"
+          className="rl-grow-box rl-thin-scroll-y flex-1 rounded px-1.5 py-1"
           style={{
             fontSize: "11.5px",
             border: "1px solid var(--color-rule)",
@@ -343,9 +360,7 @@ export function DraftThread({ draftId, commentId }: { draftId: string; commentId
             and the box stays open for the next question. */}
         <SendStopButton
           state={sendState(streaming, !!draft.trim(), false)}
-          onSend={() => {
-            if (send(draft)) setDraft("");
-          }}
+          onSend={sendDraft}
           onStop={turn.cancel}
           disabled={!draft.trim()}
         />

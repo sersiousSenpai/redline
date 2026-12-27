@@ -59,29 +59,25 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 
 async function render(props: Partial<ChatRoomProps> = {}) {
-  await act(async () => root.render(<ChatRoom companionId="chat-1" cwd="/Users/me/redline" onSelectChat={() => {}} onEmpty={() => {}}
+  await act(async () => root.render(<ChatRoom companionId="chat-1" cwd="/Users/me/redline" onSelectChat={() => {}} onDeleted={() => {}}
     onClose={() => {}} {...props} />));
 }
 const button = (label: string) => Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent === label);
 
 describe("reading replies aloud", () => {
-  it("starts the voice engine on a hover or a press that turns it on, never on mount", async () => {
+  it("starts the voice engine when it is turned on, never on mount", async () => {
     readAloud.warm.mockClear();
     await render();
     expect(readAloud.warm).not.toHaveBeenCalled();
-    const toggle = host.querySelector<HTMLButtonElement>('[aria-label="Read replies aloud"]')!;
-    await act(async () => toggle.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })));
+    const pick = async (label: string) => {
+      await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat options"]')!.click());
+      await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(row => row.textContent === label)!.click());
+    };
+    await pick("Read replies aloud");
     expect(readAloud.warm).toHaveBeenCalledTimes(1);
-    await act(async () => toggle.click());
-    expect(toggle.getAttribute("aria-pressed")).toBe("true");
-    expect(readAloud.warm).toHaveBeenCalledTimes(2);
-    expect(toggle.getAttribute("style")).toContain("border: 1px solid var(--color-info)");
-    // Turning it off is no intent to hear anything — and the toggle goes
-    // back to its rule, not to a border with no colour.
-    await act(async () => toggle.click());
-    expect(readAloud.warm).toHaveBeenCalledTimes(2);
-    expect(toggle.getAttribute("style")).toContain("border: 1px solid var(--color-rule)");
-    expect(toggle.style.color).toBe("var(--color-ink)");
+    // Turning it off is no intent to hear anything.
+    await pick("Turn off reading aloud");
+    expect(readAloud.warm).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -104,7 +100,6 @@ describe("the chat as a brainstorm room", () => {
     expect(reply.getAttribute("data-room")).toBe("true");
     expect(reply.querySelector(".rl-reply-byline")?.textContent).toBe("Claude");
     expect(host.querySelector<HTMLElement>("[data-chat-messages] > div")!.style.maxWidth).toBe("768px");
-    expect(host.querySelector<HTMLTextAreaElement>("[data-chat-composer] textarea")!.style.fontSize).toBe("15px");
 
     turn.status = "streaming";
     await render({ expanded: true });
@@ -161,27 +156,28 @@ describe("the chat as a brainstorm room", () => {
     expect(onPlan.mock.calls[0][0].instruction).toContain("Yes: keep a warm child per room.");
   });
 
-  // The card's composer is the room's input, and the room reads its sentence:
-  // a keystroke re-renders the room, but the settled transcript sits it out.
-  it("re-renders no settled reply while the card's composer is typed in", async () => {
-    let composerRenders = 0;
-    await render({ onPlan: vi.fn(), onDraft: vi.fn(), composer: { draftKey: "test.roomDraft", render: () => { composerRenders++; return null; } } });
-    const settled = { markdown: markdownRenders.count, composer: composerRenders };
-    for (const draft of ["W", "Wh", "Why warm?"]) await act(async () => writeSharedDraft("test.roomDraft", draft));
-    expect(composerRenders).toBe(settled.composer + 3);
-    expect(markdownRenders.count).toBe(settled.markdown);
+  // The room reads its own box: a keystroke re-renders the room, but the
+  // settled transcript sits it out.
+  it("re-renders no settled reply while the box is typed in", async () => {
+    await render({ onPlan: vi.fn(), onDraft: vi.fn() });
+    const settled = markdownRenders.count;
+    for (const draft of ["W", "Wh", "Why warm?"]) await act(async () => writeSharedDraft("rl.chatDraft.chat-1", draft));
+    expect(host.querySelector<HTMLTextAreaElement>("[data-chat-composer] textarea")!.value).toBe("Why warm?");
+    expect(markdownRenders.count).toBe(settled);
     expect(host.querySelectorAll("[data-reply-actions]").length).toBe(1);
+    await act(async () => writeSharedDraft("rl.chatDraft.chat-1", ""));
   });
 
   it("warms the room's agent on mount and lets it go on unmount", async () => {
-    await render({ harness: { backend: "claude-code", model: null, effort: null } });
+    await render();
     expect(calls.find(c => c.cmd === "companion_prewarm")?.args).toMatchObject({ companionId: "chat-1", cwd: "/Users/me/redline" });
     await act(async () => root.unmount());
     expect(calls.some(c => c.cmd === "companion_release" && c.args.companionId === "chat-1")).toBe(true);
     root = createRoot(host);
 
     calls.length = 0;
-    await render({ harness: { backend: "codex", model: null, effort: null } });
+    localStorage.setItem("rl.chatHarness.chat-1", JSON.stringify({ backend: "codex", model: null, effort: null }));
+    await render();
     expect(calls.some(c => c.cmd === "companion_prewarm")).toBe(false);
   });
   // A read-aloud reply the studio voice's stand-in reads says why on the

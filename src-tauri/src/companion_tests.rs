@@ -809,6 +809,52 @@ fn per_chat_model_override_round_trips_and_drives_provenance() {
     assert!(crate::seat::flag_args_override("companion", None, None).is_empty());
 }
 
+/// The model picked in a chat is the model its turn runs on, whatever the
+/// chat's saved row or the seat say — "Default" included, which used to be
+/// read as no pick at all.
+#[test]
+fn a_pick_made_in_the_chat_beats_its_saved_model() {
+    let saved = || (Some("opus".to_string()), Some("high".to_string()));
+    let harness = |json: Value| serde_json::from_value::<ConversationHarness>(json).unwrap();
+
+    let picked = turn_model(&harness(serde_json::json!({ "backend": "claude-code", "model": "sonnet", "picked": true })), saved());
+    assert_eq!(picked.flags, ["--model", "sonnet"], "the saved effort belongs to the saved model");
+    assert_eq!(picked.model.as_deref(), Some("sonnet"));
+
+    let default = turn_model(&harness(serde_json::json!({ "backend": "claude-code", "model": null, "effort": null, "picked": true })), saved());
+    assert!(default.flags.is_empty(), "{:?}", default.flags);
+    assert_eq!((default.model, default.effort), (None, None));
+
+    // Nothing picked here: the saved row stands, and an older frontend, which
+    // never says `picked`, still has its named model honoured.
+    let unpicked = turn_model(&harness(serde_json::json!({ "backend": "claude-code" })), saved());
+    assert_eq!(unpicked.flags, ["--model", "opus", "--effort", "high"]);
+    assert_eq!(turn_model(&harness(serde_json::json!({ "model": "haiku" })), saved()).model.as_deref(), Some("haiku"));
+
+    // Codex never takes Claude's saved model.
+    let codex = turn_model(&harness(serde_json::json!({ "backend": "codex" })), saved());
+    assert_eq!((codex.model, codex.effort, codex.flags.len()), (None, None, 0));
+}
+
+/// The chat's chip names what a turn would use before anything is picked: the
+/// saved model on Claude, and nothing of Claude's once it moved to Codex.
+#[test]
+fn an_unpicked_chat_says_what_it_really_runs_on() {
+    let db = Database::open_in_memory().unwrap();
+    db.insert_companion(&chat("c1")).unwrap();
+    let fresh = runs_on(&db, "c1");
+    assert_eq!((fresh.backend, fresh.model), (None, None));
+
+    db.set_companion_seat("c1", Some("opus"), Some("high")).unwrap();
+    db.set_setting(&runtime_key("c1", "provider"), "claude-code").unwrap();
+    let claude = runs_on(&db, "c1");
+    assert_eq!((claude.backend.as_deref(), claude.model.as_deref(), claude.effort.as_deref()), (Some("claude-code"), Some("opus"), Some("high")));
+
+    db.set_setting(&runtime_key("c1", "provider"), "codex").unwrap();
+    let codex = runs_on(&db, "c1");
+    assert_eq!((codex.backend.as_deref(), codex.model), (Some("codex"), None));
+}
+
 /// A user rename outranks the auto-titling pass, permanently.
 #[test]
 fn a_user_rename_beats_the_auto_title() {

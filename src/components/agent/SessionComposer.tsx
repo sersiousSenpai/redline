@@ -26,12 +26,12 @@
 //!   runs and there's text (the CLI takes type-ahead); Stop on an empty box
 //!   while a turn runs.
 
-import { useFileDropTarget } from "../../hooks/useFileDropTarget";
-import { fileDropPaths } from "../../lib/fileDropPaths";
-import { composePrompt } from "../../lib/launch";
-import "./SessionComposerDrop.css";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AudioLines, Check, FilePenLine, Folder, Mic, Sparkles, X } from "lucide-react";
+import { useChatFiles } from "../../hooks/useChatFiles";
+import { useAutoGrow } from "../../hooks/useAutoGrow";
+import { appendFileContext, splitFileContext } from "../../lib/fileDropPaths";
+import { AttachmentTray } from "../AttachmentTray";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { AudioLines, Check, FilePenLine, Folder, Mic, Sparkles } from "lucide-react";
 import { Panel, useClickPopover } from "../popover";
 import { SendStopButton, sendState } from "../SendStopButton";
 import { useDictationComposer } from "../../lib/dictationComposer";
@@ -61,6 +61,8 @@ export interface SessionComposerProps {
   /** A turn is running: an empty box's button is Stop. */
   working: boolean;
   placeholder: string;
+  /** The conversation it belongs to, all of which takes a drop. */
+  area?: RefObject<HTMLElement | null>;
   /** Hand the text over; the conversation types it or queues it. */
   onSend: (text: string) => void;
   onStop: () => void;
@@ -84,7 +86,15 @@ export function SessionComposer(props: SessionComposerProps) {
   const [text, setText] = useState("");
   const frameRef = useRef<HTMLDivElement>(null);
   const [attachments, setAttachments] = useState<string[]>([]);
-  useFileDropTarget(frameRef, paths => setAttachments(current => fileDropPaths([...current, ...paths])));
+  const add = (paths: string[]) => setAttachments(current => [...new Set([...current, ...paths])]);
+  // The CLI asks before it reads outside its folder, so a file goes by the
+  // path it has unless it is a picture or about to vanish.
+  const files = useChatFiles({
+    area: props.area ?? frameRef,
+    keeper: { owner: `agent-${terminalId ?? "new"}`, terminal: true, inPlace: [props.projectPath] },
+    add,
+    send: () => submit(),
+  });
   useEffect(() => { setAttachments([]); }, [props.sessionId, terminalId]);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const [hint, setHint] = useState<string | null>(null);
@@ -94,22 +104,14 @@ export function SessionComposer(props: SessionComposerProps) {
   // there.
   useEffect(() => {
     if (!props.restore) return;
-    const back = props.restore.text;
-    setText((prev) => (prev.trim() ? `${prev}\n${back}` : back));
+    const { text: back, files: given } = splitFileContext(props.restore.text);
+    if (given.length) add(given);
+    if (back) setText((prev) => (prev.trim() ? `${prev}\n${back}` : back));
     fieldRef.current?.focus();
   }, [props.restore]);
 
-  // The box grows with what's in it, to a cap, then scrolls. A composer
-  // mounted out of sight (the stage's portal host before it is placed)
-  // measures 0: leave the height to the stylesheet then, or the field stays
-  // pinned at nothing once it is shown.
-  useLayoutEffect(() => {
-    const field = fieldRef.current;
-    if (!field) return;
-    field.style.height = "auto";
-    const height = field.scrollHeight;
-    field.style.height = height ? `${Math.min(height, 220)}px` : "";
-  }, [text]);
+  // The box grows with what's in it, to every chat's limit, then scrolls.
+  useAutoGrow(text, fieldRef);
 
   // "Switch in terminal" is an answer to one pick, not a standing state.
   useEffect(() => {
@@ -120,9 +122,10 @@ export function SessionComposer(props: SessionComposerProps) {
 
   const dictation = useDictationComposer(frameRef, { send: true, polish: true }, fieldRef);
 
+  const full = !!text.trim() || attachments.length > 0;
   const submit = () => {
-    if (!text.trim()) return;
-    onSend(composePrompt(text, attachments));
+    if (!full || files.hold()) return;
+    onSend(appendFileContext(text.trim(), attachments));
     setText("");
     setAttachments([]);
   };
@@ -132,25 +135,22 @@ export function SessionComposer(props: SessionComposerProps) {
     else window.dispatchEvent(new CustomEvent(FLOW_TALK_EVENT, { detail: { terminalId, sessionId: props.sessionId ?? null } }));
   };
   const folder = props.projectPath ? props.projectPath.replace(/\/+$/, "").split("/").pop() || props.projectPath : null;
-  const state = sendState(working, !!text.trim());
+  const state = sendState(working, full);
 
   return (
     // On the stage it is the compact composer (D27), the chat pane's box.
     <div ref={frameRef} className={`rl-convo-composer rl-glass rl-glass-sheet${stage ? " rl-compact-composer" : ""}`} data-layout={layout} data-compact-composer={stage || undefined}>
-      {attachments.length > 0 && <div className="rl-convo-attachments" aria-label="Attached files">
-        {attachments.map(path => <span key={path} className="rl-convo-attachment" title={path}>
-          <span>{path.split("/").pop() || path}</span>
-          <button type="button" aria-label={`Remove ${path}`} onClick={() => setAttachments(current => current.filter(item => item !== path))}><X size={12} aria-hidden /></button>
-        </span>)}
-      </div>}
+      <AttachmentTray files={attachments} onRemove={path => setAttachments(current => current.filter(item => item !== path))} />
+      {files.error && <div className="rl-convo-hint" role="status">{files.error}</div>}
       <textarea
         ref={fieldRef}
-        className="rl-convo-field"
+        className="rl-convo-field rl-grow-box rl-thin-scroll-y"
         rows={1}
         value={text}
         placeholder={props.placeholder}
         aria-label={props.placeholder.replace(/…$/, "")}
         onChange={(e) => setText(e.target.value)}
+        onPaste={files.onPaste}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
@@ -200,7 +200,7 @@ export function SessionComposer(props: SessionComposerProps) {
           <AudioLines size={12} aria-hidden className="rl-convo-chip-icon" />
           <span>Talk</span>
         </button>
-        <SendStopButton state={state} disabled={!text.trim()} onSend={submit} onStop={onStop} />
+        <SendStopButton state={state} disabled={!full} onSend={submit} onStop={onStop} />
       </div>
     </div>
   );

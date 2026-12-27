@@ -1,5 +1,5 @@
-// The two composers, by `?scene=`: `chat`, a chat pane (ChatRoom with the
-// door's composer, D27) with the "skills out of date" notice on it; `door`,
+// The two composers, by `?scene=`: `chat`, a chat pane (ChatRoom, on Home's
+// composer, D27) with the "skills out of date" notice on it; `door`,
 // the Home door's composer on its plate. The production components over the
 // chat-stream fixture's synthetic services; scripts/composer-visual-qa.mjs
 // opens the menus and measures.
@@ -8,7 +8,6 @@ import { createRoot } from "react-dom/client";
 import { ChatRoom } from "../../src/components/ChatRoom";
 import { FrontDoor, type FrontDoorProps } from "../../src/components/FrontDoor";
 import { applyTheme } from "../../src/theme/applyTheme";
-import { FRONT_DOOR_TEXT_KEY } from "../../src/lib/frontDoor";
 import type { BackendChoice } from "../../src/lib/backendChoice";
 import type { ReadinessItem } from "../../src/lib/readiness";
 import "../../src/styles.css";
@@ -22,10 +21,12 @@ const SKILLS: ReadinessItem = {
   fix: { label: "Install integration", kind: "install-integration" },
 };
 
+const PROJECTS: FrontDoorProps["projectOptions"] = [{ path: "/Users/dev/redline", name: "redline", source: "folder" }, { path: "/Users/dev/qwallah", name: "qwallah", source: "folder" }];
+
 function composer(over: Partial<FrontDoorProps>, choice: BackendChoice, setChoice: (c: BackendChoice) => void) {
   return <FrontDoor floating recents={[]} onOpenRecent={noop} autoFocusOnShow={false}
     visible choice={null} onChoiceChange={noop} openFolder={null} lastLaunchProject={null}
-    projectOptions={[{ path: "/Users/dev/redline", name: "redline", source: "folder" }, { path: "/Users/dev/qwallah", name: "qwallah", source: "folder" }]} onResolvedProjectChange={noop}
+    projectOptions={PROJECTS} onResolvedProjectChange={noop}
     attachments={[]} onAttachmentsChange={noop} readiness={[SKILLS]} onFix={async () => true} pending={null} onLaunch={noop} refusal={null}
     onDrafter={noop} onChat={noop} chatEnabled destination="plan" onDestinationChange={noop}
     backend={choice} onBackendChange={setChoice} modelCatalogs={{}} onNeedModels={noop} onRefreshModels={noop} modelStatus={{ refreshing: false, checkedAt: 1790708400000 }}
@@ -53,9 +54,8 @@ function Scene() {
   </div>;
   return <div className="qa-shell">{sidebar}
     <main data-qa-scene className="qa-pane">
-      <ChatRoom companionId="qa" onSelectChat={noop} onEmpty={noop} cwd={null} onClose={noop} expanded
-        harness={choice} onHarnessChange={setChoice}
-        composer={{ draftKey: FRONT_DOOR_TEXT_KEY, render: (accessories, workbench) => composer({ welcome: false, accessories, workbench, destination: "chat" }, choice, setChoice) }}/>
+      <ChatRoom companionId="qa" onSelectChat={noop} onDeleted={noop} cwd={null} onClose={noop} expanded
+        projectOptions={PROJECTS} readiness={[SKILLS]} onFix={async () => true} onPlan={noop} onRun={noop} onDraft={noop} onDraftPrompt={noop} onWebsearch={() => true} onCreateProject={async () => null}/>
     </main>
   </div>;
 }

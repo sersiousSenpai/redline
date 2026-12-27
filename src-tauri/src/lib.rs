@@ -6555,7 +6555,7 @@ fn delete_session(
     if removed {
         // The comments that referenced them are gone; don't leave their files
         // behind in app data.
-        fsbrowse::delete_session_attachments(&app, &session_id);
+        fsbrowse::delete_attachments(&app, &session_id);
         let _ = app.emit(
             "session-status-changed",
             SessionEvent {
@@ -11315,6 +11315,7 @@ const OFF_MAIN_COMMANDS: &[&str] = &[
     "companion_graduations",
     "plan_origin_chat",
     "companion_context",
+    "companion_runs_on",
     "companion_get_project",
     "pty_screen_tail",
     "pty_startup_status",
@@ -12051,7 +12052,6 @@ pub fn run() {
             companion::plan_origin_chat,
             companion::companion_graduations,
             companion::companion_rename,
-            companion::companion_set_model,
             companion::companion_delete,
             companion::companion_send,
             companion::companion_handoff_seed,
@@ -12068,6 +12068,7 @@ pub fn run() {
             companion::companion_prewarm,
             companion::companion_release,
             companion::companion_context,
+            companion::companion_runs_on,
             draft_suggestions_pending,
             draft_suggestion_resolve,
             draft_suggestion_unresolve,

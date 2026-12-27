@@ -1,7 +1,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
-import { readSharedDraft, useSharedDraft, writeSharedDraft } from "./useSharedDraft";
+import { forgetChat, readSharedDraft, useSharedDraft, writeSharedDraft } from "./useSharedDraft";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 it("shares draft updates between an inline anchor and island, including remounts", async () => {
@@ -75,4 +75,15 @@ it("takes another window's newer write to a draft this one is showing", async ()
   window.dispatchEvent(new Event("pagehide"));
   expect(localStorage.getItem(key)).toBe(theirs);
   await act(async () => root.unmount()); host.remove(); localStorage.removeItem(key);
+});
+it("forgets everything a deleted chat had saved, a write still waiting included", () => {
+  for (const part of ["Files", "Mode", "Harness"]) localStorage.setItem(`rl.chat${part}.gone`, '"x"');
+  localStorage.setItem("rl.chatDraft.kept", '"another chat"');
+  writeSharedDraft("rl.chatDraft.gone", "typed, then the chat was deleted");
+  forgetChat("gone");
+  window.dispatchEvent(new Event("pagehide"));
+  expect(Object.keys(localStorage).filter(key => key.endsWith(".gone"))).toEqual([]);
+  expect(readSharedDraft("rl.chatDraft.gone")).toBe("");
+  expect(localStorage.getItem("rl.chatDraft.kept")).toBe('"another chat"');
+  localStorage.removeItem("rl.chatDraft.kept");
 });

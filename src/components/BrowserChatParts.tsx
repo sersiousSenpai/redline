@@ -9,6 +9,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ArrowDown, ChevronDown, ChevronRight, Image as ImageIcon, ListTodo, MousePointerClick, Quote, Target, X } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
 import { cartKey } from "../lib/browseList";
+import { usePicture } from "../lib/pictures";
+import { AttachmentTray } from "./AttachmentTray";
 import type { TurnChip, WorkRow, WorkStep } from "../lib/browserChat/transcript";
 import type { BrowseListItem, BrowseListView } from "../types";
 import { QueuePill, QueueRows, type QueueItem } from "./QueueTray";
@@ -64,56 +66,10 @@ function ExploredRow({ row }: { row: Extract<WorkRow, { kind: "explored" }> }) {
 
 // --- the context a message carries -------------------------------------------
 
-/** Data URLs for attachment files, read once per path: a card that remounts
- *  (a tab switch, a reload of the thread) draws its picture from memory. The
- *  newest few are kept, by count and by size (a full-window screenshot is
- *  megabytes as a URL); an older one is read again if it scrolls back. */
-const pictures = new Map<string, Promise<string | null>>();
-const pictureSizes = new Map<string, number>();
-const PICTURES_KEEP = 24;
-const PICTURE_CHARS_KEEP = 16_000_000;
-/** A picture file's bytes as a URL an <img> can draw. */
-export function pictureUrl(path: string, base64: string): string {
-  const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  return `data:image/${{ jpg: "jpeg", jpeg: "jpeg", gif: "gif", webp: "webp" }[ext] ?? "png"};base64,${base64}`;
-}
-function picture(path: string): Promise<string | null> {
-  const kept = pictures.get(path);
-  if (kept) return kept;
-  const read = invoke<{ data: string | null }>("read_file_base64", { path }).then(
-    (file) => (file.data ? pictureUrl(path, file.data) : null),
-    () => null,
-  );
-  pictures.set(path, read);
-  void read.then((url) => {
-    if (pictures.get(path) !== read) return;
-    pictureSizes.set(path, url?.length ?? 0);
-    trimPictures();
-  });
-  trimPictures();
-  return read;
-}
-/** Oldest first, down to the count and the size; the newest always stays. */
-function trimPictures() {
-  let size = 0;
-  for (const chars of pictureSizes.values()) size += chars;
-  for (const path of pictures.keys()) {
-    if (pictures.size === 1 || (pictures.size <= PICTURES_KEEP && size <= PICTURE_CHARS_KEEP)) return;
-    size -= pictureSizes.get(path) ?? 0;
-    pictureSizes.delete(path);
-    pictures.delete(path);
-  }
-}
-
 /** A screenshot or an image in a box of its final size before the picture
  *  paints, so its arrival never moves the thread (BC-40). */
 function Picture({ chip }: { chip: Extract<TurnChip, { path: string }> }) {
-  const [src, setSrc] = useState<string | null>(null);
-  useEffect(() => {
-    let current = true;
-    void picture(chip.path).then((url) => { if (current) setSrc(url); });
-    return () => { current = false; };
-  }, [chip.path]);
+  const src = usePicture(chip.path);
   return (
     <figure className="rb-picture" style={{ aspectRatio: `${chip.width} / ${chip.height}` }} title={`${chip.kind === "screenshot" ? "Screenshot" : "Image"} · ${chip.label}`}>
       {src ? <img src={src} alt={chip.label} /> : <figcaption>{chip.label}</figcaption>}
@@ -129,12 +85,15 @@ const CHIP_ICONS: Record<TurnChip["kind"], ReactNode> = {
 };
 
 /** The chips a message carries, in the composer (removable) or in the
- *  user's card once sent. Pictures show as pictures in the card. */
+ *  user's card once sent. A picture is small in the one, and in a box of its
+ *  own size in the other. */
 export function TurnContext({ chips, onRemove, pictures = false }: { chips: readonly TurnChip[]; onRemove?: (chip: TurnChip) => void; pictures?: boolean }) {
   if (!chips.length) return null;
-  const shown = pictures ? chips.filter((c) => !("path" in c)) : chips;
+  const shown = chips.filter((c) => !("path" in c));
+  const files = chips.flatMap((c) => ("path" in c ? c.path : []));
   return (
     <div className="rb-context">
+      {!pictures && <AttachmentTray files={files} onRemove={onRemove && ((path) => onRemove(chips.find((c) => "path" in c && c.path === path)!))} />}
       {pictures && chips.map((chip, i) => ("path" in chip ? <Picture key={`p${i}`} chip={chip} /> : null))}
       {shown.length > 0 && (
         <div className="rb-chips">

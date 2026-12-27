@@ -65,7 +65,7 @@ function Fixture() {
   // The page chat as the pane mounts it: a running action on the first tab,
   // the Task list and a mission in the rail. "browser-empty" is a new chat.
   const pageChat = chatKind === "browser-empty" ? { ...pageConversation, browseId: "qa-empty" } : pageConversation;
-  const conversation = chatKind === "room" ? <ChatRoom companionId="qa-carried" cwd={null} onSelectChat={noop} onEmpty={noop} onClose={noop} presentation={surface === "room" ? "room" : "browser"}/> : <BrowserChat
+  const conversation = chatKind === "room" ? <ChatRoom companionId="qa-carried" cwd={null} onSelectChat={noop} onDeleted={noop} onClose={noop} presentation={surface === "room" ? "room" : "browser"}/> : <BrowserChat
     key={pageChat.browseId} conversation={pageChat} workspace="regular" onClose={noop}
     linkedMode={chatWorld.linkedMode} onToggleTabChat={() => dispatchChat({ type: "toggle-tab-chat" })} onToggleLinkedMode={() => dispatchChat({ type: "toggle-linked-mode" })}
     onResearch={noop} pageActions={pageActions} onPickElement={noop} taskList={{ nonce: 0, onOpen: noop }}

@@ -173,18 +173,31 @@ pub fn save_text_file(path: String, content: String) -> Result<String, String> {
     Ok(p.to_string_lossy().into_owned())
 }
 
-// --- Comment attachments ----------------------------------------------------
-// Files a reviewer attaches to feedback ("make it look like this" + a
+// --- Attachments ------------------------------------------------------------
+// Files the user adds to feedback or to a chat ("make it look like this" + a
 // screenshot). They are COPIED into app data at capture time rather than
 // referenced where they landed: submit can happen minutes or hours later, and a
 // source the user has since moved, renamed, or emptied from the trash would
-// break the payload silently — at exactly the moment Claude tries to read it.
-// A paste has no source path at all (it is bytes on the clipboard), so it must
-// be written somewhere regardless.
+// break the payload silently — at exactly the moment the agent tries to read it.
+// A screenshot dragged from its corner thumbnail is the sharp case: macOS
+// deletes that file seconds after the drop. A paste has no source path at all
+// (it is bytes on the clipboard), so it must be written somewhere regardless.
 
-/// Attachments live at `<app_data_dir>/attachments/<session_id>/<name>`,
-/// mirroring the existing `briefs/<session-id>/` layout.
+/// Attachments live at `<app_data_dir>/attachments/<owner>/<name>`, mirroring
+/// the existing `briefs/<session-id>/` layout. The owner is what the files are
+/// deleted with: a plan session's id, or a chat's (`chat-…`, `browse-…`,
+/// `mission-…`, `draft-…`, `review-…`, `agent-…`), or `home` while the front door still
+/// holds them.
 const ATTACHMENTS_DIR: &str = "attachments";
+
+/// The front door's files, until what they were attached to exists.
+const HOME_OWNER: &str = "home";
+/// Owners nothing ever deletes, by prefix: a terminal's composer and a code
+/// review. The front door is a third.
+const UNOWNED: [&str; 2] = ["agent-", "review-"];
+/// How long an unowned file is kept. Longer than any draft is likely to sit,
+/// and the path may be in a plan's or an agent's first prompt.
+const UNOWNED_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 60 * 60);
 
 /// Cap on a single attachment. Matches the image-read cap: big enough for any
 /// screenshot or mock, small enough that a stray multi-hundred-MB file can't
@@ -225,28 +238,47 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
-/// Resolve (and create) this session's attachment directory.
-///
-/// `session_id` is sanitized to a bare basename before it becomes a path
-/// component: it reaches here from the frontend, and a `../` in it would
-/// otherwise escape the app-data root.
-fn attachment_dir(
-    app: &tauri::AppHandle,
-    session_id: &str,
-) -> Result<std::path::PathBuf, String> {
-    use tauri::Manager;
-    let sid = crate::sanitize_basename(session_id);
-    if sid.is_empty() {
-        return Err("invalid session id".to_string());
+/// Where `owner`'s files live under `root`. The owner reaches here from the
+/// frontend and becomes a path component, so an id that isn't already a plain
+/// name is refused, never cleaned up into somebody else's folder.
+fn owner_dir(root: &Path, owner: &str) -> Result<std::path::PathBuf, String> {
+    if owner.is_empty() || crate::sanitize_basename(owner) != owner {
+        return Err("invalid attachment owner".to_string());
     }
-    let dir = app
+    Ok(root.join(owner))
+}
+
+fn attachments_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    use tauri::Manager;
+    Ok(app
         .path()
         .app_data_dir()
         .map_err(|e| format!("could not resolve the app data directory: {e}"))?
-        .join(ATTACHMENTS_DIR)
-        .join(sid);
+        .join(ATTACHMENTS_DIR))
+}
+
+/// Resolve (and create) an owner's attachment directory.
+fn attachment_dir(app: &tauri::AppHandle, owner: &str) -> Result<std::path::PathBuf, String> {
+    let dir = owner_dir(&attachments_root(app)?, owner)?;
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
+}
+
+/// The `--add-dir` that lets a chat's `claude` read the files the user gave
+/// it: they live in app data, outside a project's working folder, and a
+/// headless read out there is refused. Only that chat's own folder, and
+/// nothing at all until it has one. (Codex's read-only sandbox reads anywhere.)
+pub fn attachment_read_args(app: &tauri::AppHandle, owner: &str) -> Vec<String> {
+    attachments_root(app)
+        .map(|root| read_args_in(&root, owner))
+        .unwrap_or_default()
+}
+
+fn read_args_in(root: &Path, owner: &str) -> Vec<String> {
+    match owner_dir(root, owner) {
+        Ok(dir) if dir.is_dir() => vec!["--add-dir".to_string(), dir.to_string_lossy().into_owned()],
+        _ => Vec::new(),
+    }
 }
 
 /// Turn a proposed filename into a safe, non-colliding one inside `dir`.
@@ -276,8 +308,9 @@ fn describe(path: &std::path::Path, bytes: u64) -> SavedAttachment {
     }
 }
 
-/// Store pasted bytes as an attachment. The clipboard path: there is no source
-/// file to copy, only base64 from a `File` the composer read.
+/// Store pasted bytes as an attachment of `session_id` (any owner). The
+/// clipboard path: there is no source file to copy, only base64 from a `File`
+/// the composer read.
 #[tauri::command]
 pub fn save_attachment(
     app: tauri::AppHandle,
@@ -300,16 +333,20 @@ pub fn save_attachment(
     Ok(describe(&path, bytes.len() as u64))
 }
 
-/// Copy a dropped file into this session's attachment directory. The drag path:
-/// the OS hands us a real absolute source path (see the drop router,
-/// `src/lib/nativeFileDrop.ts`).
+/// Copy a dropped file into the attachment directory of `session_id` (any
+/// owner). The drag path: the OS hands us a real absolute source path (see the
+/// drop router, `src/lib/nativeFileDrop.ts`).
 #[tauri::command]
 pub fn import_attachment(
     app: tauri::AppHandle,
     session_id: String,
     src_path: String,
 ) -> Result<SavedAttachment, String> {
-    let src = Path::new(&src_path);
+    import_into(&attachments_root(&app)?, &session_id, &src_path)
+}
+
+fn import_into(root: &Path, owner: &str, src_path: &str) -> Result<SavedAttachment, String> {
+    let src = Path::new(src_path);
     let meta = fs::metadata(src).map_err(|e| format!("{src_path}: {e}"))?;
     if meta.is_dir() {
         return Err("folders can't be attached — pick a file".to_string());
@@ -321,27 +358,77 @@ pub fn import_attachment(
             MAX_ATTACHMENT_BYTES / (1024 * 1024)
         ));
     }
-    let dir = attachment_dir(&app, &session_id)?;
+    let dir = owner_dir(root, owner)?;
+    // Already this owner's own copy: one file, not two.
+    if src.parent() == Some(dir.as_path()) {
+        return Ok(describe(src, size));
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // The source basename is untrusted: it can carry separators or `..` on a
     // hostile/odd filesystem, so it goes through the same sanitizer as a pasted
     // name rather than being joined as-is.
-    let path = attachment_path(&dir, &src_path);
-    fs::copy(src, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let path = attachment_path(&dir, src_path);
+    // What the front door was holding moves to the chat it started, so the
+    // chat's delete takes the only copy.
+    let from_home = src.parent() == Some(root.join(HOME_OWNER).as_path());
+    if !(from_home && fs::rename(src, &path).is_ok()) {
+        fs::copy(src, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+    }
     Ok(describe(&path, size))
 }
 
-/// Remove a session's whole attachment directory. Called when the session is
-/// deleted, so its files don't outlive the comments that referenced them.
+/// Remove an owner's whole attachment directory. Called when the session or
+/// the chat is deleted, so its files don't outlive what referenced them.
 /// Best-effort: a missing directory is success.
-pub fn delete_session_attachments(app: &tauri::AppHandle, session_id: &str) {
-    let Ok(dir) = attachment_dir(app, session_id) else {
+pub fn delete_attachments(app: &tauri::AppHandle, owner: &str) {
+    if let Ok(root) = attachments_root(app) {
+        delete_attachments_in(&root, owner);
+    }
+}
+
+fn delete_attachments_in(root: &Path, owner: &str) {
+    let Ok(dir) = owner_dir(root, owner) else {
         return;
     };
     if let Err(e) = fs::remove_dir_all(&dir) {
         if e.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(error = %e, dir = %dir.display(), "failed to delete session attachments");
+            tracing::warn!(error = %e, dir = %dir.display(), "failed to delete attachments");
         }
     }
+}
+
+/// The once-per-boot sweep of files no delete will ever reach (`postboot`):
+/// what the front door, the terminals and the code reviews left behind, once old.
+pub fn prune_attachments(app: &tauri::AppHandle) {
+    if let Ok(root) = attachments_root(app) {
+        let removed = prune_unowned_in(&root, std::time::SystemTime::now());
+        if removed > 0 {
+            tracing::info!(removed, "pruned old attachments nothing owns");
+        }
+    }
+}
+
+fn prune_unowned_in(root: &Path, now: std::time::SystemTime) -> usize {
+    let mut removed = 0;
+    for dir in fs::read_dir(root).into_iter().flatten().flatten() {
+        let name = dir.file_name();
+        let name = name.to_string_lossy();
+        if name != HOME_OWNER && !UNOWNED.iter().any(|prefix| name.starts_with(prefix)) {
+            continue;
+        }
+        for file in fs::read_dir(dir.path()).into_iter().flatten().flatten() {
+            let old = file
+                .metadata()
+                .and_then(|m| m.modified())
+                .is_ok_and(|at| now.duration_since(at).is_ok_and(|age| age > UNOWNED_MAX_AGE));
+            if old && fs::remove_file(file.path()).is_ok() {
+                removed += 1;
+            }
+        }
+        // Only an emptied folder goes: `remove_dir` refuses any other.
+        let _ = fs::remove_dir(dir.path());
+    }
+    removed
 }
 
 /// Move a session's attachment directory when its id changes (`rekey_session`).
@@ -394,6 +481,86 @@ mod tests {
             path: format!("/root/{name}"),
             is_dir,
         }
+    }
+
+    fn attachments_scratch(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("redline-att-{name}-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn an_owner_that_is_not_a_plain_name_is_refused() {
+        let root = Path::new("/data/attachments");
+        for ok in ["home", "chat-6f1c", "browse-tab-1", "5a0e6b6e-0000-4000-8000-000000000000"] {
+            assert_eq!(owner_dir(root, ok).unwrap(), root.join(ok));
+        }
+        for bad in ["", ".", "..", "../s1", "a/b", "/etc", r"a\b", "chat-\u{0}x", " chat", ".hidden", "chat-1/../../x"] {
+            assert!(owner_dir(root, bad).is_err(), "{bad:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn a_dropped_file_is_copied_to_its_chat_and_goes_with_it() {
+        let root = attachments_scratch("import");
+        let outside = attachments_scratch("source");
+        let shot = outside.join("Screenshot 1.png");
+        fs::write(&shot, b"one").unwrap();
+
+        let saved = import_into(&root, "chat-a", &shot.to_string_lossy()).unwrap();
+        assert_eq!(Path::new(&saved.path), root.join("chat-a/Screenshot 1.png"));
+        assert_eq!((saved.mime.as_str(), saved.bytes), ("image/png", 3));
+        // macOS deletes the original; the copy stays, and stays one copy.
+        fs::remove_file(&shot).unwrap();
+        assert_eq!(import_into(&root, "chat-a", &saved.path).unwrap().path, saved.path);
+        assert_eq!(fs::read_dir(root.join("chat-a")).unwrap().count(), 1);
+        // A second chat's copy is its own, and the first's folder is all its
+        // agent is given.
+        import_into(&root, "chat-b", &saved.path).unwrap();
+        assert_eq!(read_args_in(&root, "chat-a"), ["--add-dir".to_string(), root.join("chat-a").to_string_lossy().into_owned()]);
+        assert!(read_args_in(&root, "chat-none").is_empty());
+        assert!(read_args_in(&root, "../chat-a").is_empty());
+
+        delete_attachments_in(&root, "chat-a");
+        assert!(!root.join("chat-a").exists());
+        assert!(root.join("chat-b/Screenshot 1.png").exists());
+        // Nothing to delete, and nothing outside to reach.
+        delete_attachments_in(&root, "chat-a");
+        delete_attachments_in(&root, "..");
+        delete_attachments_in(&root, "");
+        assert!(root.join("chat-b").exists());
+
+        assert!(import_into(&root, "chat-a", &outside.to_string_lossy()).is_err(), "a folder");
+        assert!(import_into(&root, "../chat-a", &saved.path).is_err());
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn what_the_front_door_held_moves_to_the_chat_it_started() {
+        let root = attachments_scratch("home");
+        fs::create_dir_all(root.join("home")).unwrap();
+        let held = root.join("home/pasted-image.png");
+        fs::write(&held, b"x").unwrap();
+        let saved = import_into(&root, "chat-a", &held.to_string_lossy()).unwrap();
+        assert!(!held.exists());
+        assert!(Path::new(&saved.path).starts_with(root.join("chat-a")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn only_old_files_nothing_owns_are_swept() {
+        let root = attachments_scratch("prune");
+        for owner in ["home", "agent-3", "review-r1", "chat-a", "5a0e6b6e"] {
+            fs::create_dir_all(root.join(owner)).unwrap();
+            fs::write(root.join(owner).join("a.png"), b"x").unwrap();
+        }
+        let now = std::time::SystemTime::now();
+        assert_eq!(prune_unowned_in(&root, now), 0, "still fresh");
+        assert_eq!(prune_unowned_in(&root, now + UNOWNED_MAX_AGE * 2), 3);
+        assert!(!root.join("home").exists() && !root.join("agent-3").exists() && !root.join("review-r1").exists());
+        assert!(root.join("chat-a/a.png").exists() && root.join("5a0e6b6e/a.png").exists());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

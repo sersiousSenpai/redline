@@ -56,6 +56,34 @@ pub struct ConversationHarness {
     pub backend: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// The user chose this in this chat, so it is the whole answer: an empty
+    /// model means "Default", not "no opinion".
+    #[serde(default)]
+    pub picked: bool,
+}
+
+/// What a chat's turn runs on, and what its prompt is recorded under.
+struct TurnModel {
+    model: Option<String>,
+    effort: Option<String>,
+    /// Claude's seat flags with the model and effort settled.
+    flags: Vec<String>,
+}
+
+/// A pick made in the chat wins outright. Without one, the chat's own saved
+/// row, then the seat. The turn, its pre-warmed child and the ledger all ask
+/// here, so none of them can answer differently.
+fn turn_model(harness: &ConversationHarness, saved: (Option<String>, Option<String>)) -> TurnModel {
+    if harness.backend.as_deref() == Some("codex") {
+        // Codex has no seat here: what the chat says, or its own default.
+        return TurnModel { model: harness.model.clone(), effort: harness.effort.clone(), flags: Vec::new() };
+    }
+    let (saved_model, saved_effort) = if harness.picked { (None, None) } else { saved };
+    let model = harness.model.clone().or(saved_model);
+    let effort = harness.effort.clone().or(saved_effort);
+    let seat = if harness.picked { crate::seat::pick_config } else { crate::seat::override_config };
+    let config = seat("companion", model.as_deref(), effort.as_deref());
+    TurnModel { flags: crate::seat::flag_args_from(&config), model: config.model, effort: config.effort }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -708,7 +736,11 @@ pub fn system_prompt() -> &'static str {
              direction, through the write routes above. Everything you write is a \
              staged, reviewable artifact, never a silent change; confirm an \
              ambiguous target in one line first. In Chat mode never edit files or produce \
-             a plan, never call ExitPlanMode.\n\nBUILD MODE: Only when the turn explicitly says BUILD, edit files in the bound project. Change only what the user asked. Run the project checks, do not commit or push unless asked, and end with a short factual summary.\n",
+             a plan, never call ExitPlanMode.\n\n\
+             ATTACHED FILES: a message may end with a `Context:` list of paths. The \
+             user attached those files: Read each one (screenshots included) before \
+             answering. A message that is only the list is a screenshot sent without \
+             words; answer to what it shows.\n\nBUILD MODE: Only when the turn explicitly says BUILD, edit files in the bound project. Change only what the user asked. Run the project checks, do not commit or push unless asked, and end with a short factual summary.\n",
         );
         p
     })
@@ -969,49 +1001,10 @@ pub fn companion_rename(
         .map_err(|e| format!("failed to rename: {e}"))
 }
 
-/// Set (or clear) this chat's per-conversation model/effort override.
-///
-/// `model` is validated STRICTLY and `effort` permissively, because the CLI
-/// treats them differently: a bad `--model` fails the spawn outright, where a
-/// bad `--effort` only warns. Refusing a model here turns a dead turn into a
-/// dialog that never opens; refusing an effort would only block forward
-/// compatibility with a level a new model adds.
-#[tauri::command]
-pub fn companion_set_model(
-    companion: tauri::State<'_, CompanionState>,
-    companion_id: String,
-    model: Option<String>,
-    effort: Option<String>,
-) -> Result<(), String> {
-    fn clean(v: Option<String>) -> Option<String> {
-        v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-    }
-    let model = clean(model);
-    let effort = clean(effort);
-    if let Some(m) = model.as_deref() {
-        if !crate::seat::MODEL_OPTIONS.contains(&m) {
-            return Err(format!(
-                "unknown model `{m}` — one of {}",
-                crate::seat::MODEL_OPTIONS.join(", ")
-            ));
-        }
-    }
-    if let Some(e) = effort.as_deref() {
-        if !crate::seat::EFFORT_OPTIONS.contains(&e) {
-            tracing::warn!(effort = %e, "chat: unrecognized effort level, passing it through");
-        }
-    }
-    // The warm child runs the old model; the next turn spawns one on the new.
-    companion.warm.drop_chat(&companion_id);
-    companion
-        .db
-        .set_companion_seat(&companion_id, model.as_deref(), effort.as_deref())
-        .map_err(|e| format!("failed to set the model: {e}"))
-}
-
 #[tauri::command]
 pub fn companion_delete(
     companion: tauri::State<'_, CompanionState>,
+    app: AppHandle,
     companion_id: String,
 ) -> Result<(), String> {
     // `discard`, not `take`: queued sends target a conversation that is about
@@ -1020,12 +1013,20 @@ pub fn companion_delete(
         let _ = child.start_kill();
     }
     companion.warm.drop_chat(&companion_id);
-    // Nothing else to clean up: the rotation mark is a column on the row this
-    // deletes, so a recreated chat cannot inherit it.
+    // The rotation mark is a column on the row this deletes, so a recreated
+    // chat cannot inherit it.
     companion
         .db
         .delete_companion(&companion_id)
-        .map_err(|e| format!("failed to delete companion: {e}"))
+        .map_err(|e| format!("failed to delete companion: {e}"))?;
+    crate::fsbrowse::delete_attachments(&app, &attachment_owner(&companion_id));
+    Ok(())
+}
+
+/// The name this chat's files are kept under (`fsbrowse`), as the composer
+/// spells it.
+fn attachment_owner(companion_id: &str) -> String {
+    format!("chat-{companion_id}")
 }
 
 /// The CLI session a chat's NEXT Claude turn will continue, by the same rules
@@ -1050,6 +1051,7 @@ fn next_claude_session(db: &Database, companion_id: &str) -> Option<String> {
 #[tauri::command]
 pub async fn companion_prewarm(
     companion: tauri::State<'_, CompanionState>,
+    app: AppHandle,
     companion_id: Option<String>,
     cwd: Option<String>,
     harness: Option<ConversationHarness>,
@@ -1065,10 +1067,9 @@ pub async fn companion_prewarm(
     }
     let fresh = id == NEXT_CHAT;
     let session = if fresh { None } else { next_claude_session(&companion.db, &id) };
-    let (saved_model, saved_effort) = if fresh { (None, None) } else { companion.db.get_companion_seat(&id) };
-    let model = harness.model.or(saved_model);
-    let effort = harness.effort.or(saved_effort);
-    let seat_flags = crate::seat::flag_args_override("companion", model.as_deref(), effort.as_deref());
+    let saved = if fresh { (None, None) } else { companion.db.get_companion_seat(&id) };
+    let mut seat_flags = turn_model(&harness, saved).flags;
+    seat_flags.extend(crate::fsbrowse::attachment_read_args(&app, &attachment_owner(&id)));
     let mode = mode.unwrap_or_default();
     let cwd = companion.db.companion_project(&id).or(cwd);
     let mut key_flags = seat_flags.clone();
@@ -1092,6 +1093,28 @@ pub async fn companion_prewarm(
 #[tauri::command]
 pub fn companion_release(companion: tauri::State<'_, CompanionState>, companion_id: String) {
     companion.warm.drop_chat(&companion_id);
+}
+
+/// What this chat runs on until its model menu is used: the harness its last
+/// turn used (none before the first), and Claude's saved model or the seat's.
+#[derive(Serialize)]
+pub struct ChatRunsOn {
+    backend: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+fn runs_on(db: &Database, companion_id: &str) -> ChatRunsOn {
+    let backend = db.get_setting(&runtime_key(companion_id, "provider")).filter(|value| !value.is_empty());
+    let harness = ConversationHarness { backend: backend.clone(), ..Default::default() };
+    let turn = turn_model(&harness, db.get_companion_seat(companion_id));
+    ChatRunsOn { backend, model: turn.model, effort: turn.effort }
+}
+
+/// The chat's model chip, before a pick: it names what a turn would really use.
+#[tauri::command]
+pub fn companion_runs_on(companion: tauri::State<'_, CompanionState>, companion_id: String) -> ChatRunsOn {
+    runs_on(&companion.db, &companion_id)
 }
 
 /// What this chat's last turn injected (the Context chip on a remount).
@@ -1596,11 +1619,16 @@ fn start_companion_turn(
 
         // The per-conversation seat override. Resolved HERE so a chat whose
         // model changed mid-conversation takes effect on the very next turn.
-        let (saved_model, saved_effort) = companion.db.get_companion_seat(&companion_id);
-        let model = harness.model.or(if codex { None } else { saved_model });
-        let effort = harness.effort.or(if codex { None } else { saved_effort });
-        let seat_flags =
-            crate::seat::flag_args_override("companion", model.as_deref(), effort.as_deref());
+        let TurnModel { model, effort, flags: mut seat_flags } =
+            turn_model(&harness, companion.db.get_companion_seat(&companion_id));
+        // The row follows a pick, so a colleague's consult (which has only the
+        // row) asks the model the user is talking to.
+        if harness.picked && !codex {
+            let _ = companion.db.set_companion_seat(&companion_id, model.as_deref(), effort.as_deref());
+        }
+        // The files the user gave this chat: without this its `claude` is
+        // refused the read (they live outside the project).
+        seat_flags.extend(crate::fsbrowse::attachment_read_args(&app, &attachment_owner(&companion_id)));
 
         // Polis ledger: a chat is always a session-tree ROOT (it is bound to no
         // object by design); first turns are captured with thread provenance.
@@ -1621,7 +1649,7 @@ fn start_companion_turn(
                     thread_id: companion_id.clone(),
                     parent_session_id: None,
                 }),
-                crate::seat::model_for_override("companion", model.as_deref(), effort.as_deref()),
+                model.clone(),
             );
         } else {
             crate::ledger::register_agent_prompt(&prompt);
@@ -1843,7 +1871,7 @@ pub async fn companion_steer(companion: tauri::State<'_, CompanionState>, app: A
 fn persist_steer(app: &AppHandle, companion: &CompanionState, id: &str, buf: &Arc<Mutex<PartialBuf>>, payload: &QueuedCompanionSend) -> Result<(), String> {
     if companion.turns.unqueue(id, &payload.message_id).is_none() { return Err("Queued instruction already advanced".into()); }
     let (assistant_id,body,seq)=persist_steer_segment(&companion.db,id,buf,payload)?;
-    crate::ledger::record_agent_prompt(&companion.db, crate::ledger::PromptSource::RustFirstTurn, "companion", &steer_text(payload), Some(&payload.text), None, None, None, Some(crate::ledger::ThreadRef { thread_kind:"companion", thread_id:id.into(), parent_session_id:None }), crate::seat::model_for_override("companion", payload.harness.model.as_deref(), payload.harness.effort.as_deref()));
+    crate::ledger::record_agent_prompt(&companion.db, crate::ledger::PromptSource::RustFirstTurn, "companion", &steer_text(payload), Some(&payload.text), None, None, None, Some(crate::ledger::ThreadRef { thread_kind:"companion", thread_id:id.into(), parent_session_id:None }), turn_model(&payload.harness, companion.db.get_companion_seat(id)).model);
     let _ = app.emit("companion-steered", serde_json::json!({"companionId":id,"messageId":payload.message_id,"text":payload.text,"mode":"inject","assistantId":assistant_id,"body":body,"seq":seq}));
     Ok(())
 }

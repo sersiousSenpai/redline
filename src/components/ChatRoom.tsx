@@ -4,42 +4,43 @@ import { CHATS_CHANGED_EVENT } from "../hooks/useFrontDoorConversation";
 import { dropListener } from "../lib/dropListener";
 import { ConversationSourceContext } from "./ContinueAs";
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { Check, Mic, Plus, X } from "lucide-react";
+import { Check, X } from "lucide-react";
 
 import type { Companion, CompanionMessage } from "../types";
 import { useAgentTurn } from "../hooks/useAgentTurn";
 import { useStickToBottom } from "../hooks/useStickToBottom";
 import { usePoll } from "../hooks/usePoll";
-import { useDictationComposer } from "../lib/dictationComposer";
 import { useReadAloud } from "../audio/useReadAloud";
-import { composePrompt, resolveLaunchProject, type ProjectChoice } from "../lib/launch";
+import { resolveLaunchProject, type ProjectChoice } from "../lib/launch";
+import { appendFileContext, messageLabel, splitFileContext } from "../lib/fileDropPaths";
+import type { FileKeeper } from "../lib/attachmentCapture";
 import { CONTINUE_EVENT, handoffGate, prepareConversationPreview, type ContinueDestination, type ContinuationMessage } from "../lib/conversationContinuation";
 import { ProjectPicker, type ProjectOption } from "./ProjectPicker";
+import { FrontDoor, type FrontDoorProps } from "./FrontDoor";
+import type { LaunchDestination } from "../lib/frontDoor";
 import { toolbarPose, type ToolbarPose } from "../lib/toolbarPose";
-import { EFFORT_OPTIONS, MODEL_OPTIONS } from "../lib/seatAssign";
 import { usePersistedState } from "../theme/usePersistedState";
-import { readSharedDraft, useSharedDraft, writeSharedDraft } from "../hooks/useSharedDraft";
+import { useSharedDraft } from "../hooks/useSharedDraft";
+import { useModelCatalogs } from "../hooks/useModelCatalogs";
+import { useRoomHeight } from "../hooks/useRoomHeight";
 import { BrowserDialog } from "./BrowserSurfaces";
 import { ComposerMenu } from "./ComposerMenu";
 import { MonochatTrace } from "./MonochatTrace";
 import { useMenuOverlay } from "./menuOverlay";
 import { ReplyBlock, UserTurn } from "./ReplyBlock";
-import { SendStopButton, sendState } from "./SendStopButton";
 import { contextResets, type TurnMeter } from "../lib/turnMeter";
 import { modelInfo } from "../lib/modelInfo";
 import type { ChatProgressStatus } from "../lib/chatProgress";
 import { ChatContextChip } from "./ChatContextChip";
 import { CompactComposer } from "./CompactComposer";
 import { ideaNote, planFromReplyInstruction, type ChatContext } from "../lib/chatRoom";
-import { ChatModePicker, nextChatMode, type ChatMode, type BuildAssignee } from "./ChatModePicker";
 import { QueueTray, type QueueItem } from "./QueueTray";
 import { JumpToLatest } from "./JumpToLatest";
 import { ChangesCard, type ChatChanges } from "./ChangesCard";
-import { backendLabel, defaultChoice, type BackendChoice, type ModelCatalogs } from "../lib/backendChoice";
+import { backendLabel, defaultChoice, type Backend, type BackendChoice } from "../lib/backendChoice";
 import { standaloneNote } from "../lib/notes";
 
 // THE CHAT ROOM — Redline's unbound conversation.
@@ -70,36 +71,70 @@ import { standaloneNote } from "../lib/notes";
 export interface ChatPlanReceipt { kind?: "plan" | "run"; status: "starting" | "planning" | "error" | "done"; instruction: string; terminalId?: string; launchId?: string; sessionId?: string; title?: string; error?: string; blocked?: import("../lib/readiness").ReadinessItem }
 export interface ChatPlanRequest { harness?: BackendChoice; companionId: string; messages: ContinuationMessage[]; instruction: string; project: ProjectChoice; title: string }
 
+/** What a chat adds to Home's composer (`FrontDoor`): its own answers to ⏎,
+ *  ⇧Tab and Stop. */
 export interface ChatWorkbenchComposer {
-  picker: ReactNode; mode: ChatMode; cycleMode: () => void; onSubmit: (steer?: boolean) => void;
-  project: ProjectChoice; onProjectChange: (project: ProjectChoice) => void;
+  cycleMode: () => void; onSubmit: (steer?: boolean) => void;
+  /** The box holds something this mode can take, or the conversation itself
+   *  is enough for it. */
+  canSend: boolean;
+  placeholder: string;
+  /** What this mode is about to do that the row doesn't say. */
+  note: string | null;
   /** A reply is running: the composer's primary button is Stop while the box
    *  is empty and Queue once it isn't (design decision 5). */
   streaming: boolean; onStop: () => void;
+  /** The whole room takes a drop, and whose copies its files are. */
+  area: RefObject<HTMLElement | null>; keeper: FileKeeper;
 }
 
+/** A chat's modes, in the menu's order: Home's, less its plain Browse. */
+const CHAT_MODES: LaunchDestination[] = ["chat", "plan", "build", "drafter", "websearch"];
+
+/** The mode a chat opens in. Auto Build is never one: it runs an agent, so it
+ *  is picked each time, and an older "build" meant this chat editing files. */
+function openingMode(companionId: string): LaunchDestination {
+  try {
+    const stored = JSON.parse(localStorage.getItem(`rl.chatMode.${companionId}`) ?? "null");
+    return stored !== "build" && CHAT_MODES.includes(stored) ? stored : "chat";
+  } catch { return "chat"; }
+}
+
+/** A chat's own harness and model. `picked` marks a choice made for this chat
+ *  ("Harness default" is one too); without it the chat's saved model or its
+ *  seat decides, and `companion_runs_on` says which that is. */
+type HarnessPick = BackendChoice & { picked?: boolean };
+
+/** Everything Home's composer does that a chat leaves to its room. */
+const NOT_HOME = {
+  floating: true, visible: true, choice: null, onChoiceChange: () => {}, openFolder: null, lastLaunchProject: null,
+  onResolvedProjectChange: () => {}, pending: null, onLaunch: () => {}, onDrafter: () => {}, onChat: () => {},
+  chatEnabled: true, onCancelPending: () => {}, onRevealPending: () => {}, onCreateProject: async () => null,
+  focusNonce: 0, consumeSeed: () => "",
+} satisfies Partial<FrontDoorProps>;
+
 export interface ChatRoomProps {
-  /** The card's composer, which owns input when supplied. Its sentence is the
-   *  shared draft under `draftKey`, so the room reads it there rather than
-   *  being handed a copy that would re-render its owner on every keystroke. */
-  composer?: { draftKey: string; attachments?: string[]; onAttachmentsConsumed?: () => void; project?: ProjectChoice; render: (actions: ReactNode, workbench: ChatWorkbenchComposer) => ReactNode };
-  harness?: BackendChoice;
-  initialHarness?: BackendChoice;
-  modelCatalogs?: ModelCatalogs;
-  onHarnessChange?: (harness: BackendChoice) => void;
-  onNeedModels?: () => void;
+  /** The surface's context chips, above the box: what a send attaches. */
+  chips?: ReactNode;
+  readiness?: FrontDoorProps["readiness"];
+  /** Draft Prompt, once there is a conversation to carry into it. */
+  onDraftPrompt?: (request: ChatPlanRequest) => void;
+  /** Agent Websearch: the words, and any files beside them. False when it
+   *  didn't start, so the box keeps them. */
+  onWebsearch?: (text: string, files: string[]) => boolean;
+  /** Make a project folder; resolves its path, or null when it failed. */
+  onCreateProject?: (name: string) => Promise<string | null>;
   onRun?: (request: ChatPlanRequest) => void;
   onReviewChanges?: (projectPath: string) => void;
   target?: import("../lib/activeSurface").SurfaceInfo;
-  modelControls?: React.ReactNode;
   onActivityChange?: (busy: boolean) => void;
   onSent?: () => void;
   /** The chat on screen. The parent remounts on change. */
   companionId: string;
   /** Switch to another chat, or to a freshly created one. */
   onSelectChat: (companionId: string) => void;
-  /** Every chat was deleted — the parent decides where to go. */
-  onEmpty: () => void;
+  /** A chat was deleted, this one or another: the parent closes its tabs. */
+  onDeleted: (companionId: string) => void;
   /** The sentence the Front Door handed over, sent as message 1.
    *
    *  The room sends it rather than App, and that ordering is the point: App
@@ -120,7 +155,7 @@ export interface ChatRoomProps {
    *  It reaches `companion_send` as `context` (and `contextAll`), out of band:
    *  the agent's prompt carries it and the bubble shows only what was typed.
    *  Null attaches nothing. */
-  contextFor?: () => Promise<import("../lib/surfaceContext").ChatAttachment | null>;
+  contextFor?: (backend: Backend) => Promise<import("../lib/surfaceContext").ChatAttachment | null>;
   /** An attachment may never have reached the agent: its send failed or was
    *  pulled back (`unsent`), or the conversation started a fresh CLI session
    *  (`fresh-session`). The owner decides what the next send carries again. */
@@ -146,19 +181,18 @@ export interface ChatRoomProps {
 }
 
 const NO_PROJECTS: ProjectOption[] = [];
+const NO_FAULTS: FrontDoorProps["readiness"] = [];
 
 export function ChatRoom({
-  composer,
-  harness,
-  initialHarness,
-  modelCatalogs, onHarnessChange, onNeedModels, onRun, onReviewChanges,
+  chips,
+  readiness = NO_FAULTS,
+  onDraftPrompt, onWebsearch, onCreateProject, onRun, onReviewChanges,
   target,
-  modelControls,
   onActivityChange,
   onSent,
   companionId,
   onSelectChat,
-  onEmpty,
+  onDeleted,
   cwd,
   projectOptions = NO_PROJECTS,
   lastLaunchProject = null,
@@ -175,28 +209,48 @@ export function ChatRoom({
   contextFor,
   onContextLost,
 }: ChatRoomProps) {
-  const [draft, setDraft] = useSharedDraft(composer?.draftKey ?? `rl.chatDraft.${companionId}`);
-  // Carry a draft from the former separate chat input into the one composer.
-  // Clear the old key only after handing its text to the persistent owner.
-  useEffect(() => {
-    if (!composer) return;
-    const legacy = `rl.chatDraft.${companionId}`;
-    const savedDraft = readSharedDraft(legacy);
-    if (!savedDraft.trim()) return;
-    setDraft(previous => previous.includes(savedDraft) ? previous : previous.trim() ? `${previous}\n\n${savedDraft}` : savedDraft);
-    writeSharedDraft(legacy, "");
-  }, [!!composer, companionId, setDraft]);
-  // Paths, not bytes — the established convention. `composePrompt` folds them
-  // into a `Context:` list the agent's Read/Grep can act on.
-  const [attachments, setAttachments] = useState<string[]>([]);
+  // The box is this chat's alone: its words, files, mode and model are kept
+  // under its id, so two chats side by side never share one.
+  const draftKey = `rl.chatDraft.${companionId}`;
+  const [draft, setDraft] = useSharedDraft(draftKey);
+  // Paths, not bytes — the established convention. A send folds them into a
+  // `Context:` list the agent's Read/Grep can act on.
+  const [files, setFiles] = usePersistedState<string[]>(`rl.chatFiles.${companionId}`, []);
+  /** A message back in the box: its words before or after what is typed
+   *  there, its files beside the ones already given. */
+  const giveBack = (message: string, first = false) => {
+    const back = splitFileContext(message);
+    if (back.files.length) setFiles(current => [...new Set([...current, ...back.files])]);
+    if (back.text) setDraft(current => !current.trim() ? back.text : first ? `${back.text}\n\n${current}` : `${current}\n\n${back.text}`);
+  };
   const [chats, setChats] = useState<Companion[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
-  const [mode, setMode] = usePersistedState<ChatMode>(`rl.chatMode.${companionId}`, "chat");
-  const [assignee, setAssignee] = usePersistedState<BuildAssignee>(`rl.chatAssignee.${companionId}`, "chat");
-  const [localHarness, setLocalHarness] = usePersistedState<BackendChoice>(`rl.chatHarness.${companionId}`, initialHarness ?? defaultChoice());
-  const selectedHarness = harness ?? localHarness;
-  const provider = backendLabel(selectedHarness.backend);
-  const changeHarness = (next: BackendChoice) => { setLocalHarness(next); onHarnessChange?.(next); };
+  const [pickedMode, setPickedMode] = useState(() => openingMode(companionId));
+  const setMode = (next: LaunchDestination) => {
+    setPickedMode(next);
+    try { localStorage.setItem(`rl.chatMode.${companionId}`, JSON.stringify(next)); } catch { /* It lasts as long as the room. */ }
+  };
+  const modes = CHAT_MODES.filter((m) =>
+    m === "plan" ? !!onPlan : m === "build" ? !!onRun : m === "drafter" ? !!onDraft : m === "websearch" ? !!onWebsearch : true);
+  const mode = modes.includes(pickedMode) ? pickedMode : "chat";
+  const [pick, setPick] = usePersistedState<HarnessPick>(`rl.chatHarness.${companionId}`, defaultChoice());
+  const [runsOn, setRunsOn] = useState<{ backend: string | null; model: string | null; effort: string | null } | null>(null);
+  const readRunsOn = useCallback(() => {
+    void invoke<typeof runsOn>("companion_runs_on", { companionId }).then(setRunsOn).catch(() => {});
+  }, [companionId]);
+  useEffect(readRunsOn, [readRunsOn]);
+  const picked = !!pick.picked || !!pick.model;
+  const backend: Backend = (picked ? pick.backend : runsOn?.backend ?? pick.backend) === "codex" ? "codex" : "claude-code";
+  // What goes with a turn, and with a plan or a build: the pick, or nothing.
+  const harness = useMemo(
+    () => ({ backend, model: picked ? pick.model : null, effort: picked ? pick.effort : null, picked }),
+    [backend, picked, pick.model, pick.effort],
+  );
+  // What a turn of this chat really runs on, which is what the chip says.
+  const seat: BackendChoice = picked || backend === "codex" ? harness : { backend, model: runsOn?.model ?? null, effort: runsOn?.effort ?? null };
+  const { catalogs, errors: modelErrors, status: modelStatus, request: requestModels } = useModelCatalogs();
+  useEffect(() => { requestModels(backend, "chat"); }, [backend, requestModels]);
+  const provider = backendLabel(backend);
   const [project, setBoundProject] = useState<ProjectChoice>(null);
   const [projectLoaded, setProjectLoaded] = useState(false);
   // The sidebar groups a chat under its project: tell App's list it moved.
@@ -223,7 +277,6 @@ export function ChatRoom({
   const [armedPlan, setArmedPlan] = useState<string | null>(null);
   const [graduations, setGraduations] = useState<{ sessionId: string; title: string }[]>([]);
   useEffect(() => { void invoke<typeof graduations>("companion_graduations", { companionId }).then(value => setGraduations(value ?? [])).catch(() => {}); }, [companionId, receipt?.status]);
-  const taRef = useRef<HTMLTextAreaElement>(null);
 
   const me = useMemo(
     () => chats.find((c) => c.companionId === companionId) ?? null,
@@ -260,18 +313,18 @@ export function ChatRoom({
     historyCmd: "companion_get_thread",
     historyArgs: { companionId },
     sendFailPrefix: "Couldn't reach the chat agent",
-    onSendFailed: (text) => { setDraft(current => current.trim() ? `${current}\n\n${text}` : text); onContextLost?.("unsent"); },
+    onSendFailed: (text) => { giveBack(text); onContextLost?.("unsent"); },
     buildSendArgs: async (text, extra) => {
-      const opts = extra as { mode?: ChatMode; target?: typeof target; context?: string | null } | undefined;
+      const opts = extra as { target?: typeof target; context?: string | null } | undefined;
       // A seed brings the attachment read when it left the card. A chip
       // that can't be read attaches nothing rather than failing the send.
-      const attached = opts && "context" in opts ? { context: opts.context ?? null } : await contextFor?.().catch(() => null);
+      const attached = opts && "context" in opts ? { context: opts.context ?? null } : await contextFor?.(backend).catch(() => null);
       return {
         companionId,
         text,
         cwd,
-        harness: selectedHarness,
-        mode: opts?.mode ?? "chat",
+        harness,
+        mode: "chat",
         target: opts?.target ?? target,
         context: attached?.context ?? null,
         contextAll: attached?.contextAll ?? null,
@@ -336,11 +389,12 @@ export function ChatRoom({
   // A WARM agent per open room (companion_warm.rs): spawn it on mount, so the
   // next turn skips the CLI boot and the transcript replay, and let it go on
   // unmount. Claude only; Codex stays per-turn. Keyed on what the spawn
-  // depends on, so a model or folder change re-warms on the new one.
-  const warmKey = JSON.stringify([project?.path ?? cwd, selectedHarness, mode]);
+  // depends on, so a model or folder change re-warms on the new one, and so
+  // does the first file: it is what gives the agent a folder to read.
+  const warmKey = JSON.stringify([project?.path ?? cwd, harness, files.length > 0]);
   useEffect(() => {
-    if (selectedHarness.backend !== "claude-code") return;
-    void invoke("companion_prewarm", { companionId, cwd: project?.path ?? cwd, harness: selectedHarness, mode: mode === "build" && assignee === "chat" ? "build" : "chat" }).catch(() => {});
+    if (backend !== "claude-code") return;
+    void invoke("companion_prewarm", { companionId, cwd: project?.path ?? cwd, harness, mode: "chat" }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [companionId, warmKey]);
   useEffect(() => () => { void invoke("companion_release", { companionId }).catch(() => {}); }, [companionId]);
@@ -373,20 +427,16 @@ export function ChatRoom({
 
   useEffect(()=>{if(steerNotice)setNotice(steerNotice);},[steerNotice]);
   const send = useCallback(
-    (text: string, opts?: { localBody?: string; mode?: "chat" | "build"; steer?: boolean }) => {
-      const composed = composePrompt(text, composer?.attachments ?? attachments);
-      if (!composed) return;
+    (text: string, steerNow = false) => {
+      if (!text.trim()) return;
       onSent?.();
       stick();
       setNotice(null);
-      sendTurn(composed, {
-        localBody: opts?.localBody ?? composed,
-        extra: { mode: opts?.mode ?? "chat" }, mode: opts?.mode ?? "chat", steer: opts?.steer,
-      });
-      setAttachments([]); composer?.onAttachmentsConsumed?.();
+      sendTurn(text, { localBody: text, mode: "chat", steer: steerNow });
     },
-    [attachments, composer, sendTurn, onSent],
+    [sendTurn, onSent],
   );
+  const resend = useCallback((body: string) => send(body), [send]);
 
   // Send the door's sentence, exactly once, and only into a thread that is
   // genuinely empty: `loaded` rules out sending before the history answers,
@@ -398,75 +448,97 @@ export function ChatRoom({
     if (!identity || seeded.current === identity || !seed?.trim() || !loaded) return;
     seeded.current = identity;
     if (seedAutoSend) { stick(); onSent?.(); sendTurn(seed, { extra: { target: seedTarget, context: seedContext } }); }
-    else setDraft(previous => previous.trim() ? `${previous}\n\n${seed}` : seed);
+    else giveBack(seed);
     onSeedConsumed?.();
-  }, [seed, seedId, seedAutoSend, seedTarget, seedContext, loaded, sendTurn, onSeedConsumed, onSent, setDraft]);
+  }, [seed, seedId, seedAutoSend, seedTarget, seedContext, loaded, sendTurn, onSeedConsumed, onSent]);
 
   const streaming = status === "streaming";
   useEffect(() => { onActivityChange?.(streaming); }, [streaming, onActivityChange]);
-  const canPlan = !!onPlan && (messages.some(message => message.status === "complete") || !!draft.trim());
+  // The conversation alone is enough for a plan, a build or a draft.
+  const talked = messages.some((message) => message.status === "complete");
+  const hasWords = !!draft.trim();
   const armedInstruction = queuedInstruction ?? armedPlan;
-  // Only the room's own picker shows this; the card's composer resolves its
-  // own, so under the card nothing is deferred or scanned. The guess
-  // regex-scans the whole transcript, so it runs on the deferred draft and
-  // only when the transcript or that draft moves.
-  const deferredDraft = useDeferredValue(composer ? null : draft);
-  const planningProject = useMemo(
-    () => deferredDraft === null ? null : resolveLaunchProject([...messages.map(message => message.body), deferredDraft].join("\n"), project, { projectOptions, openFolder: null, lastLaunchProject }),
-    [messages, deferredDraft, project, projectOptions, lastLaunchProject],
+  // With no repo of its own a plan opens in a guessed one, so Plan says which
+  // before ⏎. The guess regex-scans the whole transcript: only then, and on
+  // the deferred draft.
+  const deferredDraft = useDeferredValue(mode === "plan" && projectLoaded && !project?.path ? draft : null);
+  const planLandsIn = useMemo(
+    () => deferredDraft === null ? null : resolveLaunchProject([...messages.map(message => message.body), deferredDraft].join("\n"), null, { projectOptions, openFolder: null, lastLaunchProject }),
+    [messages, deferredDraft, projectOptions, lastLaunchProject],
   );
   const queued = queue.length;
+  const planning = receipt?.status === "starting" || (receipt?.status === "planning" && receipt.kind !== "run");
+  const handoff = (instruction: string): ChatPlanRequest => ({ companionId, messages, instruction, project, harness, title: me?.title ?? "Chat" });
   const plan = (instruction: string) => {
-    if ((!canPlan && !instruction.trim()) || receipt?.status === "starting" || (receipt?.status === "planning" && receipt.kind !== "run")) return;
-    setDraft("");
+    if (planning) { setNotice(PLAN_RUNNING); return; }
     if (!handoffGate(status, queued)) {
-      if (onQueuePlan) onQueuePlan({ companionId, messages, instruction, project, harness: selectedHarness, title: me?.title ?? "Chat" });
+      if (onQueuePlan) onQueuePlan(handoff(instruction));
       else setArmedPlan(instruction);
       return;
     }
-    onPlan?.({ companionId, messages, instruction, project, harness: selectedHarness, title: me?.title ?? "Chat" });
+    onPlan?.(handoff(instruction));
   };
   useEffect(() => {
     if (armedPlan === null || !handoffGate(status, queued)) return;
     const instruction = armedPlan;
     setArmedPlan(null);
-    onPlan?.({ companionId, messages, instruction, project, harness: selectedHarness, title: me?.title ?? "Chat" });
+    onPlan?.(handoff(instruction));
   }, [armedPlan, status, queued, onPlan, companionId, messages, project, me?.title]);
   useEffect(() => { if (armedRun && handoffGate(status, queued)) { setArmedRun(null); onRun?.({...armedRun,messages}); } }, [armedRun, status, queued, onRun,messages]);
   const retryReceipt = () => {
     if (!receipt) return;
     if (receipt.kind === "run") {
-      const request = {companionId,messages,instruction:receipt.instruction,project,harness:selectedHarness,title:me?.title ?? "Chat"};
+      const request = handoff(receipt.instruction);
       if (handoffGate(status,queued)) onRun?.(request); else setArmedRun(request);
     } else plan(receipt.instruction);
   };
-  const submit = (action: ChatMode = mode, immediateSteer = false) => {
-    const instruction = composePrompt(draft, composer?.attachments ?? attachments);
-    if (action !== "plan" && !instruction.trim()) return;
-    if (action === "plan") { plan(instruction); setAttachments([]); composer?.onAttachmentsConsumed?.(); }
-    else if (action === "build" && assignee === "agent") {
-      if (!projectLoaded || !project?.path) { setNotice("Pick a project to build in"); return; }
-      if (!onRun) { setNotice("A new agent cannot be launched from this chat yet"); return; }
-      const request = { companionId, messages, instruction, project, harness: selectedHarness, title: me?.title ?? "Chat" };
-      if (handoffGate(status, queued)) onRun(request); else setArmedRun(request);
-      setDraft(""); setAttachments([]); composer?.onAttachmentsConsumed?.();
-    } else {
-      if (action === "build" && (!projectLoaded || !project?.path)) { setNotice("Pick a project to build in"); return; }
-      send(draft, { mode: action, steer: immediateSteer && streaming }); setDraft("");
+  // A ⏎ this mode can't take: the box shakes, and says why above the card.
+  const [refusal, setRefusal] = useState<FrontDoorProps["refusal"]>(null);
+  const refuse = (reason: string | null = null) => setRefusal((last) => ({ item: null, reason, nonce: (last?.nonce ?? 0) + 1 }));
+  const submit = (steerNow = false) => {
+    // Files alone are a message: a screenshot says enough by itself.
+    const instruction = appendFileContext(draft.trim(), files);
+    if (mode === "chat") {
+      if (!instruction) { refuse(); return; }
+      send(instruction, steerNow && streaming);
+      setDraft(""); setFiles([]);
+      return;
     }
+    if (mode === "websearch") {
+      if (!hasWords) { refuse("Type what to look for."); return; }
+      if (onWebsearch?.(draft.trim(), files) === false) { refuse(); return; }
+    } else {
+      if (!instruction && !talked) { refuse(); return; }
+      if (mode === "plan") {
+        if (planning) { refuse(PLAN_RUNNING); return; }
+        plan(instruction);
+      } else if (mode === "build") {
+        if (!projectLoaded || !project?.path) { refuse(NEEDS_REPO); return; }
+        if (handoffGate(status, queued)) onRun?.(handoff(instruction)); else setArmedRun(handoff(instruction));
+      } else if (!talked) onDraft?.(instruction);
+      else if (streaming) { refuse("Wait for the reply to finish, so the draft can carry it."); return; }
+      else onDraftPrompt?.(handoff(instruction));
+    }
+    // A hand-off is one send: what you say next is for this chat again.
+    setDraft(""); setFiles([]); setMode("chat");
   };
-  const queueRows: QueueItem[] = queue.map(row => ({ id: row.id, text: row.body, mode: row.mode ?? "chat", assignee: "chat" }));
-  if (armedInstruction !== null) queueRows.push({ id: "armed-plan", text: armedInstruction, mode: "plan" });
-  if (armedRun) queueRows.push({ id: "armed-run", text: armedRun.instruction, mode: "build", assignee: "agent" });
+  const queueRows: QueueItem[] = queue.map(row => ({ id: row.id, text: messageLabel(row.body), mode: row.mode ?? "chat", assignee: "chat" }));
+  if (armedInstruction !== null) queueRows.push({ id: "armed-plan", text: messageLabel(armedInstruction), mode: "plan" });
+  if (armedRun) queueRows.push({ id: "armed-run", text: messageLabel(armedRun.instruction), mode: "build", assignee: "agent" });
   /** × on a queued row: out of the queue, its text back in the composer. */
   const removeQueue = async (id: string) => {
     let text: string | null = null;
     if (id === "armed-plan") { text = armedInstruction; setArmedPlan(null); onCancelQueuedPlan?.(); }
     else if (id === "armed-run") { text = armedRun?.instruction ?? null; setArmedRun(null); }
     else { text = await unqueue(id); if (text !== null) onContextLost?.("unsent"); }
-    if (text) setDraft(previous => previous.trim() ? `${text}\n\n${previous}` : text);
+    if (text) giveBack(text, true);
   };
-  const picker = <ChatModePicker mode={mode} onModeChange={setMode} assignee={assignee} onAssigneeChange={setAssignee} harness={selectedHarness} onHarnessChange={changeHarness} catalogs={modelCatalogs} onOpen={onNeedModels} warning={buildConflict ? "Another agent is building here" : null} />;
+  const note = mode === "build"
+    ? !projectLoaded ? null : !project?.path ? NEEDS_REPO
+      : buildConflict ? "Another agent is building in this repo."
+      : backend === "codex" ? "Codex builds with no approvals and no sandbox." : null
+    : deferredDraft === null ? null
+      : `No repo picked, so this plan opens in ${planLandsIn ? planLandsIn.replace(/\/+$/, "").split("/").pop() : "your home folder"}.`;
   const continueAs = (destination: ContinueDestination) => {
     const request = prepareConversationPreview({ conversationKind: "companion", conversationId: companionId, messages });
     window.dispatchEvent(new CustomEvent(CONTINUE_EVENT, { detail: { ...request, destination } }));
@@ -502,39 +574,18 @@ export function ChatRoom({
     if (!speakReplies) readAloud.warm();
     setSpeakReplies((value) => !value);
   };
-  // Its own composer, when no launch composer is supplied: a chat box —
-  // "send it" sends, and kept words get the polish.
-  const composerFrameRef = useRef<HTMLDivElement>(null);
-  const dictation = useDictationComposer(composerFrameRef, { send: true, polish: true, keep: setDraft }, taRef);
-
-  const attach = async () => {
-    try {
-      const picked = await openDialog({ multiple: true });
-      const paths = Array.isArray(picked)
-        ? picked
-        : typeof picked === "string"
-          ? [picked]
-          : [];
-      if (paths.length > 0) {
-        setAttachments((prev) => [...new Set([...prev, ...paths])]);
-      }
-    } catch {
-      /* cancelled or dialog unavailable */
-    } finally {
-      taRef.current?.focus();
-    }
-  };
-
   const newChat = useCallback(() => {
     void invoke<Companion>("companion_create", { title: null })
       .then((c) => {
+        // It starts on the model this one was given.
+        if (picked) localStorage.setItem(`rl.chatHarness.${c.companionId}`, JSON.stringify(pick));
         refreshChats();
         onSelectChat(c.companionId);
       })
       .catch((e) => setNotice(String(e)));
-  }, [onSelectChat, refreshChats]);
+  }, [onSelectChat, refreshChats, picked, pick]);
 
-  const [chatAction, setChatAction] = useState<{ kind: "rename" | "delete"; id: string; title: string } | null>(null);
+  const [chatAction, setChatAction] = useState<{ kind: "rename" | "delete" | "project"; id: string; title: string } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const rename = useCallback((id: string, title: string) => { setActionError(null); setChatAction({ kind: "rename", id, title }); }, []);
@@ -546,25 +597,20 @@ export function ChatRoom({
       if (chatAction.kind === "rename") {
         await invoke("companion_rename", { companionId: chatAction.id, title: chatAction.title.trim(), byUser: true });
         refreshChats();
+      } else if (chatAction.kind === "project") {
+        const path = await onCreateProject?.(chatAction.title.trim());
+        if (!path) throw new Error("The folder wasn't made. Try another name.");
+        setProject({ path });
       } else {
         await invoke("companion_delete", { companionId: chatAction.id });
         const rows = await invoke<Companion[]>("companion_list");
         setChats(rows);
-        if (chatAction.id === companionId) onEmpty();
+        onDeleted(chatAction.id);
       }
       setChatAction(null);
     } catch (error) { setActionError(String(error)); }
     finally { setActionBusy(false); }
   };
-
-  const setModel = useCallback(
-    (model: string | null, effort: string | null) => {
-      void invoke("companion_set_model", { companionId, model, effort })
-        .then(refreshChats)
-        .catch((e) => setNotice(String(e)));
-    },
-    [companionId, refreshChats],
-  );
 
   // The header carries the same actions whether this room has the whole plate
   // or is the ~360px column beside a surface, and labelled they do not fit the
@@ -572,6 +618,8 @@ export function ChatRoom({
   // Measured rather than told: the column is user-draggable, so its width is
   // not something the host can predict on this component's behalf.
   const headerRef = useRef<HTMLDivElement>(null);
+  const roomRef = useRef<HTMLDivElement>(null);
+  useRoomHeight(roomRef);
   const [pose, setPose] = useState<ToolbarPose>("full");
   useEffect(() => {
     const el = headerRef.current;
@@ -604,42 +652,32 @@ export function ChatRoom({
   const [activityOpen, setActivityOpen] = useState(false);
   useEffect(() => setActivityOpen(false), [companionId]);
 
-  const conversationActions = <>
-    {composer && chats.length > 0 && <ComposerMenu label="Conversation history" value={companionId}
-      options={chats.map(chat => ({ value: chat.companionId, label: chat.title }))} onChange={onSelectChat}>History</ComposerMenu>}
-    {composer && <MonochatTrace conversationId={companionId} busy={streaming} open={activityOpen} onOpenChange={setActivityOpen}/>}
-    <ComposerMenu label="Conversation actions" options={[
-      { value: "plan-conversation", label: "Plan from this conversation", detail: "Carry its context and decisions into a plan", disabled: !canPlan, group: "Continue this work" },
-      { value: "drafter", label: "Draft first…", disabled: !canPlan || streaming },
-      { value: "auto", label: "Auto session…", disabled: !canPlan || streaming },
-      { value: "plan", label: "Edit the brief…", disabled: !canPlan || streaming },
-      { value: "voice", label: readAloud.speaking ? "Stop reading aloud" : speakReplies ? "Disable reading aloud" : "Read replies aloud", group: "Conversation" },
-      ...(composer ? [{ value: "activity", label: "Activity & usage", detail: "Token usage and activity for this conversation" }] : [{ value: "new", label: "New conversation" }]),
-      { value: "rename", label: "Rename…" },
-      { value: "delete", label: "Delete…" },
-      ...(composer ? [] : chats.filter(chat => chat.companionId !== companionId).slice(0, 8).map(chat => ({ value: `chat:${chat.companionId}`, label: chat.title, group: "Recent conversations" }))),
-    ]} onChange={value => {
-      if (value.startsWith("chat:")) onSelectChat(value.slice(5));
-      else if (value === "plan-conversation") { plan(composePrompt(draft, composer?.attachments ?? attachments)); composer?.onAttachmentsConsumed?.(); }
-      else if (value === "new") { if (composer) onEmpty(); else newChat(); }
-      else if (value === "activity") setActivityOpen(true);
-      else if (value === "rename") rename(companionId, me?.title ?? "Chat");
-      else if (value === "delete") remove(companionId);
-      else if (value === "voice") toggleReadAloud();
-      else continueAs(value as ContinueDestination);
-    }}>More</ComposerMenu>
-  </>;
+  // What was under More and is not in the mode menu: this conversation's own
+  // actions, on its title.
+  const titleMenu = <ComposerMenu label="Chat options" className="rl-chat-title-menu" options={[
+    { value: "voice", label: readAloud.speaking ? "Stop reading aloud" : speakReplies ? "Turn off reading aloud" : "Read replies aloud" },
+    { value: "activity", label: "Activity and usage", detail: "Tokens and activity in this chat" },
+    { value: "brief", label: "Edit the brief…", detail: "Read and change what a plan would carry", disabled: !talked || streaming },
+    { value: "rename", label: "Rename…" },
+    { value: "delete", label: "Delete…" },
+  ]} onChange={value => {
+    if (value === "voice") toggleReadAloud();
+    else if (value === "activity") setActivityOpen(true);
+    else if (value === "brief") continueAs("plan");
+    else if (value === "rename") rename(companionId, me?.title ?? "Chat");
+    else remove(companionId);
+  }}>⋯</ComposerMenu>;
 
   return (
     <ConversationSourceContext.Provider value={{ conversationKind: "companion", conversationId: companionId, messages }}>
-    {chatAction && <BrowserDialog title={chatAction.kind === "rename" ? "Name this conversation" : "Delete this conversation?"}
+    {chatAction && <BrowserDialog title={chatAction.kind === "rename" ? "Name this conversation" : chatAction.kind === "project" ? "New project" : "Delete this conversation?"}
       closeLabel="Cancel" onClose={() => { if (!actionBusy) setChatAction(null); }}
-      footer={<button className="rb-button rb-button-primary" type="button" disabled={actionBusy || (chatAction.kind === "rename" && !chatAction.title.trim())} onClick={() => void commitChatAction()}>{actionBusy ? "Saving…" : chatAction.kind === "rename" ? "Save name" : "Delete conversation"}</button>}>
-      {chatAction.kind === "rename" ? <input aria-label="Conversation name" className="rb-input" value={chatAction.title} onChange={event => setChatAction({ ...chatAction, title: event.target.value })} onKeyDown={event => { if (event.key === "Enter" && chatAction.title.trim()) void commitChatAction(); }}/>
-        : <p>The conversation will be deleted. Its captured memory stays in the lake.</p>}
+      footer={<button className="rb-button rb-button-primary" type="button" disabled={actionBusy || (chatAction.kind !== "delete" && !chatAction.title.trim())} onClick={() => void commitChatAction()}>{actionBusy ? "Saving…" : chatAction.kind === "rename" ? "Save name" : chatAction.kind === "project" ? "Create folder" : "Delete conversation"}</button>}>
+      {chatAction.kind !== "delete" ? <input aria-label={chatAction.kind === "rename" ? "Conversation name" : "Project name"} className="rb-input" value={chatAction.title} onChange={event => setChatAction({ ...chatAction, title: event.target.value })} onKeyDown={event => { if (event.key === "Enter" && chatAction.title.trim()) void commitChatAction(); }}/>
+        : <p>The conversation and the files added to it will be deleted. Its captured memory stays in the lake.</p>}
       {actionError && <p role="alert">{actionError}</p>}
     </BrowserDialog>}
-    <div data-chat-room data-room={roomy || undefined} data-chat-empty={!!composer && loaded && messages.length === 0 && status === "idle" && !receipt} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" style={{ height: "100%", background: "var(--color-paper)" }}>
+    <div ref={roomRef} data-chat-room data-file-drop-room="Drop to add to this chat" data-room={roomy || undefined} data-chat-empty={loaded && messages.length === 0 && status === "idle" && !receipt} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" style={{ height: "100%", background: "var(--color-paper)" }}>
       {/* Header: which chat, what it was handed, and the two ways out of it.
           The Context chip's list hangs from this row over the thread. */}
       <div
@@ -648,14 +686,14 @@ export function ChatRoom({
         className="relative flex min-w-0 shrink-0 items-center gap-2 px-3 py-2"
         style={{ borderBottom: "1px solid var(--color-rule)", flexWrap: "nowrap" }}
       >
-        {<ChatsMenu
+        <ChatsMenu
           chats={chats}
           activeId={companionId}
           onSelect={onSelectChat}
           onNew={newChat}
           onRename={rename}
           onDelete={remove}
-        />}
+        />
         <span
           className="font-sans truncate"
           style={{
@@ -664,13 +702,17 @@ export function ChatRoom({
             color: "var(--color-ink)",
             // The title yields room before any action does: it is the one
             // thing in this row that the conversation below also says.
-            flex: 1,
+            flex: "0 1 auto",
             minWidth: 0,
           }}
           title={me?.title}
         >
           {me?.title ?? "Chat"}
         </span>
+        {titleMenu}
+        {projectLoaded && <ProjectPicker value={project?.path ?? null} none="No repo" options={projectOptions} onChange={path => setProject({ path })}
+          onNewProject={onCreateProject && (() => { setActionError(null); setChatAction({ kind: "project", id: companionId, title: "" }); })} />}
+        <span style={{ flex: "1 1 0%" }} />
         {context && <ChatContextChip context={context} onOpenPlan={onOpenPlan} maxWidth={columnWidth} />}
         <ToolbarButton label={compact ? <X size={13} strokeWidth={2} /> : "Close"} title="Close chat" onClick={onClose} />
       </div>
@@ -695,7 +737,7 @@ export function ChatRoom({
           }}
         >
           {!loaded ? null : messages.length === 0 && status === "idle" ? (
-            composer ? null : <ChatEmptyState onAsk={(q) => send(q)} />
+            !receipt && <ChatEmptyState onAsk={resend} />
           ) : (
             messages.map((m) => (
               <ChatBubble
@@ -705,12 +747,12 @@ export function ChatRoom({
                 contextReset={resets.has(m.id)}
                 room={roomy}
                 provider={provider}
-                seat={selectedHarness.model}
+                seat={seat.model}
                 inspectKey={companionId}
-                onPlan={canPlan ? planFromReply : undefined}
+                onPlan={onPlan && planFromReply}
                 onDraft={onDraft}
                 onSaveIdea={saveIdea}
-                onResend={send}
+                onResend={resend}
               />
             ))
           )}
@@ -727,7 +769,7 @@ export function ChatRoom({
             <ReplyBlock
               phase="live"
               byline={providerByline(meter, provider)}
-              seat={selectedHarness.model}
+              seat={seat.model}
               text={liveText}
               meter={meter}
               activity={activity}
@@ -746,105 +788,35 @@ export function ChatRoom({
       {/* Over the thread's reserved bottom, never taking height from it. */}
       <JumpToLatest show={away} onJump={jump} />
       <QueueTray rows={queueRows} onRemove={id => { void removeQueue(id); }} onSteer={id => { void steer(id).catch(error => setNotice(String(error))); }} onPromote={id => { if (!id.startsWith("armed-")) void promote(id).catch(error => setNotice(String(error))); }} />
-      {/* The compact composer (D27) owns input when supplied: centred under
-          the thread, pinned to the room's bottom. */}
-      {composer ? <CompactComposer pose={compact ? "compact" : "full"}>{composer.render(conversationActions, { picker, mode, cycleMode: () => setMode(nextChatMode(mode)), onSubmit: steer => submit(mode, steer), project, onProjectChange: setProject, streaming, onStop: cancel })}</CompactComposer> : <div
-        ref={composerFrameRef}
-        data-chat-composer
-        className="min-w-0 shrink-0 py-2.5"
-        style={{ borderTop: "1px solid var(--color-rule)", paddingInline: 20 }}
-      >
-        <div style={{ maxWidth: columnWidth, margin: "0 auto" }}>
-          {attachments.length > 0 && (
-            <div className="mb-1.5 flex min-w-0 flex-wrap gap-1.5" style={{ maxHeight: 64, overflowY: "auto" }}>
-              {attachments.map((p) => (
-                <span
-                  key={p}
-                  className="font-sans inline-flex items-center gap-1 rounded-full px-2 py-0.5"
-                  title={p}
-                  style={{
-                    fontSize: 10.5,
-                    border: "1px solid var(--color-rule)",
-                    color: "var(--color-ink-muted)",
-                    maxWidth: "100%",
-                  }}
-                >
-                  <span className="truncate">{p.slice(p.lastIndexOf("/") + 1) || p}</span>
-                  <button
-                    type="button"
-                    title="Remove"
-                    onClick={() => setAttachments((a) => a.filter((x) => x !== p))}
-                    style={{ cursor: "pointer", display: "flex" }}
-                  >
-                    <X size={10} />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-          <div style={{ display: "flex", gap: 8, alignItems: "flex-end" }}>
-            <textarea
-              ref={taRef}
-              className="font-sans"
-              value={draft}
-              onChange={(e) => setDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.nativeEvent.isComposing) return;
-                if (e.key === "Tab" && e.shiftKey) { e.preventDefault(); setMode(nextChatMode(mode)); return; }
-                if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); submit(mode, e.altKey); }
-              }}
-              aria-label="Message Redline"
-              placeholder={mode === "plan" ? "Any final instruction for the plan?" : streaming ? "Type ahead — this queues behind the reply…" : "What are we working on?"}
-              rows={2}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                maxHeight: 160,
-                overflowY: "auto",
-                resize: "none",
-                padding: roomy ? "9px 12px" : "7px 10px",
-                fontSize: roomy ? 15 : 12.5,
-                lineHeight: 1.5,
-                color: "var(--color-ink)",
-                background: "var(--color-paper)",
-                border: `1px solid ${mode === "build" ? "var(--color-warning)" : mode === "plan" ? "var(--color-info)" : "var(--color-rule)"}`,
-                borderRadius: 8,
-              }}
-            />
-          </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 8 }}>
-            <IconButton
-              title="Attach files as context"
-              onClick={() => void attach()}
-              icon={<Plus size={14} />}
-            />
-            <IconButton
-              title={dictation.listening ? "Stop dictating" : "Dictate"}
-              onClick={dictation.toggle}
-              hot={dictation.listening}
-              icon={<Mic size={14} />}
-            />
-            {!modelControls && <ToolbarButton label={readAloud.speaking ? "🔊 Stop" : "🔊"} title="Read replies aloud" on={speakReplies} onClick={toggleReadAloud} onPointerEnter={readAloud.warm} />}
-            {modelControls ?? <ModelChip model={me?.model ?? null} effort={me?.effort ?? null} onChange={setModel} />}
-            {modelControls && <MonochatTrace conversationId={companionId} busy={streaming}/>}
-            {mode !== "chat" && <ProjectPicker value={project?.path ?? planningProject} onChange={path => setProject({ path })} options={projectOptions} />}
-            {conversationActions}
-
-            {picker}
-            <SendStopButton
-              state={sendState(streaming, !!draft.trim())}
-              label={mode === "plan" ? "Plan" : "Send"}
-              onSend={() => submit(mode)}
-              onStop={cancel}
-              disabled={mode === "chat" ? !draft.trim() : !canPlan || receipt?.status === "starting" || (receipt?.status === "planning" && receipt.kind !== "run")}
-            />
-          </div>
-        </div>
-      </div>}
+      {activityOpen && <MonochatTrace conversationId={companionId} busy={streaming} onClose={() => setActivityOpen(false)} />}
+      {/* Home's composer (D27), on this chat's own draft: centred under the
+          thread, pinned to the room's bottom. */}
+      <CompactComposer pose={compact ? "compact" : "full"}>
+        <FrontDoor {...NOT_HOME}
+          chips={chips} readiness={readiness} onFix={onFix ?? (async () => false)} refusal={refusal}
+          draftKey={draftKey} attachments={files} onAttachmentsChange={setFiles} projectOptions={projectOptions}
+          // The sentence that opened this chat left a caret behind it.
+          autoFocusOnShow={!!seed}
+          allowedDestinations={modes} destination={mode} onDestinationChange={setMode}
+          backend={mode === "chat" ? seat : harness} onBackendChange={next => setPick({ ...next, picked: true })}
+          modelCatalogs={catalogs} modelError={modelErrors[backend]} modelStatus={modelStatus[backend]}
+          onNeedModels={() => { readRunsOn(); requestModels(backend, "chat"); }} onRefreshModels={() => requestModels(backend, "chat", true)}
+          workbench={{
+            cycleMode: () => setMode(modes[(modes.indexOf(mode) + 1) % modes.length]),
+            onSubmit: submit,
+            canSend: hasWords || (files.length > 0 && mode !== "websearch") || (talked && mode !== "chat" && mode !== "websearch"),
+            placeholder: mode === "chat" ? (streaming ? "Type ahead: this waits for the reply" : "What are we working on?") : mode === "websearch" ? "What should the agent look for?" : talked ? "Anything to add? (optional)" : "What do you want to build?",
+            note, streaming, onStop: cancel,
+            area: roomRef, keeper: { owner: `chat-${companionId}`, inPlace: [project?.path] },
+          }} />
+      </CompactComposer>
     </div>
     </ConversationSourceContext.Provider>
   );
 }
+
+const PLAN_RUNNING = "This chat's plan is still being written.";
+const NEEDS_REPO = "Auto Build changes files, so it needs a repo. Pick one beside the title.";
 
 /** The provider a reply is signed with (BC-26): the family of the model that
  *  answered once the meter has seen it, otherwise the one it was sent to. The
@@ -1005,40 +977,6 @@ function ToolbarButton({
   );
 }
 
-function IconButton({
-  title,
-  onClick,
-  icon,
-  hot,
-}: {
-  title: string;
-  onClick: () => void;
-  icon: React.ReactNode;
-  hot?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      title={title}
-      style={{
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        width: 30,
-        height: 30,
-        borderRadius: 8,
-        cursor: "pointer",
-        border: "1px solid var(--color-rule)",
-        background: hot ? "var(--color-info)" : "transparent",
-        color: hot ? "var(--color-on-info)" : "var(--color-ink-muted)",
-      }}
-    >
-      {icon}
-    </button>
-  );
-}
-
 /** `⌄ Chats` — the way between conversations, and the only place a chat is
  *  renamed or deleted. A dropdown rather than a sidebar: chats are a list you
  *  visit, not a workspace you keep on screen. */
@@ -1192,122 +1130,6 @@ const miniStyle: React.CSSProperties = {
   flexShrink: 0,
 };
 
-/** `[model · effort ▾]` — this conversation's seat, not the app's.
- *
- *  A brainstorm and a quick lookup are not the same workload, and the
- *  `companion` seat is one setting for both. "Seat default" clears the override
- *  rather than pinning today's seat value, so moving the seat still moves every
- *  chat that never asked for something else. Options come from `seatAssign.ts`
- *  — the same list the Agent Seats chart offers, never a second copy. */
-function ModelChip({
-  model,
-  effort,
-  onChange,
-}: {
-  model: string | null;
-  effort: string | null;
-  onChange: (model: string | null, effort: string | null) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement | null>(null);
-  useMenuOverlay(open);
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [open]);
-  const label = model ? (effort ? `${model} · ${effort}` : model) : "seat default";
-  return (
-    <div ref={rootRef} data-no-drag="true" style={{ position: "relative" }}>
-      <button
-        type="button"
-        className="font-sans"
-        onClick={() => setOpen((o) => !o)}
-        title="The model this conversation runs on"
-        style={{
-          fontSize: 10.5,
-          padding: "3px 9px",
-          borderRadius: 999,
-          cursor: "pointer",
-          border: "1px solid var(--color-rule)",
-          background: "transparent",
-          color: "var(--color-ink-muted)",
-          whiteSpace: "nowrap",
-        }}
-      >
-        {label} <span style={{ opacity: 0.6 }}>▾</span>
-      </button>
-      {open && (
-        <div
-          className="font-sans"
-          style={{
-            position: "absolute",
-            top: "calc(100% + 6px)",
-            right: 0,
-            zIndex: 60,
-            minWidth: 180,
-            padding: 4,
-            borderRadius: 10,
-            border: "1px solid var(--color-rule)",
-            background: "var(--color-bg-elevated)",
-            boxShadow: "0 10px 30px rgba(0,0,0,0.18)",
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              setOpen(false);
-              onChange(null, null);
-            }}
-            style={rowStyle(!model)}
-          >
-            <Check size={11} style={{ opacity: model ? 0 : 1 }} />
-            Seat default
-          </button>
-          <Divider />
-          {MODEL_OPTIONS.map((m) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => onChange(m, effort)}
-              style={rowStyle(m === model)}
-            >
-              <Check size={11} style={{ opacity: m === model ? 1 : 0 }} />
-              {m}
-            </button>
-          ))}
-          <Divider />
-          {EFFORT_OPTIONS.map((e) => (
-            <button
-              key={e}
-              type="button"
-              disabled={!model}
-              onClick={() => onChange(model, e)}
-              title={model ? undefined : "Pick a model first"}
-              style={{ ...rowStyle(e === effort), opacity: model ? 1 : 0.45 }}
-            >
-              <Check size={11} style={{ opacity: e === effort ? 1 : 0 }} />
-              effort: {e}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function Divider() {
-  return (
-    <div
-      style={{ height: 1, margin: "4px 6px", background: "var(--color-rule)" }}
-      aria-hidden
-    />
-  );
-}
-
 const EXAMPLES = [
   "What did I decide about the loop orchestrator?",
   "I've been thinking about how anchoring should work…",
@@ -1335,8 +1157,8 @@ function ChatEmptyState({ onAsk }: { onAsk: (q: string) => void }) {
         A conversation with no fixed goal — for the half-formed idea that isn&rsquo;t a
         plan yet. It knows your record: the prompts you&rsquo;ve sent, the decisions
         you&rsquo;ve made, what you were researching, every plan session. When it turns
-        into something, select <strong>Plan</strong> in the composer or use <strong>More…</strong> to draft it
-        onward, and the plan session it opens stays a child of this conversation.
+        into something, switch <strong>Chat</strong> below to <strong>Plan</strong> or <strong>Draft Prompt</strong>:
+        both carry this conversation with them.
       </div>
       <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 4 }}>
         {EXAMPLES.map((q) => (

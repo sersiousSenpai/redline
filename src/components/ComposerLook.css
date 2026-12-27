@@ -51,10 +51,11 @@
 :is(.rl-monochat, .rl-compact-dock) .rl-frontdoor.is-chips-tight .rl-composer-chip { gap: 5px; padding-left: 8px; padding-right: 8px; }
 :is(.rl-monochat, .rl-compact-dock) .rl-frontdoor.is-chips-tight .rl-composer-chip[data-chip="history"] > span { display: none; }
 :is(.rl-monochat, .rl-compact-dock) .rl-fd-tools > div[data-no-drag] { max-width: 220px; }
-/* A chat's own menus (History, More) sit in the row as chips of it. */
-:is(.rl-monochat, .rl-compact-dock) .rl-composer-accessories { display: contents; }
-:is(.rl-monochat, .rl-compact-dock) .rl-monochat-trace-toggle { font-size: 0; width: 30px; height: 30px; justify-content: center; }
-:is(.rl-monochat, .rl-compact-dock) .rl-monochat-trace-toggle svg { width: 14px; height: 14px; }
+/* A chat's row is five controls (+, mode, model, mic, send): in a narrow
+   column the mode and the model give way, never a control. */
+.rl-compact-dock .rl-fd-tools > .rl-composer-chip[data-chip="mode"],
+.rl-compact-dock .rl-fd-tools > div[data-no-drag] { flex-shrink: 1; min-width: 44px; }
+.rl-compact-dock .rl-fd-tools > div[data-no-drag] > .rl-composer-chip { max-width: 100%; }
 
 /* ── The chips: one pill ────────────────────────────────────────────────── */
 /* A fainter wash than the menus' 6%, which pulls their label under 4.5:1 on
