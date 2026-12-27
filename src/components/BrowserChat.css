@@ -55,7 +55,8 @@
 .rb-rail-row > *, .rb-tray { pointer-events: auto; }
 .rb-rail-group { display: flex; flex: 0 1 auto; min-width: 0; }
 .rb-rail-pill { display: inline-flex; align-items: center; justify-content: center; gap: 5px; flex: none; min-width: 24px; height: 24px; padding: 0 9px; border: 1px solid var(--color-rule); border-radius: 999px; background: var(--color-bg-elevated); color: var(--color-ink); font-size: 11px; white-space: nowrap; cursor: pointer; box-shadow: 0 4px 14px -6px #0004; }
-.rb-rail-pill[data-jump] { padding: 0 7px; }
+.rb-rail-pill[data-jump] { flex: 0 1 auto; padding: 0 9px 0 7px; }
+.rb-rail-pill[data-jump]:only-child { margin-inline: auto; }
 .rb-rail-pill[data-mission] { flex: 0 1 auto; min-width: 0; }
 .rb-rail-pill-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .rb-rail-pill:hover, .rb-rail-pill[aria-expanded="true"] { border-color: color-mix(in srgb, var(--color-info) 45%, var(--color-rule)); }

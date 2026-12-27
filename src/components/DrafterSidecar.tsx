@@ -13,6 +13,8 @@ import { ReplyBlock, UserTurn } from "./ReplyBlock";
 import { SendStopButton, sendState } from "./SendStopButton";
 import { useMonochat } from "./MonochatContext";
 import { useSharedDraft } from "../hooks/useSharedDraft";
+import { useStickToBottom } from "../hooks/useStickToBottom";
+import { JumpToLatest } from "./JumpToLatest";
 
 interface DrafterSidecarProps {
   draftId: string;
@@ -251,11 +253,16 @@ export function DraftThread({ draftId, commentId }: { draftId: string; commentId
   const seat = monochat?.harness.model ?? null;
   useEffect(() => { if (turn.loaded) monochat?.reportActivity?.(`${draftId}:${commentId}`, streaming); }, [turn.loaded, draftId, commentId, streaming, monochat?.reportActivity]);
 
+  // The thread grows in the pane's scroller, with the cards around it: a send
+  // from here follows its reply, and nothing else moves the pane.
+  const { ref: threadRef, stick, jump, away } = useStickToBottom<HTMLDivElement>([messages, liveText], { nested: true });
+
   /** Whether it went: the agent can't queue, so a send while it replies
    *  keeps the text in the box. */
   const send = (text: string) => {
     const trimmed = text.trim();
     if (!trimmed || streaming) return false;
+    stick();
     turn.send(trimmed);
     return true;
   };
@@ -269,7 +276,8 @@ export function DraftThread({ draftId, commentId }: { draftId: string; commentId
 
   return (
     <div
-      className="flex flex-col gap-1.5 pt-1"
+      ref={threadRef}
+      className="relative flex flex-col gap-1.5 pt-1"
       style={{ borderTop: "1px solid var(--color-rule)" }}
       onClick={(e) => e.stopPropagation()}
     >
@@ -342,6 +350,7 @@ export function DraftThread({ draftId, commentId }: { draftId: string; commentId
           disabled={!draft.trim()}
         />
       </div>
+      <JumpToLatest nested show={away} onJump={jump} />
     </div>
   );
 }

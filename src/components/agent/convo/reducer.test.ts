@@ -320,6 +320,18 @@ describe("the cap", () => {
     expect(convoReducer(trimmed, { type: "trim" })).toBe(trimmed);
   });
 
+  it("above the live end the oldest rows stay under the reader, up to a bound", () => {
+    const wide = convoReducer(run(batch(...rows(MAX_ROWS))), { type: "widen" });
+    const grown = convoReducer(wide, batch(...rows(30, MAX_ROWS)));
+    expect(grown.events[0].id).toBe("r0");
+    expect(grown.events).toHaveLength(MAX_ROWS + 30);
+    expect(convoReducer(grown, { type: "widen" })).toBe(grown);
+    const allNight = convoReducer(grown, batch(...rows(5000, MAX_ROWS + 30)));
+    expect(allNight.events).toHaveLength(1600);
+    expect(allNight.hasOlder).toBe(true);
+    expect(convoReducer(allNight, { type: "trim" }).events).toHaveLength(MAX_ROWS);
+  });
+
   it("an open ask and the latest plan survive their rows falling off", () => {
     const opened = ev("ask", 0, { kind: "ask_opened", ask: { askId: "a1", kind: "permission", toolName: "Bash", summary: "x", openedAt: 0 } });
     const plan = ev("plan", 1, { kind: "plan_proposed", toolUseId: "t1", sessionId: "s1", title: "Kept" });

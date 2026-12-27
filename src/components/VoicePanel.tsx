@@ -77,6 +77,7 @@ import {
 } from "../lib/commentOffers";
 import type { Activity } from "../lib/turnMeter";
 import { useStickToBottom } from "../hooks/useStickToBottom";
+import { JumpToLatest } from "./JumpToLatest";
 import { VoiceSettings, type TtsEngine } from "./VoiceSettings";
 import { PulseLogo, type PulseState } from "./PulseLogo";
 import { MarkdownView } from "./MarkdownView";
@@ -1534,6 +1535,9 @@ function VoicePanelBase({
     [addOffer, dismissOffer, persistNote, setTranscript],
   );
 
+  // Something the user started: the thread follows its reply.
+  const followRef = useRef(() => {});
+
   // Something the user said: an answer to an offer, or a turn — which goes out
   // first, ahead of anything typed, the moment nothing is running. The turn's
   // id, when it is one.
@@ -1542,6 +1546,7 @@ function VoicePanelBase({
       if (answerOffers(text)) return null;
       const id = outgoingId();
       setOutbox([{ id, text, label, spoken: true }, ...outboxRef.current]);
+      followRef.current();
       drain();
       return id;
     },
@@ -1851,6 +1856,7 @@ function VoicePanelBase({
       setWalkActive(true);
       setWalkIndex(index);
       stopSpeech();
+      followRef.current();
       sendNow({
         id: outgoingId(),
         text: explainPrompt(seg.title, seg.bodyMarkdown),
@@ -1865,6 +1871,7 @@ function VoicePanelBase({
   const sendTurn = useCallback(
     (text: string, label: string) => {
       stopSpeech();
+      followRef.current();
       sendNow({ id: outgoingId(), text, label, canned: true });
     },
     [stopSpeech, sendNow],
@@ -1892,6 +1899,7 @@ function VoicePanelBase({
       if (note) cutNoteRef.current = note;
       stopSpeech();
     }
+    followRef.current();
     sendNow({ id: outgoingId(), text: t, label: t });
   }, [typed, playback, cutNote, stopSpeech, sendNow, setOutbox]);
 
@@ -2470,7 +2478,8 @@ function VoicePanelBase({
   useLayoutEffect(() => {
     setTrayHeight(trayRef.current?.offsetHeight ?? 0);
   }, [queued.length]);
-  const stick = useStickToBottom<HTMLDivElement>([transcript, streaming, turn.phase, trayHeight]);
+  const thread = useStickToBottom<HTMLDivElement>([transcript, streaming, turn.phase, trayHeight]);
+  followRef.current = thread.stick;
 
   // Drives the spinning-logo pulse in the header: a steady working spin while
   // thinking or speaking, a slow receptive spin while the mic is open, still
@@ -2672,8 +2681,7 @@ function VoicePanelBase({
           {/* Conversation — the whole panel is one running transcript. */}
           <div className="relative flex-1 min-h-0 flex flex-col">
           <div
-            ref={stick.ref}
-            onScroll={stick.onScroll}
+            ref={thread.ref}
             className="flex-1 overflow-y-auto px-4 pt-3 rl-thin-scroll-y flex flex-col gap-2"
             style={{ fontSize: "13px", lineHeight: 1.5, paddingBottom: `${12 + trayHeight}px` }}
           >
@@ -2783,6 +2791,7 @@ function VoicePanelBase({
             )}
             {error && <p style={{ color: "var(--color-danger, #c0392b)" }}>{error}</p>}
           </div>
+          <JumpToLatest show={thread.away} onJump={thread.jump} lift={trayHeight} />
           {/* Typed turns waiting for the reply to finish. × puts one back in
               the box. */}
           {queued.length > 0 && (

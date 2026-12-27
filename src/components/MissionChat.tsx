@@ -11,6 +11,7 @@ import { useSharedDraft } from "../hooks/useSharedDraft";
 import { ReplyBlock, UserTurn } from "./ReplyBlock";
 import { SendStopButton, sendState } from "./SendStopButton";
 import { QueueTray } from "./QueueTray";
+import { JumpToLatest } from "./JumpToLatest";
 import { contextResets, type TurnMeter } from "../lib/turnMeter";
 
 interface MissionChatProps {
@@ -106,18 +107,9 @@ export function MissionChat({
     [messages, meters],
   );
 
-  // Follow a streaming thread only while the reader is parked at the bottom.
-  // The rule lives in `useStickToBottom` — the turn footer changes every
-  // settled bubble's height, so five copies of it would need the same fix.
-  const {
-    ref: scrollRef,
-    onScroll,
-    stick,
-  } = useStickToBottom<HTMLDivElement>([messages, liveText]);
-
-  useEffect(() => {
-    stick();
-  }, [missionId]);
+  // Follow a new reply, held at its start once it outgrows the view: the rule
+  // every chat shares (`useStickToBottom`).
+  const { ref: scrollRef, stick, jump, away } = useStickToBottom<HTMLDivElement>([messages, liveText]);
 
   function synthesize() {
     stick();
@@ -160,7 +152,6 @@ export function MissionChat({
 
       <div
         ref={scrollRef}
-        onScroll={onScroll}
         // The end spacer keeps the queue tray's pill clear of the newest
         // line: the tray overlays the thread rather than shrinking it.
         className="flex-1 min-h-0 overflow-y-auto rl-thin-scroll-y flex flex-col gap-2.5 px-3 pt-3 rl-thread-clearance"
@@ -203,6 +194,7 @@ export function MissionChat({
         )}
       </div>
 
+      <JumpToLatest show={away} onJump={jump} />
       <QueueTray
         rows={queue.map((row) => ({ id: row.id, text: row.body }))}
         onRemove={(id) => {

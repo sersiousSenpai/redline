@@ -1,0 +1,14 @@
+/* "Jump to latest" (JumpToLatest). Two places to float from: a zero-height
+   anchor under the scroller, as the queue tray's, or, for a thread inside a
+   scroller it shares, a layer over the thread whose pill sticks to the bottom
+   of whatever part is in view. */
+.rl-jump-anchor { position: relative; z-index: 5; height: 0; display: flex; justify-content: center; align-items: flex-end; pointer-events: none; }
+.rl-jump-anchor > .rl-jump { position: absolute; bottom: 6px; }
+.rl-jump-over { position: absolute; z-index: 5; inset: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; pointer-events: none; }
+.rl-jump-over > .rl-jump { position: sticky; bottom: 8px; flex: none; }
+.rl-jump { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 11px 0 9px; border: 1px solid var(--color-rule); border-radius: 999px; background: var(--color-bg-elevated); color: var(--color-ink); font: 500 11px/1 var(--font-sans); white-space: nowrap; cursor: pointer; pointer-events: auto; box-shadow: 0 4px 14px -6px #0006; }
+.rl-jump[data-asking] { border-color: color-mix(in srgb, var(--color-warning) 55%, var(--color-rule)); }
+.rl-jump:hover { border-color: color-mix(in srgb, var(--color-info) 45%, var(--color-rule)); }
+.rl-jump:focus-visible { outline: 2px solid var(--color-info); outline-offset: 2px; }
+/* Beside the queue's pill, which gives up its preview before it is covered. */
+.rl-jump-anchor + .rl-queue-anchor .rl-queue-pill { max-width: calc(50% - 72px); }

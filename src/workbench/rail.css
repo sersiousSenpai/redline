@@ -201,6 +201,11 @@
   overflow-y: auto;
   overflow-x: hidden;
 }
+/* The code review's header is stuck to the top: what is scrolled to the top
+   comes to rest under it. */
+.rl-rail-scroll:has(> .rl-chrome-label.sticky) {
+  scroll-padding-top: 34px;
+}
 .rl-rail-empty {
   padding: 16px 14px;
   font-size: 12.5px;

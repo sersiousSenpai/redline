@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
 import { ContinueAs, ConversationSourceContext } from "./ContinueAs";
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Copy,
   ListTodo,
@@ -17,10 +17,8 @@ import { composerModel, needsSnapshot, replyActions, seedPolicy, turnEnvelope, t
 import {
   attachmentBody,
   composeTurn,
-  FOLLOW_WITHIN_PX,
   liveStepLabel,
   liveSteps,
-  parkAt,
   userTurnParts,
   workRows,
   type TurnChip,
@@ -314,27 +312,14 @@ export const BrowserChat = memo(function BrowserChat({
     [messages, meters],
   );
 
-  // Follow a streaming thread only while the reader is within 48 px of the
-  // bottom (BC-38). Leaving it shows ↓ in the rail, counting the messages
-  // that arrived since.
-  const [following, setFollowing] = useState(true);
+  // Follow a new reply, held at its start once it outgrows the view (BC-38):
+  // the rule every chat shares.
+  const { ref: scrollRef, stick, jump, away } = useStickToBottom<HTMLDivElement>([messages, liveText]);
+  // What arrived since the newest text left the view, for the rail's count.
+  // The reply that was on its way then is the one being read, not a new one.
   const leftAt = useRef(0);
-  const messageCount = useRef(0);
-  messageCount.current = messages.length;
-  const {
-    ref: scrollRef,
-    onScroll,
-    stick,
-    jump,
-    park,
-  } = useStickToBottom<HTMLDivElement>([messages, liveText], {
-    threshold: FOLLOW_WITHIN_PX,
-    onFollow: (next) => {
-      if (!next) leftAt.current = messageCount.current;
-      setFollowing(next);
-    },
-  });
-  const newCount = following ? 0 : Math.max(0, messages.length - leftAt.current);
+  if (!away) leftAt.current = messages.length + (streaming ? 1 : 0);
+  const newCount = Math.max(0, messages.length - leftAt.current);
 
   function adjustZoom(delta: number) {
     setZoom((z) => {
@@ -343,11 +328,6 @@ export const BrowserChat = memo(function BrowserChat({
       return next;
     });
   }
-
-  // Re-pin to the bottom when the active tab changes (fresh thread load).
-  useEffect(() => {
-    stick();
-  }, [browseId]);
 
   // How long the reply's text was when each step was first seen: a step is
   // finished once the reply has written past it. Measured in text, not in
@@ -365,33 +345,6 @@ export const BrowserChat = memo(function BrowserChat({
   const liveStatus = live?.running || action
     ? { label: liveStepLabel(live?.running?.label ?? "", action), at: Math.max(live?.running?.at ?? 0, action?.at ?? 0), running: true }
     : null;
-
-  // A reply the reader has been following parks at its start once it is
-  // taller than the view (BC-38): read from the top, not chased to its end.
-  // Once per turn — ↓ or End during it means they want the end. Re-armed
-  // when a turn starts, a queued one included.
-  const parkable = useRef(true);
-  useEffect(() => {
-    parkable.current = true;
-  }, [startedAt, browseId]);
-  useLayoutEffect(() => {
-    const scroller = scrollRef.current;
-    const reply = scroller?.querySelector<HTMLElement>('[data-reply="live"]');
-    if (!streaming || !parkable.current || !scroller || !reply) return;
-    const top = parkAt({
-      following,
-      replyTop: reply.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop,
-      replyHeight: reply.offsetHeight,
-      viewHeight: scroller.clientHeight,
-    });
-    if (top === null) return;
-    parkable.current = false;
-    park(top);
-  }, [liveText, activity, streaming, following]);
-  const jumpToEnd = () => {
-    parkable.current = false;
-    jump();
-  };
 
   // A seed that waits for the user (`💬` on a list item, a picked element, an
   // Ask) arrives as chips for its context and MERGES any text into the draft
@@ -440,17 +393,17 @@ export const BrowserChat = memo(function BrowserChat({
 
   // Stable, so a settled message sits out every render that isn't about it:
   // a stream delta re-renders the live reply, never the transcript.
-  const resendRef = useRef((body: string) => { jumpToEnd(); send(body); });
-  resendRef.current = (body: string) => { jumpToEnd(); send(body); };
+  const resendRef = useRef((body: string) => { stick(); send(body); });
+  resendRef.current = (body: string) => { stick(); send(body); };
   const resend = useCallback((body: string) => resendRef.current(body), []);
 
   /** One send from the composer: its chips and its text, as one message. */
   function sendDraft() {
     const text = composeTurn(chips, draft);
     if (!text) return;
-    // Sending jumps to the bottom to see the message and the reply begin;
-    // from there the scroll rule takes over.
-    jumpToEnd();
+    // Sending goes to the message and the reply's start. Queued behind a reply
+    // still running, it leaves that reply where it is being read.
+    stick();
     send(text);
     setDraft("");
     setChips(() => []);
@@ -544,7 +497,7 @@ export const BrowserChat = memo(function BrowserChat({
           setTray(null);
         } else if (e.key === "End" && !typingIn(e.target)) {
           e.preventDefault();
-          jumpToEnd();
+          jump();
         }
       }}
     >
@@ -587,14 +540,13 @@ export const BrowserChat = memo(function BrowserChat({
 
       <div
         ref={scrollRef}
-        onScroll={onScroll}
         // The end spacer keeps the status rail's pills clear of the newest
         // line: the rail overlays the thread rather than shrinking it.
         className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden rl-thin-scroll-y flex flex-col gap-2.5 px-3 pt-3 rl-thread-clearance"
         data-browser-chat-messages
       >
         {!loaded ? null : messages.length === 0 && status === "idle" ? (
-          <EmptyChat onSend={(text) => { jumpToEnd(); send(text); }} onMission={onResearch} />
+          <EmptyChat onSend={(text) => { stick(); send(text); }} onMission={onResearch} />
         ) : (
           messages.map((m) => (
             <MessageBubble
@@ -636,9 +588,9 @@ export const BrowserChat = memo(function BrowserChat({
       </div>
 
       <StatusRail
-        following={following}
+        away={away}
         newCount={newCount}
-        onJump={jumpToEnd}
+        onJump={jump}
         queue={queue.map((row) => ({ id: row.id, text: queuedText(row.body) }))}
         onUnqueue={unqueueToDraft}
         tasks={tasks}

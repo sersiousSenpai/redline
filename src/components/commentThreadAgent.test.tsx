@@ -482,8 +482,8 @@ describe("report and chat views", () => {
     // Compact: the chat scrolls inside its own 320px box.
     await act(async () => clickWith("⤡"));
     const list = host.querySelector<HTMLElement>(".rl-chat-list")!;
-    let top = 0;
-    Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => 1000 });
+    let top = 0, height = 1000;
+    Object.defineProperty(list, "scrollHeight", { configurable: true, get: () => height });
     Object.defineProperty(list, "clientHeight", { configurable: true, get: () => 300 });
     Object.defineProperty(list, "scrollTop", { configurable: true, get: () => top, set: (v: number) => { top = v; } });
     const land = (id: string) =>
@@ -495,11 +495,12 @@ describe("report and chat views", () => {
     await land("m-r1");
     expect(top).toBe(100);
 
-    // Back at the bottom: the next one is followed.
+    // Back at the bottom: the next one is followed, to where 300px shows its end.
     top = 700;
     await act(async () => list.dispatchEvent(new Event("scroll")));
+    height = 1200;
     await land("m-r2");
-    expect(top).toBe(1000);
+    expect(top).toBe(900);
   });
 
   it("offers Retry when the first reply fails, and re-asks the comment", async () => {
@@ -522,8 +523,9 @@ describe("report and chat views", () => {
   });
 
   it("keeps the reply box in view as a reply streams, unless the reviewer scrolled it away", async () => {
-    // The enlarged thread scrolls with the comment pane, so whether the box
-    // is on screen is the observer's call.
+    // Compact, the chat scrolls in its own box and the pane keeps the reply
+    // box in view under it, so whether it is on screen is the observer's
+    // call. Enlarged, the pane itself follows (useStickToBottom, nested).
     let report: ((entries: { isIntersecting: boolean }[]) => void) | null = null;
     vi.stubGlobal("IntersectionObserver", class {
       constructor(callback: typeof report) { report = callback; }
@@ -536,8 +538,10 @@ describe("report and chat views", () => {
     try {
       await mount(null);
       await act(async () => clickWith("Chat"));
+      await act(async () => clickWith("⤡"));
       await flush();
       const ta = host.querySelector("textarea")!;
+      await act(async () => ta.focus());
       await act(async () => type(ta, "Why there?"));
       await act(async () => ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
       // Typing ahead: the caret stays in the box through the reply.

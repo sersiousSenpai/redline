@@ -36,15 +36,14 @@
 
 import { invoke } from "@tauri-apps/api/core";
 import { fileExists, openFileLink } from "../../lib/fileLinks";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode, Fragment } from "react";
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, type ReactNode, Fragment } from "react";
 import { ArrowRight, Check, ChevronDown, FilePenLine, Hammer, X } from "lucide-react";
 import { MarkdownView } from "../MarkdownView";
 import { answerAsk, convoExpect, convoPage, convoQueue, convoSteer, convoSubscribe, convoUnqueue, convoUnsubscribe, interruptTerminal, ptyKeys, ptyScreenTail, ptySubmit } from "./convo/api";
 import { keysFor, parsePermissionPrompt, parseProceedPrompt, type PermissionPrompt, type ProceedPrompt } from "./convo/proceedPrompt";
 import { questionsToRelease } from "./askRelease";
-import type { ConvoAsk, ConvoAskOutcome, ConvoMode } from "./convo/types";
+import type { ConvoAsk, ConvoAskOutcome, ConvoEvent, ConvoMode } from "./convo/types";
 import {
-  MAX_ROWS,
   convoReducer,
   convoView,
   initialConvoState,
@@ -83,6 +82,8 @@ import type { TermState } from "../../lib/termState";
 import { AskCard, PermissionPromptCard, ProceedCard, StoppedCard, TerminalAskCard } from "./AskCard";
 import { setTerminalAsking } from "../../lib/openAsks";
 import { SessionComposer } from "./SessionComposer";
+import { useConversationScroll } from "./useConversationScroll";
+import { JumpToLatest } from "../JumpToLatest";
 import { WorkDrawer } from "./WorkDrawer";
 import { ActivityPanel } from "./ActivityPanel";
 import "./conversation.css";
@@ -182,11 +183,6 @@ export interface SessionConversationProps {
  *  session, across remounts, so the reader's own toggle wins after that. */
 const terminalShown = new Set<string>();
 
-/** How close to the top, in px, scrolling asks for the page before. */
-const PAGE_AT = 160;
-/** How close to the bottom still counts as following the live end. */
-const STICK_WITHIN = 48;
-
 function SessionConversation(props: SessionConversationProps) {
   const { terminalId, layout, onShowTerminal } = props;
   const [state, dispatch] = useReducer(convoReducer, undefined, initialConvoState);
@@ -267,18 +263,15 @@ function SessionConversation(props: SessionConversationProps) {
     onShowTerminal();
   }, [terminalOnly, terminalId, boundSession, onShowTerminal]);
 
-  // ── Scrolling: follow the live end, page at the top ──
-  const scroller = useRef<HTMLDivElement>(null);
-  const atBottom = useRef(true);
-  /** A page in flight: the height before it, and the oldest row it pages
-   *  back from — the anchor moves only once that row is no longer oldest. */
-  const paging = useRef<{ height: number; oldest: string } | null>(null);
+  // ── Scrolling: follow a new turn from its start, page at the top ──
+  /** A page in flight: the oldest row it pages back from. */
+  const paging = useRef<string | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const oldestKey = view.oldest ? `${view.oldest.epoch}:${view.oldest.offset}` : "";
+  if (paging.current !== oldestKey) paging.current = null;
   const pageOlder = useCallback(() => {
-    const el = scroller.current;
-    if (!terminalId || !view.hasOlder || !view.oldest || paging.current || !el) return;
-    paging.current = { height: el.scrollHeight, oldest: oldestKey };
+    if (!terminalId || !view.hasOlder || !view.oldest || paging.current) return;
+    paging.current = oldestKey;
     setLoadingOlder(true);
     convoPage(terminalId, view.oldest.epoch, view.oldest.offset).then(
       (page) => {
@@ -290,25 +283,13 @@ function SessionConversation(props: SessionConversationProps) {
       },
     ).finally(() => setLoadingOlder(false));
   }, [terminalId, view.hasOlder, view.oldest, oldestKey]);
-  const onScroll = () => {
-    const el = scroller.current;
-    if (!el) return;
-    const bottom = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_WITHIN;
-    if (bottom && !atBottom.current && state.limit > MAX_ROWS) dispatch({ type: "trim" });
-    atBottom.current = bottom;
-    if (el.scrollTop < PAGE_AT) pageOlder();
-  };
-  useLayoutEffect(() => {
-    const el = scroller.current;
-    if (!el) return;
-    if (paging.current) {
-      // Older rows landed above: keep what the reader was looking at still.
-      if (paging.current.oldest !== oldestKey) {
-        el.scrollTop += el.scrollHeight - paging.current.height;
-        paging.current = null;
-      }
-    } else if (atBottom.current) el.scrollTop = el.scrollHeight;
+  const { ref: scroller, stick, jump, away } = useConversationScroll({
+    turn: useTurnCount(state.events, view.blocks),
+    live: view.activeTurn !== null,
+    onTop: pageOlder,
   });
+  // Reading above the live end, nothing may fall off under the reader.
+  useEffect(() => dispatch({ type: away ? "widen" : "trim" }), [away]);
 
   // ── Sending ──
   const readiness = composerReadiness({
@@ -415,6 +396,7 @@ function SessionConversation(props: SessionConversationProps) {
   );
 
   const onSend = (text: string) => {
+    stick();
     const nonce = newNonce();
     if (reviewHeld) {
       setQueue((q) => enqueueSend(q, { id: nonce, text, at: Date.now() }));
@@ -720,7 +702,7 @@ function SessionConversation(props: SessionConversationProps) {
         { earlier, stop },
       )}
       {strips}
-      <div ref={scroller} className="rl-convo-scroll rl-thin-scroll-y" onScroll={onScroll}>
+      <div ref={scroller} className="rl-convo-scroll rl-thin-scroll-y">
         <div className="rl-convo-list" role="log" aria-live="polite" aria-relevant="additions">
           {view.hasOlder && (
             <div className="rl-convo-older">
@@ -811,6 +793,8 @@ function SessionConversation(props: SessionConversationProps) {
           {!activeId && tail}
         </div>
       </div>
+      {/* A question at the end of the turn stops it until it is answered. */}
+      <JumpToLatest show={away} onJump={jump} {...(tail ? { label: `${harnessName} is waiting on you`, asking: true } : null)} />
       {!terminalOnly && (
         <div className="rl-convo-dock">
           {startupMessage && <p className="rl-convo-readiness" role="status">{startupMessage} <button type="button" onClick={onShowTerminal}>Open CLI</button></p>}
@@ -931,6 +915,31 @@ interface BlockProps {
   onShowTerminal: () => void;
 }
 
+/** Counts the turns that begin while this is open. A turn's id is its first
+ *  row's, which moves as a long run loses its oldest rows and as an earlier
+ *  page brings them back; a new turn is one that begins after everything
+ *  already held. Null until there is one. */
+function useTurnCount(events: readonly ConvoEvent[], blocks: readonly Block[]): number | null {
+  const seen = useRef<{ events: readonly ConvoEvent[]; last: string | null; turn: number | null }>({ events: [], last: null, turn: null });
+  const s = seen.current;
+  if (s.events !== events) {
+    s.events = events;
+    let first: string | null = null;
+    for (let i = blocks.length - 1; i >= 0 && !first; i--) {
+      const block = blocks[i];
+      if (block.kind === "turn") first = block.turn.id.slice("turn:".length);
+    }
+    if (!first) s.turn = null;
+    else {
+      let i = events.length - 1;
+      while (i >= 0 && events[i].id !== first && events[i].id !== s.last) i--;
+      if (s.turn === null || events[i]?.id !== s.last) s.turn = (s.turn ?? 0) + 1;
+    }
+    s.last = events[events.length - 1]?.id ?? null;
+  }
+  return s.turn;
+}
+
 /** One block. Memoized on the block object: the reducer hands back the same
  *  turn for a turn nothing new arrived in, so a live batch re-renders only
  *  the turn it touched. */
@@ -1042,7 +1051,7 @@ function Items({ items, ended, projectPath }: { items: TurnItem[]; ended: boolea
     flush();
     if (item.kind === "prose")
       out.push(
-        <div key={item.id} className="rl-convo-prose">
+        <div key={item.id} data-row={item.id} className="rl-convo-prose">
           <MarkdownView body={item.text} room rich />
         </div>,
       );
@@ -1062,7 +1071,7 @@ function ToolRows({ rows }: { rows: ToolRow[] }) {
   return (
     <div className="rl-convo-tools">
       {rows.map((row) => (
-        <div key={row.id} className="rl-convo-tool" data-status={row.status} title={row.more ? row.steps.join("\n") : undefined}>
+        <div key={row.id} data-row={row.id} className="rl-convo-tool" data-status={row.status} title={row.more ? row.steps.join("\n") : undefined}>
           {row.status === "done" ? (
             <Check size={13} aria-hidden className="rl-convo-ok" />
           ) : (
@@ -1134,7 +1143,7 @@ function sameProceed(prev: ProceedPrompt | null, next: ProceedPrompt | null): Pr
 function Bubble({ bubble, queued = false, onShowTerminal, onRetry }: { bubble: UserBubble; queued?: boolean; onShowTerminal: () => void; onRetry?: () => void }) {
   const undelivered = bubble.delivery === "undelivered" && !queued;
   return (
-    <div className="rl-convo-bubble-wrap" data-delivery={queued ? "queued" : bubble.delivery}>
+    <div className="rl-convo-bubble-wrap" data-row={bubble.id} data-delivery={queued ? "queued" : bubble.delivery}>
       <div className="rl-convo-bubble">{bubble.text}</div>
       {queued && <div className="rl-convo-bubble-note">Queued</div>}
       {undelivered && (
