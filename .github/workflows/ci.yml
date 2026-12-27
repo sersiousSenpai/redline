@@ -1,6 +1,6 @@
 # CI — every pull request and every push to main. Three independent gates:
 #
-#   rust      — the full cargo test suite on macos-14 (goldens, route-drift,
+#   rust      — the full cargo test suite on macos-15 (goldens, route-drift,
 #               perf-guard and size-guard source invariants all live there,
 #               plus the extension crates via default-members).
 #               The frontend is built first: tauri's context codegen resolves
@@ -30,7 +30,7 @@ permissions:
 
 jobs:
   rust:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +43,7 @@ jobs:
         with:
           workspaces: src-tauri
       # whisper.cpp compiles from source via cmake (not part of the Xcode
-      # CLT). macos-14 images ship cmake today; the guard keeps us honest if
+      # CLT). macos-15 images ship cmake today; the guard keeps us honest if
       # the image ever drops it.
       - name: Ensure cmake
         run: command -v cmake >/dev/null || brew install cmake

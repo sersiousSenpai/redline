@@ -734,7 +734,7 @@ every **increase** must be a deliberate, reviewed diff of the JSON — never
 silent drift.
 
 **Where the guards run** (`.github/workflows/`): `ci.yml` gates every PR and
-main push — the full cargo suite on macos-14 (the `size_guard.rs` source
+main push — the full cargo suite on macos-15 (the `size_guard.rs` source
 invariants run there), tsc + vite build + vitest on ubuntu (ditto
 `sizeGuard.test.ts`), and `cargo deny check licenses` against
 `src-tauri/deny.toml`. `size.yml` checks the byte budgets on main pushes +

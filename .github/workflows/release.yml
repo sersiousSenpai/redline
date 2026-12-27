@@ -41,7 +41,7 @@ jobs:
       matrix:
         include:
           - target: aarch64-apple-darwin
-            runner: macos-14
+            runner: macos-15
           # Last Intel runner image GitHub offers (macos-13 is retired).
           - target: x86_64-apple-darwin
             runner: macos-15-intel
