@@ -4,17 +4,18 @@
 // The browser's own tab strip, down the pane's left edge. Icon-only (40 px)
 // by default: "Show tab titles", New tab, then a 28 px button per page with
 // its favicon, the one status vocabulary in its corner (working = the shared
-// Spinner, suspended = muted, idle = nothing) and its tile number while
-// pages are tiled; Recently closed sits at the foot. Showing titles widens
-// it to a resizable list with In order / Organized.
+// Spinner, suspended = muted, idle = nothing), a speaker while it plays (a
+// click mutes it) and its tile number while pages are tiled; Recently closed
+// sits at the foot. Showing titles widens it to a resizable list with In
+// order / Organized.
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type CSSProperties } from "react";
-import { ChevronDown, ChevronsLeft, ChevronsRight, Globe, History, Plus, Sparkles, X } from "lucide-react";
+import { ChevronDown, ChevronsLeft, ChevronsRight, Globe, History, Plus, Sparkles, Volume2, VolumeX, X } from "lucide-react";
 import { beginResizeSession, endResizeSession } from "../lib/resizeSession";
 import { Spinner } from "./Spinner";
 import { BrowserMenuItem, BrowserPopover } from "./BrowserSurfaces";
 import type { TilePage } from "./BrowserTileStage";
 import type { TabGroup } from "../lib/tabGroups";
-import type { ClosedPage } from "../lib/browserNewTab";
+import { closedTogether, type ClosedPage } from "../lib/browserNewTab";
 import { groupByOwner } from "../lib/browserOwner";
 
 /** The icon-only strip's width, and the default. */
@@ -28,6 +29,9 @@ function storedWidth(): number {
   if (!n || n <= 48) return RAIL_ICON_WIDTH;
   return Math.max(RAIL_MIN, Math.min(RAIL_MAX, n));
 }
+
+/** What `browser_sound` says of a page that plays, or that was muted. */
+export interface PageSound { playing: boolean; muted: boolean }
 
 interface Props {
   tabs: TilePage[]; activeId: string;
@@ -45,8 +49,10 @@ interface Props {
   suspended?: ReadonlySet<string>;
   /** Pages that could not load, by tab id: they need you. */
   failed?: Readonly<Record<string, string>>;
-  /** Pages closed in this pane, newest first, and how one comes back. */
-  closed?: readonly ClosedPage[]; onReopen?: (page: ClosedPage) => void;
+  /** Pages making sound or muted, by native view label. */
+  sounds?: Readonly<Record<string, PageSound>>; onMute?: (id: string, muted: boolean) => void;
+  /** Pages closed in this pane, newest first, and how they come back. */
+  closed?: readonly ClosedPage[]; onReopen?: (page: ClosedPage, ...more: ClosedPage[]) => void;
   groups: TabGroup[]; organized: boolean; organizing: boolean; onMode: (value: boolean) => void;
   onOrganize: () => void; onToggleGroup: (id: string) => void;
 }
@@ -70,9 +76,9 @@ export default function BrowserTabRail(props: Props) {
     const acting = !!props.acting?.has(tab.id), working = acting || (!failed && !!props.loading?.has(tab.id));
     const needs = !acting && failed;
     const suspended = !working && !needs && !!props.suspended?.has(tab.id);
-    const badge = props.tileBadges?.[tab.browseId];
+    const badge = props.tileBadges?.[tab.browseId], sound = props.sounds?.[`browser-${tab.id}`];
     const title = tab.title || "New tab";
-    return <div key={tab.id} ref={node => { if (node) tabNodes.current.set(tab.id, node); else tabNodes.current.delete(tab.id); }} role="tab" aria-label={`${title}${acting ? " — the agent is acting on this page" : props.failed?.[tab.id] ? " — this page could not load" : ""}`} aria-selected={tab.id === props.activeId} tabIndex={tab.id === props.activeId ? 0 : -1} data-tab-id={tab.id} className="rb-tab" data-tile-hover={props.hoveredTileTab === tab.browseId || undefined} data-agent-acting={acting || undefined}
+    return <div key={tab.id} ref={node => { if (node) tabNodes.current.set(tab.id, node); else tabNodes.current.delete(tab.id); }} role="tab" aria-label={`${title}${acting ? " — the agent is acting on this page" : props.failed?.[tab.id] ? " — this page could not load" : ""}${sound ? sound.muted ? " — muted" : " — playing sound" : ""}`} aria-selected={tab.id === props.activeId} tabIndex={tab.id === props.activeId ? 0 : -1} data-tab-id={tab.id} className="rb-tab" data-tile-hover={props.hoveredTileTab === tab.browseId || undefined} data-agent-acting={acting || undefined}
       data-status={working ? "working" : needs ? "needs" : suspended ? "suspended" : undefined}
       title={`${index + 1} · ${title}\n${tab.url}`} onPointerEnter={() => props.onHoverTile?.(tab.browseId)} onPointerLeave={() => props.onHoverTile?.(null)}
       onClick={event => { event.currentTarget.focus({ preventScroll: true }); props.onSelect(tab.id); }}
@@ -83,6 +89,7 @@ export default function BrowserTabRail(props: Props) {
       {working && <Spinner size={10} className="rb-tab-status"/>}
       {needs && <i className="rb-needs-dot rb-tab-status" aria-hidden/>}
       <span className="rb-tab-title">{title}</span>
+      {sound && <button type="button" className="rb-tab-sound" tabIndex={tab.id === props.activeId ? 0 : -1} aria-label={`${sound.muted ? "Unmute" : "Mute"} ${title}`} title={sound.muted ? "Unmute page" : "Mute page"} onClick={event => { event.stopPropagation(); props.onMute?.(tab.id, !sound.muted); }}>{sound.muted ? <VolumeX size={12}/> : <Volume2 size={12}/>}</button>}
       {badge && <span className="rb-tile-badge" aria-label={`Tile ${badge}`}>{badge}</span>}
       {<button type="button" className="rb-tab-close" tabIndex={tab.id === props.activeId ? 0 : -1} aria-label={`Close ${tab.title || "tab"}`} onClick={event => { event.stopPropagation(); closeTab(tab.id); }}><X size={12}/></button>}
     </div>;
@@ -96,7 +103,7 @@ export default function BrowserTabRail(props: Props) {
     ? props.groups.map(group => <section key={group.id} data-tab-group={group.id}><button className="rb-group-title" aria-expanded={!group.collapsed} onClick={() => props.onToggleGroup(group.id)}><ChevronDown size={12}/>{group.name}<span>{group.browseIds.length}</span></button>{!group.collapsed && group.browseIds.map(id => props.tabs.findIndex(tab => tab.browseId === id)).filter(i => i >= 0).map(i => renderTab(props.tabs[i], i))}</section>)
     : owned ? [byOwner("This session", "here", owned.here), byOwner("Other sessions", "others", owned.others)]
     : props.tabs.map(renderTab);
-  const closed = props.closed ?? [];
+  const closed = props.closed ?? [], together = closedTogether(closed);
   return <aside ref={rail} className="rb-tab-rail" data-collapsed={collapsed || undefined} aria-label="Browser tabs" style={{ "--browser-rail-width": `${width}px` } as CSSProperties}>
     <div className="rb-rail-heading">
       <button type="button" className="rb-icon-button" aria-label={collapsed ? "Show tab titles" : "Hide tab titles"} title={collapsed ? "Show tab titles" : "Hide tab titles"} onClick={() => resize(collapsed ? RAIL_TITLES : RAIL_ICON_WIDTH)}>{collapsed ? <ChevronsRight size={16}/> : <ChevronsLeft size={16}/>}</button>
@@ -115,6 +122,7 @@ export default function BrowserTabRail(props: Props) {
       <button ref={closedButton} type="button" className="rb-icon-button" aria-label="Recently closed" title={closed.length ? `Recently closed · ${closed.length}` : "Nothing closed yet"} aria-haspopup="menu" aria-expanded={closedOpen} disabled={!closed.length} onClick={() => setClosedOpen(open => !open)}><History size={16}/>{!collapsed && <span>Recently closed</span>}</button>
     </div>
     {closedOpen && closed.length > 0 && <BrowserPopover anchor={closedButton} title="Recently closed" onClose={() => setClosedOpen(false)}>
+      {together.length > 0 && <><BrowserMenuItem icon={<History size={16}/>} onClick={() => { setClosedOpen(false); props.onReopen?.(...together as [ClosedPage]); }}>Reopen all {together.length} pages</BrowserMenuItem><div className="rb-menu-rule"/></>}
       {closed.map(page => <BrowserMenuItem key={page.url} icon={<Globe size={16}/>} onClick={() => { setClosedOpen(false); props.onReopen?.(page); }}>{page.title || page.url}</BrowserMenuItem>)}
     </BrowserPopover>}
     <div role="separator" aria-label="Resize tab rail" aria-orientation="vertical" aria-valuenow={width} aria-valuemin={RAIL_ICON_WIDTH} aria-valuemax={RAIL_MAX} tabIndex={0} className="rb-rail-resize"

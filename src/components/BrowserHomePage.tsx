@@ -13,7 +13,7 @@ import { listen } from "@tauri-apps/api/event";
 import { ArrowRight, Brain, Folder, Globe, History, ListTodo, Sparkles, Target } from "lucide-react";
 import { candidateTabs, type CandidateTab } from "../lib/doorRecents";
 import { buildBrowserHome, type BrowserHomeFeed } from "../lib/browserHome";
-import { denylistCount, hostOf, newTabKicker, pickBackUp, readingBySubject, shortAge, type ClosedPage } from "../lib/browserNewTab";
+import { denylistCount, hostOf, newTabKicker, pickBackUp, readingBySubject, shortAge, closedTogether, type ClosedPage } from "../lib/browserNewTab";
 import type { DevServerScan, RunningServer } from "../types";
 import { Spinner } from "./Spinner";
 import type { TilePage } from "./BrowserTileStage";
@@ -40,8 +40,8 @@ export interface BrowserHomePageProps {
   onMission: (id: string) => void;
   /** Opens Memory; the page's Memory links are plain text without it. */
   onOpenMemory?: () => void;
-  /** Brings a recently closed page back (and forgets it as closed). */
-  onReopenClosed?: (page: ClosedPage) => void;
+  /** Brings recently closed pages back (and forgets them as closed). */
+  onReopenClosed?: (page: ClosedPage, ...more: ClosedPage[]) => void;
   /** Pages that need you (could not load): the kicker's "· N need you". */
   needYou?: number;
   /** The omnibox takes the caret on mount (a tab just opened as new). */
@@ -51,7 +51,7 @@ export interface BrowserHomePageProps {
 }
 
 export default function BrowserHomePage(props: BrowserHomePageProps) {
-  const { page, tabs, acting, closed = [], onOpenMemory } = props;
+  const { page, tabs, acting, closed = [], onOpenMemory } = props, together = closedTogether(closed);
   const [feed, setFeed] = useState(empty), [candidates, setCandidates] = useState<CandidateTab[]>([]);
   const [servers, setServers] = useState<RunningServer[]>([]), [denied, setDenied] = useState(0);
   const [error, setError] = useState(""), [text, setText] = useState(""), [closedOpen, setClosedOpen] = useState(false);
@@ -146,6 +146,7 @@ export default function BrowserHomePage(props: BrowserHomePageProps) {
             ? <Row key={row.key} icon={<PageIcon favicon={row.favicon}/>} title={row.title} detail={row.detail} age={shortAge(row.at, now)} onClick={() => props.onSelectTab(row.tabId)} hint={row.url}/>
             : <Row key={row.key} icon={<ListTodo size={13} aria-hidden/>} title={row.title} detail={row.detail} onClick={() => props.onOpen(row.url)} hint={row.url}/>)}
           {closed.length > 0 && <Row icon={<History size={13} aria-hidden/>} muted title={`Recently closed · ${closed.length}`} expanded={closedOpen} onClick={() => setClosedOpen((v) => !v)}/>}
+          {closedOpen && together.length > 0 && <Row nested icon={<History size={13} aria-hidden/>} title={`Reopen all ${together.length} pages`} onClick={() => props.onReopenClosed?.(...together as [ClosedPage])}/>}
           {closedOpen && closed.map((item) => <Row key={`closed:${item.url}`} nested icon={<PageIcon/>} title={item.title || hostOf(item.url)} detail={hostOf(item.url)} age={shortAge(item.at, now)} onClick={() => props.onReopenClosed ? props.onReopenClosed(item) : props.onOpen(item.url)} hint={item.url}/>)}
           {loaded && !picks.length && !closed.length && <p className="rb-nt-empty">Pages you open here stay in reach while you work.</p>}
         </section>

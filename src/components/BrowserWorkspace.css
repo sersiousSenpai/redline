@@ -159,6 +159,11 @@
 .rb-tab-rail[data-collapsed] .rb-tab-close svg { width:9px; height:9px; }
 .rb-tab-rail[data-collapsed] .rb-tab:hover .rb-tab-close, .rb-tab-rail[data-collapsed] .rb-tab:focus-within .rb-tab-close, .rb-tab-rail[data-collapsed] .rb-tab-close:focus-visible { opacity:1; }
 .rb-tab-rail[data-collapsed] .rb-tab:hover .rb-tab-status { opacity:0; }
+/* A page making sound: the speaker mutes it, and stays while it is muted. */
+.rb-tab-sound { display:grid; place-items:center; flex:none; width:20px; height:20px; padding:0; border:0; border-radius:4px; background:none; color:var(--color-ink-muted); cursor:pointer; }
+.rb-tab-sound:hover, .rb-tab-sound:focus-visible { background:var(--color-fill-2,var(--color-anchor-bg)); color:var(--color-ink); }
+.rb-tab-rail[data-collapsed] .rb-tab-sound { position:absolute; left:-5px; bottom:-2px; width:15px; height:15px; border-radius:50%; background:var(--color-bg-elevated); box-shadow:0 0 0 1px var(--color-rule-strong); }
+.rb-tab-rail[data-collapsed] .rb-tab-sound svg { width:10px; height:10px; }
 .rb-tab-rail[data-collapsed] .rb-tile-badge { position:absolute; right:-3px; bottom:-3px; min-width:13px; height:13px; border-radius:4px; font-size:9px; box-shadow:0 0 0 1px var(--color-canvas,var(--color-bg)); }
 .rb-favicon { width:16px; height:16px; flex:none; object-fit:contain; }
 /* The one status vocabulary: working (the agent acting, a page loading) is

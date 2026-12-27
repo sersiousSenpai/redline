@@ -16,6 +16,7 @@ mod browse_organize;
 mod browser_home;
 mod browser_actions;
 mod browser_events;
+mod browser_media;
 mod browser_frame;
 #[cfg(target_os = "macos")]
 mod browser_popup;
@@ -3997,6 +3998,7 @@ fn configure_browser_tab(app: &AppHandle, label: &str, css: &str, website: &str,
     browser_enable_gestures(app.clone(), label.to_owned())?;
     browser_enable_autoresize(app.clone(), label.to_owned(), Some(false))?;
     browser_overlay::attach_current(app, label)?;
+    browser_media::restore_mute(&view);
     #[cfg(target_os = "macos")] {
         browser_events::install(app.clone(), &view)?;
         install_user_scripts(&view, css, selection_actions)?;
@@ -6260,6 +6262,13 @@ async fn browser_can_suspend(app: AppHandle, label: String) -> Result<bool, Stri
             return Ok(false);
         }
     }
+    // A page making sound stays live, whatever makes it: the probe below sees
+    // only the page's own players, never one embedded in a frame.
+    if let Some(wv) = app.get_webview(&label) {
+        if browser_media::is_playing(wv).await {
+            return Ok(false);
+        }
+    }
     // A tab actively playing audio/video, mid-edit, or showing a PDF stays live.
     if app.get_webview(&label).is_some() {
         let probe = "(function(){try{return document.contentType==='application/pdf'||(document.activeElement&&document.activeElement.matches('input,textarea,[contenteditable]'))||[].slice.call(document.querySelectorAll('video,audio')).some(function(m){return !m.paused && !m.ended && m.currentTime>0;})?\"1\":\"0\";}catch(e){return \"0\";}})()";
@@ -6318,7 +6327,7 @@ async fn browser_suspend(app: AppHandle, label: String) -> Result<(), String> {
     // Stop in-page media, then destroy the webview (same teardown as a close).
     if browser_workspace::protected(&label) { return Err("Page became visible while suspending".into()); }
     if let Some(wv) = app.get_webview(&label) {
-        let _ = wv.eval(STOP_MEDIA_JS);
+        browser_media::stop(&wv);
         wv.close().map_err(|e| e.to_string())?;
         let _ = app.emit("browser-tab-suspended", serde_json::json!({ "label": label }));
     }
@@ -8769,23 +8778,15 @@ fn browser_eval(app: AppHandle, label: String, script: String) -> Result<(), Str
     wv.eval(&script).map_err(|e| e.to_string())
 }
 
-/// JS that hard-stops every audio/video element in the page: pause it, mute it,
-/// detach its source, and reload so the decoder/network session is torn down.
-/// WKWebView keeps a media session alive after a plain `close()` — a YouTube
-/// video keeps playing in the background with no visible tab — so we run this
-/// before destroying the webview.
-const STOP_MEDIA_JS: &str = "(function(){try{document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();m.muted=true;m.removeAttribute('src');m.srcObject=null;m.load();}catch(e){}});}catch(e){}})()";
-
-/// Stop in-page media and destroy a browser tab's webview. Closing a tab or the
-/// whole browser pane must silence its audio; a bare `close()` doesn't reliably
-/// reclaim WKWebView's media session, so we pause/detach all media first, then
-/// close. The eval and close both dispatch to the UI thread in order, and either
-/// path (JS pauses media, or close destroys the view) ends playback — so they
-/// back each other up. Idempotent: a missing webview is a no-op success.
+/// Stop a page's sound and destroy its webview. Closing a tab or the whole
+/// browser must silence it, and a bare `close()` doesn't reliably reclaim
+/// WKWebView's media session (`browser_media::stop`). Both dispatch to the UI
+/// thread in order. Idempotent: a missing webview is a no-op success.
 #[tauri::command]
 fn browser_close(app: AppHandle, label: String) -> Result<(), String> {
+    browser_media::forget(&label);
     if let Some(wv) = app.get_webview(&label) {
-        let _ = wv.eval(STOP_MEDIA_JS);
+        browser_media::stop(&wv);
         wv.close().map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -11619,6 +11620,9 @@ pub fn run() {
             browser_events::browser_inspect,
             browser_events::pointer_pressed,
             browser_events::browser_set_appearance,
+            browser_media::browser_sound,
+            browser_media::browser_set_muted,
+            browser_media::browser_pause,
             browser_overlay::browser_overlay_regions,
             browser_workspace::browser_protect_tabs,
             browser_workspace::browser_workspace_read,

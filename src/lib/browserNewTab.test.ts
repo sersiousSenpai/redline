@@ -2,7 +2,7 @@
 // Copyright 2026 Yusuf Al-Bazian
 import { describe, expect, it } from "vitest";
 import {
-  agentSearchTurn, CLOSED_PAGES_CAP, dateSpan, denylistCount, newTabKicker, pickBackUp, readingBySubject,
+  agentSearchTurn, CLOSED_PAGES_CAP, closedTogether, dateSpan, denylistCount, newTabKicker, pickBackUp, readingBySubject,
   rememberClosed, searchAddress, shortAge,
 } from "./browserNewTab";
 import { SEARCH_URL } from "./omnibox";
@@ -102,6 +102,15 @@ describe("the omnibox's verbs and the closed list", () => {
     expect(list).toHaveLength(CLOSED_PAGES_CAP);
     expect(list[0]).toEqual({ url: "https://p11.test", title: "P11 again", at: 99 });
     expect(list.filter((p) => p.url === "https://p11.test")).toHaveLength(1);
+    expect(closedTogether(list)).toEqual([]);
+  });
+  it("keeps every page closed together, in strip order, and knows them as one close", () => {
+    const pages = Array.from({ length: CLOSED_PAGES_CAP + 5 }, (_, i) => ({ url: `https://p${i}.test`, title: `P${i}`, at: 7, browseId: `b${i}` }));
+    const file = { url: "file:///notes/a.html", title: "a", at: 7 };
+    const list = rememberClosed([{ url: "https://p1.test", title: "old", at: 1 }], ...pages, file, { url: "redline:newtab", title: "New tab", at: 7 });
+    expect(list).toEqual([...pages, file]);
+    expect(closedTogether(list)).toEqual(list);
+    expect(closedTogether([])).toEqual([]);
   });
   it("counts never-capture domains, skipping comments and blanks", () => {
     expect(denylistCount("# one per line\nmail.google.com\n\n bank.test \n")).toBe(2);

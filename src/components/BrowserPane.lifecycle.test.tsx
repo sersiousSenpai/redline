@@ -37,6 +37,9 @@ import { BrowserPane } from "./BrowserPane";
 import { Webview as MockWebview } from "@tauri-apps/api/webview";
 import { __resetResizeSession, beginResizeSession, endResizeSession } from "../lib/resizeSession";
 import { PANE_PRESS_EVENT, RELEASE_EVENT } from "../lib/pressRelease";
+import { createWorkbenchStore } from "../workbench/store";
+import { emptyWorkbench } from "../workbench/model";
+import { reduce } from "../workbench/reducer";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, dock: HTMLDivElement, root: Root;
@@ -778,13 +781,29 @@ describe("mosaics", () => {
     expect(stageSections()).toHaveLength(9);
   });
 
-  it("sends pages that were left open back to their saved addresses when the mosaic reopens", async () => {
+  it("closes a mosaic's pages with it, except one an agent is acting on, and opens it again at the saved addresses", async () => {
+    await mount();
+    await openFromMenu();
+    for (let i = 0; i < 4; i++) await settle();
+    await event("browser-action", { label: "browser-t-news3", kind: "click", tab: 3, status: "running", turns: ["news3"] });
+    mocks.invoke.mockClear();
+    await act(async () => (host.querySelector('[aria-label="Close Stock News"]') as HTMLButtonElement).click());
+    await settle();
+    expect(liveMosaicViews()).toEqual(["browser-t-news3"]);
+    expect(mocks.invoke).toHaveBeenCalledWith("browser_pause", { label: "browser-t-news3" });
+    await openFromMenu();
+    for (let i = 0; i < 4; i++) await settle();
+    const created = () => mocks.invoke.mock.calls.filter(([command]) => command === "browser_create_tab").map(([, args]) => args.url);
+    expect(created()).toEqual(expect.arrayContaining(cells.map((cell) => cell.url)));
+    // Only the page that was still open has somewhere to go back from.
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "browser_navigate").map(([, args]) => args.label)).toEqual(["browser-t-news3"]);
+  });
+
+  it("sends its pages back to their saved addresses when the open mosaic is opened again", async () => {
     await mount();
     await openFromMenu();
     for (let i = 0; i < 4; i++) await settle();
     expect(mocks.invoke.mock.calls.filter(([command]) => command === "browser_navigate")).toEqual([]);
-    await act(async () => (host.querySelector('[aria-label="Close Stock News"]') as HTMLButtonElement).click());
-    await settle();
     await openFromMenu();
     for (let i = 0; i < 4; i++) await settle();
     const navigations = mocks.invoke.mock.calls.filter(([command]) => command === "browser_navigate").map(([, args]) => args);
@@ -1121,5 +1140,159 @@ describe("the webview follows its pane", () => {
     await frames();
     expect(view.size?.width).toBe(700);
     delete host.dataset.portalHost;
+  });
+});
+
+// The report: a video kept playing after its page, or the whole Browser tab,
+// was closed. The last page's ✕ only closed the tab around it, and the tab
+// left every page alive behind it.
+describe("closing pages for good", () => {
+  const pages = () => [...host.querySelectorAll('[role="tab"]')].map((tab) => tab.querySelector(".rb-tab-title")!.textContent);
+  const live = () => [...mocks.views.keys()].filter((label) => label.startsWith("browser-t-")).sort();
+  const called = (command: string) => mocks.invoke.mock.calls.filter(([name]) => name === command).map(([, args]) => args.label as string);
+  const close = (id: string) => act(async () => { host.querySelector<HTMLElement>(`[data-tab-id="t-${id}"]`)!.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true })); });
+  const closedMenu = async () => {
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Recently closed"]')!.click());
+    return [...document.querySelectorAll<HTMLButtonElement>('[role="menu"][aria-label="Recently closed"] button')];
+  };
+  /** A workbench with a Browser tab in each of these sets. */
+  const workbenchWith = (...keys: string[]) => {
+    const store = createWorkbenchStore(emptyWorkbench(), reduce);
+    for (const key of keys) store.dispatch({ type: "openTab", key: key as "home", tabId: `tab-${key}`, paneId: `pane-${key}`, pane: { kind: "browser", data: { workspace: "regular" } } });
+    return store;
+  };
+
+  it("the last page: closed, remembered, and the browser's tab goes with it, back on the new-tab page", async () => {
+    const onClose = vi.fn();
+    await mount({ onClose });
+    await close("two");
+    await settle();
+    expect(onClose).not.toHaveBeenCalled();
+    await close("one");
+    await settle();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(live()).toEqual([]);
+    expect(called("browser_close")).toEqual(expect.arrayContaining(["browser-t-one", "browser-t-two"]));
+    expect(pages()).toEqual(["New tab"]);
+    expect(host.querySelector(".rb-newtab, [aria-label='Address, or something to find']")).not.toBeNull();
+    // It comes back as the same page: its own thread, so its own chat.
+    await act(async () => (await closedMenu())[0].click());
+    await settle();
+    expect(host.querySelector('[data-tab-id="t-one"]')?.getAttribute("aria-selected")).toBe("true");
+    expect(live()).toEqual(["browser-t-one"]);
+    // The new-tab page closing last has nothing to remember.
+    await close("one");
+    await settle();
+    await act(async () => { host.querySelector<HTMLElement>('[role="tab"]')!.dispatchEvent(new KeyboardEvent("keydown", { key: "Delete", bubbles: true })); });
+    await settle();
+    expect(onClose).toHaveBeenCalledTimes(2);
+    expect((await closedMenu()).map((item) => item.textContent)).toEqual(["one", "two"]);
+  });
+
+  it("the whole Browser tab: every page closes, none wakes behind it, and Reopen all brings them back in order", async () => {
+    const workbench = workbenchWith("home");
+    await mount({ workbench, surfaceActive: true });
+    expect(live()).toEqual(["browser-t-one", "browser-t-two"]);
+    await act(async () => workbench.dispatch({ type: "closeTab", key: "home", tabId: "tab-home" }));
+    await mount({ workbench, surfaceActive: false });
+    await settle();
+    expect(live()).toEqual([]);
+    expect(pages()).toEqual(["New tab"]);
+    expect(JSON.parse(localStorage.getItem("redline.browser.tabs")!).map((tab: { url: string }) => tab.url)).toEqual(["redline:newtab"]);
+    // Kept across a restart: these are no longer the tabs that are.
+    expect(JSON.parse(localStorage.getItem("redline.browser.closed")!)).toHaveLength(2);
+    await act(async () => workbench.dispatch({ type: "reopenClosed", key: "home" }));
+    await mount({ workbench, surfaceActive: true });
+    const menu = await closedMenu();
+    expect(menu.map((item) => item.textContent)).toEqual(["Reopen all 2 pages", "one", "two"]);
+    await act(async () => menu[0].click());
+    await settle();
+    expect(pages()).toEqual(["New tab", "one", "two"]);
+    expect(host.querySelector('[data-tab-id="t-one"]')?.getAttribute("aria-selected")).toBe("true");
+    // The rest load when they are selected.
+    expect(live()).toEqual(["browser-t-one"]);
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="Recently closed"]')!.disabled).toBe(true);
+  });
+
+  it("one session's Browser tab: its own pages close, the others stay for the tab still open, paused", async () => {
+    mocks.load.mockResolvedValue({ tabs: [{ ...tabs[0], owner: "plan:s1" }, tabs[1]], revision: 1, layout: { preset: "compare", tiles: ["one", "two"], horizontal: .5, vertical: .5, focused: "one", maximized: null } });
+    const workbench = workbenchWith("home", "plan:s1");
+    await mount({ workbench, surfaceActive: true, ownerKey: "plan:s1" });
+    await act(async () => workbench.dispatch({ type: "closeTab", key: "plan:s1", tabId: "tab-plan:s1" }));
+    await mount({ workbench, surfaceActive: false, ownerKey: "plan:s1" });
+    await settle();
+    expect(pages()).toEqual(["two"]);
+    expect(live()).toEqual(["browser-t-two"]);
+    expect(called("browser_pause")).toEqual(expect.arrayContaining(["browser-t-two"]));
+  });
+
+  it("switching away, or a Browser tab that only moves, closes and pauses nothing", async () => {
+    const workbench = workbenchWith("home");
+    await mount({ workbench, surfaceActive: true });
+    await mount({ workbench, surfaceActive: false });
+    await act(async () => workbench.dispatch({ type: "moveTab", from: "home", to: "plan:s1", tabId: "tab-home" }));
+    await settle();
+    expect(live()).toEqual(["browser-t-one", "browser-t-two"]);
+    expect(called("browser_close")).toEqual([]);
+    expect(called("browser_pause")).toEqual([]);
+  });
+
+  it("a mission's pages are its saved list: the Browser tab closing unloads them, and they load again when it is back", async () => {
+    mocks.mission = { activeMissionId: "m-1", activeMission: { missionId: "m-1", title: "Lidar", goal: "" }, missions: [{ missionId: "m-1", title: "Lidar" }], resumeMission: () => {}, setMissionTabs: async () => {} };
+    const workbench = workbenchWith("home");
+    await mount({ workbench, surfaceActive: true });
+    expect(live()).toEqual(["browser-t-one", "browser-t-two"]);
+    await event("browser-action", { label: "browser-t-two", kind: "click", tab: 2, status: "running", turns: ["two"] });
+    await act(async () => workbench.dispatch({ type: "closeTab", key: "home", tabId: "tab-home" }));
+    await mount({ workbench, surfaceActive: false });
+    await settle();
+    expect(pages()).toEqual(["one", "two"]);
+    // Never taken from an agent in the middle of its turn, only silenced.
+    expect(live()).toEqual(["browser-t-two"]);
+    expect(called("browser_pause")).toContain("browser-t-two");
+    expect(localStorage.getItem("redline.browser.closed")).not.toContain("one.test");
+    await act(async () => workbench.dispatch({ type: "reopenClosed", key: "home" }));
+    await mount({ workbench, surfaceActive: true });
+    await settle();
+    expect(live()).toEqual(["browser-t-one", "browser-t-two"]);
+  });
+});
+
+describe("a page making sound", () => {
+  const asks = () => mocks.invoke.mock.calls.filter(([command]) => command === "browser_sound").length;
+  it("shows a speaker on its tab, and a click mutes it", async () => {
+    const base = mocks.invoke.getMockImplementation()!;
+    let muted = false;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "browser_sound") return { "browser-t-two": { playing: true, muted } };
+      if (command === "browser_set_muted") { muted = args.muted as boolean; return null; }
+      return base(command, args);
+    });
+    await mount();
+    expect(host.querySelector('[data-tab-id="t-one"] .rb-tab-sound')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Mute two"]')!.click());
+    await settle();
+    expect(mocks.invoke).toHaveBeenCalledWith("browser_set_muted", { label: "browser-t-two", muted: true });
+    expect(host.querySelector('[aria-label="Unmute two"]')).not.toBeNull();
+    // The click is the speaker's: the page it is on was not selected by it.
+    expect(host.querySelector('[data-tab-id="t-two"]')?.getAttribute("aria-label")).toContain("— muted");
+  });
+
+  it("asks nothing with no page loaded, and nothing while another surface is in front", async () => {
+    const clocks = vi.spyOn(window, "setInterval");
+    const ticking = () => clocks.mock.calls.filter(([, delay]) => delay === 2000).length;
+    mocks.load.mockResolvedValue({ tabs: [{ id: "t-home", browseId: "home", title: "New tab", url: "redline:newtab" }], revision: 1 });
+    localStorage.clear();
+    await mount();
+    expect([asks(), ticking()]).toEqual([0, 0]);
+    await act(async () => root.render(null));
+    mocks.load.mockResolvedValue({ tabs, revision: 1 });
+    await mount({ surfaceActive: true });
+    await settle();
+    expect(asks()).toBeGreaterThan(0);
+    await mount({ surfaceActive: false });
+    const before = [asks(), ticking()];
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 2200)); });
+    expect([asks(), ticking()]).toEqual(before);
   });
 });

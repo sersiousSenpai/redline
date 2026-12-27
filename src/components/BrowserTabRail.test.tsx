@@ -96,3 +96,26 @@ it("a session's pane lists its own pages first under This session, the rest unde
   expect(host.querySelector(".rb-owner-title")).toBeNull();
   expect(host.querySelector('[data-owner-group="others"] .rb-rail-rule')).not.toBeNull();
 });
+
+it("puts a speaker on a page making sound, in both widths, and its click only mutes", () => {
+  const onMute = vi.fn();
+  const props = { onMute, sounds: { "browser-tab-1": { playing: true, muted: false }, "browser-tab-2": { playing: false, muted: true } } };
+  const handlers = mount(props), speaker = (name: string) => host.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`);
+  expect(host.querySelectorAll(".rb-tab-sound")).toHaveLength(2);
+  expect(host.querySelector('[data-tab-id="tab-1"]')!.getAttribute("aria-label")).toBe("Second — playing sound");
+  act(() => speaker("Mute Second")!.click()); expect(onMute).toHaveBeenLastCalledWith("tab-1", true);
+  act(() => speaker("Unmute Third")!.click()); expect(onMute).toHaveBeenLastCalledWith("tab-2", false);
+  expect(handlers.onSelect).not.toHaveBeenCalled();
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="Show tab titles"]')!.click());
+  expect(host.querySelectorAll(".rb-tab-sound")).toHaveLength(2);
+});
+it("offers the pages closed together as one entry", () => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+  const onReopen = vi.fn(), pages = [1, 2, 3].map(n => ({ url: `https://${n}.test`, title: `P${n}`, at: 9 }));
+  mount({ closed: [...pages, { url: "https://older.test", title: "Older", at: 1 }], onReopen });
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="Recently closed"]')!.click());
+  const items = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')];
+  expect(items.map(item => item.textContent)).toEqual(["Reopen all 3 pages", "P1", "P2", "P3", "Older"]);
+  act(() => items[0].click());
+  expect(onReopen).toHaveBeenCalledWith(...pages);
+});

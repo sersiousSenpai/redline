@@ -141,7 +141,7 @@ export function BrowserChrome(props: Props) {
       </>}
       <div className="rb-menu-rule"/>
       <BrowserMenuItem icon={<Settings2 size={16}/>} onClick={act(props.onPreferences)}>Browsing preferences…</BrowserMenuItem>
-      <BrowserMenuItem icon={<ArrowLeft size={16}/>} onClick={act(props.onCloseBrowser)}>Return to Redline</BrowserMenuItem>
+      <BrowserMenuItem icon={<X size={16}/>} onClick={act(props.onCloseBrowser)}>Close browser</BrowserMenuItem>
     </BrowserPopover>}
   </header>;
 }
