@@ -22,7 +22,7 @@
 //!   plan      a plan session picked in the sidebar: its [Plan][Agent] set
 //!   agent     the Agent tab: the session's conversation, Chat | CLI header
 //!   agent-cli the Agent tab showing its PTY (the CLI radio)
-//!   browser   the door's "Open in the browser" destination with an address
+//!   browser   the door's Browse mode with an address
 //!   browser-newtab  the same, then the pane's own New tab: the new-tab page
 //!   sidebar   Places (Home · Browser · Localhost, one icon row) + a project's Plans and
 //!             Chats groups: at 1440×900 (the whole sidebar) and at 900×640
@@ -35,7 +35,8 @@
 //!             destination, the divider dragged to 40 %
 //!   split-three  (W5) ⌘D then ⌘⇧D: the plan | a column of two doors, a
 //!             divider dragged, ⌃⌘← back to the plan (snapshot), ⌘⌥= evens
-//!   split-two-walls  (W5, `walls` seed) a Terminals tab merged into another
+//!   split-two-walls  (W5, `walls` seed: two walls moved out of the terminal
+//!             drawer into tabs) a Terminals tab merged into another
 //!             from its tab menu: two walls in the one layer; a press on
 //!             the other wall makes it the one worked on
 //!   merge-drop  (W5, `walls` seed) a Terminals tab dragged onto the wall's
@@ -170,6 +171,22 @@ const OPEN_AGENT = [
 ];
 /** The tab body on screen. */
 const SHOWN = ".rl-wb-tab-body:not([data-hidden])";
+/** The kinds of the panes the tab on screen really shows, in reading order: a
+ *  session's folded view and a zoomed-over pane stay mounted, unpainted. */
+const PANES_SHOWN = `[...document.querySelectorAll("${SHOWN} .rl-wb-pane")].filter((p) => p.getBoundingClientRect().width > 0 && getComputedStyle(p).visibility === 'visible').map((p) => p.dataset.paneKind)`;
+/** The document's floating controls sit over the document itself, whatever
+ *  is around it: the outline over the focused plan's text (`docked`), else
+ *  put away; the zoom + width pill inside the plan. */
+const CONTROLS_SEATED = (docked) => `(() => {
+  const box = (e) => (e && getComputedStyle(e).visibility !== 'hidden' ? e.getBoundingClientRect() : null);
+  const inside = (r, b) => r.left >= b.left - 1 && r.top >= b.top - 1 && r.right <= b.right + 1 && r.bottom <= b.bottom + 1;
+  const article = document.querySelector("${SHOWN} .rl-wb-pane[data-focused] .doc-article") ?? document.querySelector("${SHOWN} .doc-article");
+  const text = box(article?.parentElement), header = box(article?.closest('.rl-plan-pane')?.querySelector('.rl-plan-head')), rail = box(document.querySelector('.rl-toc-rail')), pill = box(document.querySelector('.rl-doc-zoom'));
+  return !!text && !!pill && inside(pill, text) && (${docked} ? !!rail && Math.abs(rail.top - header.bottom) <= 1 && inside(rail, { left: text.left, right: text.right, top: header.bottom, bottom: text.bottom }) : !rail);
+})()`;
+/** A split where two panes don't fit (D40) is refused, and says so. */
+const REFUSED = `[...document.querySelectorAll('body *')].some((e) => e.childElementCount === 0 && /^No room for another pane here/.test(e.textContent) && e.getClientRects().length)`;
+const NARROW = "window.innerWidth < 1000";
 /** The strip's tab titles, in order, and which one is selected. */
 const STRIP = "[...document.querySelectorAll('.rl-wb-strip [role=tab]')]";
 /** The compact composer sits centred in its pane, pinned to its bottom. */
@@ -182,9 +199,9 @@ const RAIL_TAB = (tab) => [
 ];
 const OPEN_BROWSER = [
   ...AT_HOME,
-  { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Destination]", ".rl-composer-chip[aria-label=Destination]"], why: "open the door's destination menu" },
-  { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Destination]", ".rl-composer-chip[aria-label=Destination]"], when: "!document.querySelector('.rl-composer-menu')", why: "a narrow door opens on the first click; the menu on the second" },
-  { do: "click", within: ".rl-composer-menu", text: "Open in the browser", up: "button", why: "pick Open in the browser" },
+  { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Mode]", ".rl-composer-chip[aria-label=Mode]"], why: "open the door's mode menu" },
+  { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Mode]", ".rl-composer-chip[aria-label=Mode]"], when: "!document.querySelector('.rl-composer-menu')", why: "a narrow door opens on the first click; the menu on the second" },
+  { do: "click", within: ".rl-composer-menu", text: "Browse", up: "button", why: "pick Browse: ⏎ opens the browser" },
   { do: "click", css: [".rl-fd-island .rl-fd-input", ".rl-fd-input"], why: "put the caret in the door's box" },
   { do: "type", text: "https://example.com", why: "type an address" },
   { do: "key", key: "Enter", why: "⏎: the door tab becomes the browser" },
@@ -239,20 +256,25 @@ const DRIVES = {
     { do: "emit", event: "menu-new-tab", payload: null, why: "⌘T / File ▸ New Tab: a second door tab" },
     { do: "waitFor", expr: "document.querySelectorAll('.rl-wb-strip [role=tab]').length >= 2", timeout: 8000, why: "a second tab in the strip" },
   ],
-  plan: SELECT_PLAN,
-  "plan-detached": [...SELECT_PLAN, { do: "waitFor", expr: "!!document.querySelector('.rl-plan-notice')", timeout: 8000, why: "the detached strip under the plan header" }],
+  plan: [
+    ...SELECT_PLAN,
+    { do: "waitFor", expr: CONTROLS_SEATED(true), timeout: 5000, why: "the outline and the zoom pill sit over the plan's text, clear of its header and footer" },
+  ],
+  "plan-detached": [...SELECT_PLAN, { do: "waitFor", expr: "[...document.querySelectorAll('.rl-plan-notice button')].some((b) => /^Restore/.test(b.textContent))", timeout: 15000, why: "the detached strip under the plan header, once its terminal has been asked" }, { do: "waitFor", expr: CONTROLS_SEATED(true), timeout: 5000, why: "the outline starts beside the strip, not under it" }],
   agent: [...OPEN_AGENT, { do: "waitFor", expr: COMPOSER_PLACED(".rl-agent-pane"), timeout: 8000, why: "the compact composer, centred and pinned (D27)" }],
   "agent-cli": [
     ...OPEN_AGENT,
     { do: "click", within: ".rl-agent-head", text: "CLI", up: "[role=radio]", why: "CLI in the header's Chat | CLI segment" },
     { do: "waitFor", expr: "!!document.querySelector('.rl-agent-pane .rl-agent-cli')", timeout: 8000, why: "the pane shows its PTY" },
+    { do: "waitFor", expr: "!!document.querySelector('.rl-wb-terminal-layer:not([data-offscreen]) .xterm-screen')", timeout: 8000, why: "its terminal over the pane" },
+    { do: "waitFor", expr: "[...document.querySelectorAll('.rl-agent-head [role=radio]')].length === 2 && [...document.querySelectorAll('.rl-agent-head [role=radio]')].every((e) => { const r = e.getBoundingClientRect(); return e.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)); })", timeout: 3000, why: "the terminal leaves the header's Chat | CLI in reach: the way back" },
   ],
   browser: [
     ...AT_HOME,
-    { do: "viewport", width: 1440, height: 900, why: "the door's Destination menu opens only wide" },
-    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Destination]", ".rl-composer-chip[aria-label=Destination]"], why: "open the door's destination menu" },
-    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Destination]", ".rl-composer-chip[aria-label=Destination]"], when: "!document.querySelector('.rl-composer-menu')", why: "a narrow door opens on the first click; the menu on the second" },
-    { do: "click", within: ".rl-composer-menu", text: "Open in the browser", up: "button", why: "pick Open in the browser" },
+    { do: "viewport", width: 1440, height: 900, why: "the door's mode menu opens only wide" },
+    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Mode]", ".rl-composer-chip[aria-label=Mode]"], why: "open the door's mode menu" },
+    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Mode]", ".rl-composer-chip[aria-label=Mode]"], when: "!document.querySelector('.rl-composer-menu')", why: "a narrow door opens on the first click; the menu on the second" },
+    { do: "click", within: ".rl-composer-menu", text: "Browse", up: "button", why: "pick Browse: ⏎ opens the browser" },
     { do: "click", css: [".rl-fd-island .rl-fd-input", ".rl-fd-input"], why: "put the caret in the door's box" },
     { do: "type", text: "https://example.com", why: "type an address" },
     { do: "key", key: "Enter", why: "⏎: the door tab becomes the browser" },
@@ -261,9 +283,9 @@ const DRIVES = {
   ],
   "browser-newtab": [
     ...AT_HOME,
-    { do: "viewport", width: 1440, height: 900, why: "the door's Destination menu opens only wide" },
-    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Destination]", ".rl-composer-chip[aria-label=Destination]"], why: "open the door's destination menu" },
-    { do: "click", within: ".rl-composer-menu", text: "Open in the browser", up: "button", why: "pick Open in the browser" },
+    { do: "viewport", width: 1440, height: 900, why: "the door's mode menu opens only wide" },
+    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Mode]", ".rl-composer-chip[aria-label=Mode]"], why: "open the door's mode menu" },
+    { do: "click", within: ".rl-composer-menu", text: "Browse", up: "button", why: "pick Browse: ⏎ opens the browser" },
     { do: "click", css: [".rl-fd-island .rl-fd-input", ".rl-fd-input"], why: "put the caret in the door's box" },
     { do: "type", text: "https://example.com", why: "type an address" },
     { do: "key", key: "Enter", why: "⏎: the door tab becomes the browser" },
@@ -281,20 +303,20 @@ const DRIVES = {
     { do: "click", css: ["input[placeholder^=\"Type a command\"]"], why: "the caret in the palette's box" },
     { do: "type", text: "Show the terminals", why: "the palette's terminals command" },
     { do: "key", key: "Enter", why: "a wall in this session, as the user asked" },
-    { do: "waitFor", expr: "!!document.querySelector('.rl-wb-strip [data-tour=terminals-tab]')", timeout: 8000, why: "the set has a terminals tab" },
+    { do: "waitFor", expr: "!!document.querySelector('.rl-terminal-drawer [data-tour=terminals-tab]')", timeout: 8000, why: "the terminal drawer is open, its header the tour's anchor" },
     { do: "emit", event: "menu-open-tutorial", payload: null, why: "Redline → Getting Started" },
     { do: "waitFor", expr: "!!document.querySelector('[data-rl-tour-step]')", timeout: 8000, why: "the tour's first card" },
     { do: "tour", shots: true, expectSteps: 12, why: "every anchored step lights its region" },
   ],
   // A first run with no wall: the terminals step is a centred card, and the
-  // tour opens no terminal (no PTY spawned, no Terminals tab left behind).
+  // tour opens no terminal (no PTY spawned, the drawer still shut).
   "tour-no-wall": [
     ...OPEN_AGENT,
     { do: "eval", expr: "window.__qaPtysBefore = window.__qa.terminals().length", why: "count the terminals" },
     { do: "emit", event: "menu-open-tutorial", payload: null, why: "Redline → Getting Started" },
     { do: "waitFor", expr: "!!document.querySelector('[data-rl-tour-step]')", timeout: 8000, why: "the tour's first card" },
     { do: "tour", centred: ["terminal"], expectSteps: 12, why: "every other anchored step lights its region" },
-    { do: "waitFor", expr: "window.__qa.terminals().length === window.__qaPtysBefore && !document.querySelector('.rl-wb-strip [data-tour=terminals-tab]')", timeout: 3000, why: "no terminal was opened and no Terminals tab is left" },
+    { do: "waitFor", expr: "window.__qa.terminals().length === window.__qaPtysBefore && !document.querySelector('[data-tour=terminals-tab]')", timeout: 3000, why: "no terminal was opened and the drawer stays shut" },
   ],
   // D24: the one split — the plan beside a surface — is the tab's own
   // layout, its divider the tile's.
@@ -302,9 +324,9 @@ const DRIVES = {
     ...SELECT_PLAN,
     { do: "emit", event: "menu-new-tab", payload: null, why: "⌘T: a door tab in the session" },
     { do: "waitFor", expr: "!!document.querySelector('.rl-fd-island')", timeout: 8000, why: "the door's composer" },
-    { do: "viewport", width: 1440, height: 900, why: "the door's Destination menu opens only wide" },
-    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Destination]", ".rl-composer-chip[aria-label=Destination]"], why: "open the door's destination menu" },
-    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Destination]", ".rl-composer-chip[aria-label=Destination]"], when: "!document.querySelector('.rl-composer-menu')", why: "a narrow door opens on the first click; the menu on the second" },
+    { do: "viewport", width: 1440, height: 900, why: "the door's mode menu opens only wide" },
+    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Mode]", ".rl-composer-chip[aria-label=Mode]"], why: "open the door's mode menu" },
+    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Mode]", ".rl-composer-chip[aria-label=Mode]"], when: "!document.querySelector('.rl-composer-menu')", why: "a narrow door opens on the first click; the menu on the second" },
     { do: "click", within: ".rl-composer-menu", text: "Open Localhost", up: "button", why: "pick Open Localhost" },
     { do: "waitFor", expr: "[...document.querySelectorAll('.rl-wb-strip [role=tab][aria-selected=true]')].some(t => /Localhost/.test(t.textContent))", timeout: 8000, why: "the door tab became Localhost" },
     { do: "viewport", run: true, why: "back to the run's size" },
@@ -327,18 +349,19 @@ const DRIVES = {
     { do: "key", key: "d", modifiers: 4, why: "⌘D: split right with a door" },
     { do: "waitFor", expr: "!!document.querySelector('.rl-wb-tab-body:not([data-hidden]) .rl-wb-split .rl-split-divider') && !!document.querySelector('.rl-wb-tab-body:not([data-hidden]) [data-rl-door-plate]')", timeout: 8000, why: "the tab is the plan beside a door" },
     { do: "waitFor", expr: "(() => { const plate = document.querySelector('[data-rl-door-plate]').getBoundingClientRect(); const box = document.querySelector('.rl-frontdoor-focus[data-landed] .rl-fd-island'); if (!box) return false; const r = box.getBoundingClientRect(); return r.left >= plate.left - 1 && r.right <= plate.right + 1; })()", timeout: 8000, why: "the door's box lands inside its own half" },
+    { do: "waitFor", expr: CONTROLS_SEATED(false), timeout: 3000, why: "the zoom pill stays over the plan, not the door; no outline over text that keeps no room for it" },
   ],
   // W5: the plan beside a browser — ⌘D on the plan, the door's Browser
   // destination in the new half — then the divider dragged.
   "split-plan-browser": [
     ...SELECT_PLAN,
-    { do: "viewport", width: 1440, height: 900, why: "the door's Destination menu opens only wide" },
+    { do: "viewport", width: 1440, height: 900, why: "the door's mode menu opens only wide" },
     { do: "click", css: [".rl-plan-pane h1"], why: "the plan pane has the focus" },
     { do: "key", key: "d", modifiers: 4, why: "⌘D: split right with a door" },
     { do: "waitFor", expr: `!!document.querySelector("${SHOWN} .rl-wb-pane[data-pane-kind=door]")`, timeout: 8000, why: "the door in the new half" },
-    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Destination]", ".rl-composer-chip[aria-label=Destination]"], why: "open the door's destination menu" },
-    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Destination]", ".rl-composer-chip[aria-label=Destination]"], when: "!document.querySelector('.rl-composer-menu')", why: "a narrow door opens on the first click; the menu on the second" },
-    { do: "click", within: ".rl-composer-menu", text: "Open in the browser", up: "button", why: "pick Open in the browser" },
+    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Mode]", ".rl-composer-chip[aria-label=Mode]"], why: "open the door's mode menu" },
+    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Mode]", ".rl-composer-chip[aria-label=Mode]"], when: "!document.querySelector('.rl-composer-menu')", why: "a narrow door opens on the first click; the menu on the second" },
+    { do: "click", within: ".rl-composer-menu", text: "Browse", up: "button", why: "pick Browse: ⏎ opens the browser" },
     { do: "click", css: [".rl-fd-island .rl-fd-input", ".rl-fd-input"], why: "put the caret in the door's box" },
     { do: "type", text: "https://example.com", why: "an address" },
     { do: "key", key: "Enter", why: "⏎: the door half becomes the browser" },
@@ -354,16 +377,24 @@ const DRIVES = {
     // The plan keeps 480 px and the page 420: the drag moves toward 60 % and
     // stops no later than a minimum.
     { do: "waitFor", expr: `(() => { if (document.querySelector("${SHOWN}[data-zoomed]")) return true; const c = document.querySelector("${SHOWN} > .rl-wb-split > .rl-wb-split-cell"); const g = c ? Number(c.style.flexGrow) : NaN; return g >= 0.499 && g <= 0.63; })()`, timeout: 5000, why: "the plan's share moved toward 60 %, stopping at a minimum" },
+    { do: "waitFor", when: `!document.querySelector("${SHOWN}[data-zoomed]")`, expr: CONTROLS_SEATED(false), timeout: 3000, why: "the zoom pill stays, over the plan and not the page" },
   ],
   // W5: three panes and a direction change — ⌘D, then ⌘⇧D in the new
   // door — a divider dragged, then ⌃⌘← back to the plan and ⌘⌥= evens all.
+  // Counted by what shows: the plan's tab also holds its Agent view, folded.
+  // At 900 px a split has no room (D40): it is refused, and says so; made
+  // wide and then narrowed, the focused pane has the stage to itself.
   "split-three": [
     ...SELECT_PLAN,
     { do: "click", css: [".rl-plan-pane h1"], why: "the plan pane has the focus" },
+    { do: "key", key: "d", modifiers: 4, when: NARROW, why: "⌘D where there is no room" },
+    { do: "waitFor", when: NARROW, expr: `${REFUSED} && ${PANES_SHOWN}.join() === 'plan'`, timeout: 5000, why: "refused with its reason; the plan stays alone" },
+    { do: "snapshot", name: "refused", when: NARROW, why: "the refusal" },
+    { do: "viewport", width: 1440, height: 900, why: "room for three" },
     { do: "key", key: "d", modifiers: 4, why: "⌘D: split right with a door" },
     { do: "waitFor", expr: `!!document.querySelector("${SHOWN} .rl-wb-pane[data-pane-kind=door][data-focused]")`, timeout: 8000, why: "the new door has the focus" },
     { do: "key", key: "d", modifiers: 12, why: "⌘⇧D: split the door down with another" },
-    { do: "waitFor", expr: `document.querySelectorAll("${SHOWN} .rl-wb-pane").length === 3 && document.querySelectorAll("${SHOWN} .rl-split-divider").length === 2 && !!document.querySelector("${SHOWN} .rl-wb-split .rl-wb-split.flex-col")`, timeout: 8000, why: "three panes: the plan | a column of two doors" },
+    { do: "waitFor", expr: `${PANES_SHOWN}.join() === 'plan,door,door' && document.querySelectorAll("${SHOWN} .rl-split-divider").length === 2 && !!document.querySelector("${SHOWN} .rl-wb-split .rl-wb-split.flex-col")`, timeout: 8000, why: "three panes: the plan | a column of two doors" },
     { do: "press", css: `${SHOWN} > .rl-wb-split > .rl-split-divider`, why: "take the plan's divider" },
     { do: "moveTo", css: `${SHOWN} > .rl-wb-split`, fx: 0.62, fy: 0.5, why: "drag it right" },
     { do: "release", css: `${SHOWN} > .rl-wb-split`, fx: 0.62, fy: 0.5, why: "let go" },
@@ -372,6 +403,8 @@ const DRIVES = {
     { do: "snapshot", name: "dragged", why: "the dragged tree" },
     { do: "key", key: "Equal", modifiers: 5, why: "⌘⌥=: even out the splits" },
     { do: "waitFor", expr: `(() => { const c = document.querySelector("${SHOWN} > .rl-wb-split > .rl-wb-split-cell"); return !!c && Math.abs(Number(c.style.flexGrow) - 0.5) < 0.001; })()`, timeout: 5000, why: "the shares are even again" },
+    { do: "viewport", run: true, why: "back to the run's size" },
+    { do: "waitFor", expr: `window.innerWidth >= 1000 ? ${PANES_SHOWN}.join() === 'plan,door,door' : ${PANES_SHOWN}.join() === 'plan'`, timeout: 5000, why: "all three where they fit, else the focused plan alone" },
   ],
   // W5: two walls side by side — the second Terminals tab merged into the
   // first from its tab menu (the keyboard's merge) — both walls live in the
@@ -382,10 +415,18 @@ const DRIVES = {
     { do: "waitFor", expr: "!!document.querySelector('.rl-wb-terminal-layer:not([data-offscreen]) .rl-tile-wrap')", timeout: 15000, why: "its wall on screen" },
     { do: "rightClick", css: [".rl-wb-strip [role=tab][data-tab-id=tab-test]"], why: "the second Terminals tab's menu" },
     { do: "click", within: ".rl-row-menu", text: "Merge into ⟵", up: "button", why: "Merge into ⟵: beside the first wall" },
+    // Two walls need 960 px: refused at 900, then merged once there is room.
+    { do: "waitFor", when: NARROW, expr: `${REFUSED} && document.querySelectorAll('.rl-wb-strip [role=tab]').length === 3`, timeout: 5000, why: "refused with its reason; both tabs stay" },
+    { do: "snapshot", name: "refused", when: NARROW, why: "the refusal" },
+    { do: "viewport", width: 1440, height: 900, when: NARROW, why: "room for two" },
+    { do: "rightClick", css: [".rl-wb-strip [role=tab][data-tab-id=tab-test]"], when: `${PANES_SHOWN}.length === 1`, why: "the menu again" },
+    { do: "click", within: ".rl-row-menu", text: "Merge into ⟵", up: "button", when: "!!document.querySelector('.rl-row-menu')", why: "Merge into ⟵" },
     { do: "waitFor", expr: `document.querySelectorAll("${SHOWN} .rl-wb-pane[data-pane-kind=terminals]").length === 2 && !!document.querySelector('.rl-wb-terminal-layer[data-walls]')`, timeout: 8000, why: "one tab of two walls, the one layer spanning both" },
     { do: "waitFor", expr: "[...document.querySelectorAll('.rl-wb-terminal-layer .rl-tile-wrap')].filter((w) => w.style.display !== 'none').length === 2", timeout: 8000, why: "both walls' terminals show" },
     { do: "click", css: [".rl-wb-terminal-layer [data-peer-wall] .xterm-screen", ".rl-wb-terminal-layer [data-peer-wall]"], why: "a press on the other wall's terminal" },
     { do: "waitFor", expr: `!!document.querySelector("${SHOWN} .rl-wb-pane[data-pane-kind=terminals][data-pane-id=wall-dev][data-focused]") && !document.querySelector('.rl-wb-terminal-layer [data-peer-wall=wall-dev]')`, timeout: 8000, why: "that wall is the focused one, the other its peer" },
+    { do: "viewport", run: true, why: "back to the run's size" },
+    { do: "waitFor", expr: `window.innerWidth >= 1000 ? ${PANES_SHOWN}.length === 2 : ${PANES_SHOWN}.length === 1 && !!document.querySelector("${SHOWN} .rl-wb-pane[data-pane-id=wall-dev][data-focused]")`, timeout: 5000, why: "both where they fit, else the focused wall alone" },
   ],
   // W5: merge by drag — a Terminals tab dragged down out of the strip onto
   // the right quarter of the wall on screen lights the half it will take;
@@ -399,14 +440,20 @@ const DRIVES = {
     { do: "waitFor", expr: "document.querySelector('.rl-wb-drop-zone')?.dataset.dropEdge === 'right'", timeout: 5000, why: "the right half is lit" },
     { do: "snapshot", name: "hover", why: "the drop zone over the wall" },
     { do: "release", css: `${SHOWN} .rl-wb-pane[data-pane-id=wall-dev]`, fx: 0.9, fy: 0.5, why: "let go: merged" },
+    { do: "waitFor", when: NARROW, expr: `${REFUSED} && !document.querySelector('.rl-wb-drop-zone') && document.querySelectorAll('.rl-wb-strip [role=tab]').length === 3`, timeout: 5000, why: "no room at 900: refused with its reason; both tabs stay" },
+    { do: "snapshot", name: "refused", when: NARROW, why: "the refusal" },
+    { do: "viewport", width: 1440, height: 900, when: NARROW, why: "room for two" },
+    { do: "press", css: ".rl-wb-strip [role=tab][data-tab-id=tab-test]", when: `${PANES_SHOWN}.length === 1`, why: "take the tab again" },
+    { do: "moveTo", css: `${SHOWN} .rl-wb-pane[data-pane-id=wall-dev]`, fx: 0.9, fy: 0.5, when: `${PANES_SHOWN}.length === 1`, why: "over the right quarter" },
+    { do: "release", css: `${SHOWN} .rl-wb-pane[data-pane-id=wall-dev]`, fx: 0.9, fy: 0.5, when: `${PANES_SHOWN}.length === 1`, why: "let go: merged" },
     { do: "waitFor", expr: `!document.querySelector('.rl-wb-drop-zone') && document.querySelectorAll("${SHOWN} .rl-wb-pane[data-pane-kind=terminals]").length === 2 && document.querySelectorAll('.rl-wb-strip [role=tab]').length === 2`, timeout: 8000, why: "one tab of two walls; the dragged tab left the strip" },
   ],
   drafter: [
     ...AT_HOME,
-    { do: "viewport", width: 1440, height: 900, why: "the door's Destination menu opens only wide" },
-    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Destination]", ".rl-composer-chip[aria-label=Destination]"], why: "open the door's destination menu" },
-    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Destination]", ".rl-composer-chip[aria-label=Destination]"], when: "!document.querySelector('.rl-composer-menu')", why: "a narrow door opens on the first click; the menu on the second" },
-    { do: "click", within: ".rl-composer-menu", textStarts: "Draft", up: "button", why: "pick the drafter" },
+    { do: "viewport", width: 1440, height: 900, why: "the door's mode menu opens only wide" },
+    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Mode]", ".rl-composer-chip[aria-label=Mode]"], why: "open the door's mode menu" },
+    { do: "click", css: [".rl-fd-island .rl-composer-chip[aria-label=Mode]", ".rl-composer-chip[aria-label=Mode]"], when: "!document.querySelector('.rl-composer-menu')", why: "a narrow door opens on the first click; the menu on the second" },
+    { do: "click", within: ".rl-composer-menu", text: "Draft Prompt", up: "button", why: "pick Draft Prompt" },
     { do: "click", css: [".rl-fd-island .rl-fd-input", ".rl-fd-input"], why: "put the caret in the door's box" },
     { do: "type", text: "A brief for the durable jobs queue", why: "a sentence" },
     { do: "key", key: "Enter", why: "⏎: the door tab becomes the drafter" },
@@ -417,12 +464,11 @@ const DRIVES = {
   sidebar: [
     ...AT_HOME,
     { do: "waitFor", expr: "!!document.querySelector('.rl-sb .rl-sb-places') && !!document.querySelector('.rl-sb .rl-sb-section .rl-sb-label')", timeout: 8000, why: "the Places and a project section" },
-    { do: "waitFor", expr: "[...document.querySelectorAll('.rl-sb .rl-sb-place-row > .rl-sb-place')].map(b => b.dataset.place).join() === 'home,browser,servers'", timeout: 8000, why: "the Places are Home · Browser · Localhost (D30), one row of icons (D39)" },
+    { do: "waitFor", expr: "[...document.querySelectorAll('.rl-sb .rl-sb-place-row > .rl-sb-place')].map(b => b.dataset.place ?? b.getAttribute('aria-label')).join() === 'home,browser,servers,Hide sidebar'", timeout: 8000, why: "the Places are Home · Browser · Localhost (D30), one row of icons (D39), Hide sidebar at its end" },
     { do: "waitFor", expr: "!document.querySelector('.rl-sb .rl-sb-dots')", timeout: 3000, why: "no row at rest wears a ⋯ (D37)" },
     { do: "hover", within: ".rl-sb", text: PLAN_ROW, up: "button", why: "the pointer on the roadmap plan's row" },
     { do: "waitFor", expr: "document.querySelectorAll('.rl-sb .rl-sb-dots').length === 1 && !!document.querySelector('.rl-sb .rl-session-row > .rl-sb-dots')", timeout: 3000, why: "its ⋯ alone is out, at the row's far edge (D37)" },
     { do: "snapshot", name: "hover", why: "a hovered plan row: the chip, then its ⋯" },
-    { do: "eval", expr: "(() => { const h = document.querySelector('.rl-sb .rl-sb-part[data-part=chats] > .rl-sb-part-toggle'); if (h && h.getAttribute('aria-expanded') === 'false') h.click(); })()", why: "open Chats (closed until opened)" },
     { do: "rightClick", within: ".rl-sb", text: CHAT_ROW, up: "button", why: "right-click the chat's row" },
     { do: "waitFor", expr: "[...document.querySelectorAll('.rl-row-menu .rl-row-menu-label')].map(l => l.textContent).join() === 'Open chat,Rename,Archive,Delete chat'", timeout: 3000, why: "the row's menu at the pointer, its items unchanged" },
     { do: "snapshot", name: "menu", why: "the chat row's menu from a right-click" },
@@ -430,14 +476,19 @@ const DRIVES = {
     { do: "hover", css: [".rl-sb-part-label"], why: "the pointer off the rows" },
     { do: "eval", expr: "document.activeElement?.blur()", why: "focus off the rows" },
     { do: "waitFor", expr: "!document.querySelector('.rl-sb .rl-sb-dots, .rl-row-menu')", timeout: 3000, why: "at rest again: no ⋯ on any row" },
-    { do: "waitFor", expr: "[...document.querySelectorAll('.rl-sb .rl-sb-part')].map(p => p.dataset.part).join() === 'chats,projects' && !document.querySelector('.rl-sb .rl-sb-part[data-part=projects] .rl-sb-item[data-kind=chat]')", timeout: 8000, why: "Projects hold plans; Chats is its own list above them, under the Places" },
+// Plans and chats share one list, newest first, or grouped by repo.
+    { do: "waitFor", expr: "[...document.querySelectorAll('.rl-sb .rl-sb-section')].map(p => p.dataset.kind).join() === 'recent' && document.querySelectorAll('.rl-sb-section[data-kind=recent] li.rl-session-row').length === 3 && document.querySelectorAll('.rl-sb-section[data-kind=recent] li[data-kind=chat]').length === 1 && document.querySelector('.rl-sb-part-label').textContent === 'Sessions'", timeout: 8000, why: "Recent: the three plans and the chat in one list" },
+    { do: "eval", expr: "(() => { const s = document.querySelector('.rl-sb select[aria-label=\"Organize sessions\"]'); s.value = 'repo'; s.dispatchEvent(new Event('change', { bubbles: true })); })()", why: "By repo" },
+    { do: "waitFor", expr: "document.querySelector('.rl-sb-part-label').textContent === 'Repositories' && [...document.querySelectorAll('.rl-sb .rl-sb-section[data-kind=project] .rl-sb-proj-name')].map(e => e.textContent).join() === 'din' && document.querySelectorAll('.rl-sb-section[data-kind=project] li.rl-session-row').length === 3 && document.querySelectorAll('.rl-sb-section[data-kind=project] li[data-kind=chat]').length === 1", timeout: 3000, why: "one repo, din, over the same four rows" },
+    { do: "snapshot", name: "by-repo", why: "the same sessions grouped by repo" },
+    { do: "eval", expr: "(() => { const s = document.querySelector('.rl-sb select[aria-label=\"Organize sessions\"]'); s.value = 'recent'; s.dispatchEvent(new Event('change', { bubbles: true })); })()", why: "back to Recent" },
   ],
   chat: [
     ...AT_HOME,
-    { do: "eval", expr: "(() => { const h = document.querySelector('.rl-sb .rl-sb-part[data-part=chats] > .rl-sb-part-toggle'); if (h && h.getAttribute('aria-expanded') === 'false') h.click(); })()", why: "open Chats (closed until opened)" },
-    { do: "click", within: ".rl-sb", text: CHAT_ROW, up: "button", why: "the chat's sidebar row, in Chats" },
+    { do: "click", within: ".rl-sb", text: CHAT_ROW, up: "button", why: "the chat's sidebar row" },
     { do: "waitFor", expr: "!!document.querySelector('.rl-wb-tab-body:not([data-hidden]) [data-chat-room] [data-chat-composer] textarea')", timeout: 15000, why: "the chat pane, its native composer" },
-    { do: "waitFor", expr: "(() => { const c=document.querySelector('[data-chat-room] [data-chat-composer]'), h=document.querySelector('[data-chat-room]'); if (!c || !h) return false; const r=c.getBoundingClientRect(), b=h.getBoundingClientRect(); return r.width > 0 && r.left >= b.left && r.right <= b.right+1 && Math.abs(r.bottom-b.bottom)<2; })()", timeout: 8000, why: "centred in the pane at the design's measure, pinned to its bottom" },
+    { do: "waitFor", expr: "(() => { const c=document.querySelector('[data-chat-room] [data-chat-composer]'), h=document.querySelector('[data-chat-room]'); if (!c || !h) return false; const r=c.getBoundingClientRect(), b=h.getBoundingClientRect(); return r.width > 0 && r.width <= 721 && Math.abs((r.left + r.right) / 2 - (b.left + b.right) / 2) <= 2 && b.bottom - r.bottom >= 8 && b.bottom - r.bottom <= 24; })()", timeout: 8000, why: "Home's box, centred in the pane at the design's measure, at its bottom" },
+    { do: "waitFor", expr: "[...document.querySelectorAll('[data-chat-room] [data-chat-composer] button')].filter(b => b.getClientRects().length).map(b => b.dataset.chip ?? b.title.replace(/ \\(.*/, '')).length === 5", timeout: 3000, why: "its five controls: +, the mode, the model, the mic, Send" },
     { do: "waitFor", expr: "!document.querySelector('.rl-monochat-notch, .rl-monochat-float, footer.rl-app-footer')", timeout: 3000, why: "no pill (D27), and no bar under the columns" },
   ],
   // The door's recents jump back as tabs of the set on screen (D29), as
@@ -459,14 +510,13 @@ const DRIVES = {
     { do: "eval", expr: `window.__qaTabsBefore = ${STRIP}.length`, why: "count Home's tabs" },
     { do: "click", within: ".rl-sb", text: PLAN_ROW, up: "button", why: "the roadmap's row" },
     { do: "waitFor", expr: `document.querySelector('.rl-wb-stage').dataset.wbKey === 'home' && ${STRIP}.length === window.__qaTabsBefore + 1 && ${STRIP}.some(t => t.getAttribute('aria-selected') === 'true' && /Din roadmap/.test(t.title))`, timeout: 15000, why: "a Plan tab in Home's strip, in front; the strip did not switch" },
-    { do: "eval", expr: "(() => { const h = document.querySelector('.rl-sb .rl-sb-part[data-part=chats] > .rl-sb-part-toggle'); if (h && h.getAttribute('aria-expanded') === 'false') h.click(); })()", why: "open Chats (closed until opened)" },
     { do: "click", within: ".rl-sb", text: CHAT_ROW, up: "button", why: "the chat's row" },
     { do: "waitFor", expr: `document.querySelector('.rl-wb-stage').dataset.wbKey === 'home' && ${STRIP}.length === window.__qaTabsBefore + 2`, timeout: 15000, why: "its chat tab beside the plan, still Home" },
     { do: "click", within: ".rl-sb", text: PLAN_ROW, up: "button", why: "the roadmap's row again" },
     { do: "waitFor", expr: `${STRIP}.length === window.__qaTabsBefore + 2 && ${STRIP}.some(t => t.getAttribute('aria-selected') === 'true' && /Din roadmap/.test(t.title))`, timeout: 8000, why: "its tab comes forward: no second Plan tab" },
   ],
 };
-Object.assign(DRIVES, chainDrives(DRIVES.drafter, SELECT_PLAN));
+Object.assign(DRIVES, chainDrives(DRIVES.drafter, SELECT_PLAN, CONTROLS_SEATED));
 
 // W5 fix 1: a door split down under the page (⌘⇧D with the page focused)
 // is FOCUSED and has the island — the composer on its plate — though the
@@ -903,7 +953,7 @@ async function drive(scene) {
         throw new Error(`Drive ${scene}: ${step.why}: timed out`);
       }
     } else if (step.do === "viewport") {
-      // A drive that only works wide (the door's Destination menu) opens
+      // A drive that only works wide (the door's mode menu) opens
       // at 1440×900 and then takes the run's own size: `{ run: true }`.
       const to = step.run ? run.size : { width: step.width, height: step.height };
       await cdp.call("Emulation.setDeviceMetricsOverride", { width: to.width, height: to.height, deviceScaleFactor: 1, mobile: false });

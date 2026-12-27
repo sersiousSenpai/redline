@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { VoicePanel } from "../../src/components/VoicePanel";
-import { DiscussPill } from "../../src/components/DiscussPill";
+import { RailEdge, RightRail } from "../../src/workbench/RightRail";
+import type { RailTab } from "../../src/workbench/rail";
 import { setVoiceAway } from "../../src/audio/voiceAway";
 import { voiceCaption } from "../../src/audio/voiceCaption";
 import { awayReply } from "../../src/audio/awayReply";
@@ -54,6 +55,8 @@ const SECTIONS = [section("A", "Session replay", "", [
 ])];
 const LOREM = "The reader is pure over its input and a sink, so the fixtures drive it with canned stream lines. ".repeat(6);
 
+const RAIL_TABS: readonly RailTab[] = ["discussion", "talk", "files", "changes"];
+
 function Fixture() {
   const [width, setWidth] = useState(360);
   const [pressed, setPressed] = useState(0);
@@ -90,7 +93,16 @@ function Fixture() {
             <p data-anchor-id="A.3.p1">{LOREM}{LOREM}</p>
           </article>
         </div>
-        <DiscussPill onClick={() => setOpened((n) => n + 1)} />
+      </div>
+      {/* The rail on another tab and, beside it, folded: where a turn left
+          running with Talk put away shows. */}
+      <div data-qa="rail" style={{ width: 300, display: "flex", flexShrink: 0, minHeight: 0 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <RightRail tabs={RAIL_TABS} active="files" onSelect={(tab) => tab === "talk" && setOpened((n) => n + 1)} talkKey="qa-plan" fullscreen={false} onToggleFullscreen={() => {}}>
+            <p style={{ padding: 12, fontSize: 12 }}>Files</p>
+          </RightRail>
+        </div>
+        <RailEdge tabs={RAIL_TABS} onOpen={(tab) => tab === "talk" && setOpened((n) => n + 1)} talkKey="qa-plan" />
       </div>
       <div data-qa="dock" style={{ width, display: "flex", flexShrink: 0, minHeight: 0 }}>
         <VoicePanel sessionId="qa-plan" markdown={"# Session replay\n\n## Rollout\n\nShip it."} sections={SECTIONS} onClose={() => {}} />

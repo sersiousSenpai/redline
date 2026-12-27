@@ -40,7 +40,7 @@ async function screenshot(name) { const shot = await cdp.call("Page.captureScree
 async function bounds(selector) { return cdp.evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom,right:r.right,scrollHeight:e.scrollHeight,clientHeight:e.clientHeight,visible:r.width>0&&r.height>0,within:r.x>=-1&&r.y>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1};})()`); }
 try {
   await mkdir(output, { recursive: true });
-  for (const name of ["CommentThread", "PlanStateMenu", "MarkdownView", "ServersPane", "SidebarTabStrip"]) {
+  for (const name of ["CommentThread", "PlanStateMenu", "MarkdownView", "ServersPane"]) {
     const file = `src/components/${name}.tsx`; report.sourceSha256[file] = createHash("sha256").update(await readFile(path.join(root, file))).digest("hex");
   }
   server = await createServer({ configFile: false, root, cacheDir: path.join(temporary, "vite-cache"), optimizeDeps: { entries: ["fixtures/plan-controls-visual-qa/index.html"] }, plugins: [react(), tailwindcss()], resolve: { alias: [
@@ -106,20 +106,6 @@ try {
   check("Move dialog bounded",(await bounds('[role="dialog"]'))?.within);
   await screenshot('move-repo-dialog');
   await key('Escape','Escape',27);
-  await cdp.evaluate("window.__qa.setSurface('sidebar')");await settle();
-  await click('[aria-haspopup="menu"]');
-  check("Sidebar picker contains Sessions and both code projects",await cdp.evaluate("document.querySelector('[aria-label=\"Sidebar view\"]').textContent.includes('Sessions') && [...document.querySelectorAll('[role=menuitem]')].length===3"));
-  await screenshot('sidebar-project-dropdown');
-  await click('[role="menuitem"][title="/code/another-project"]');
-  check("Picking a project closes the menu and focuses trigger",await cdp.evaluate("window.__qa.getState().sidebarTab.id==='two' && !document.querySelector('[role=menu]') && document.activeElement?.getAttribute('aria-haspopup')==='menu'"));
-  await click('button[aria-pressed]');
-  check("Sidebar linked navigation toggles independently",await cdp.evaluate("!window.__qa.getState().linked && window.__qa.getState().sidebarTab.id==='two'"));
-  await click('[aria-haspopup="menu"]');await click('[aria-label="Close redline"]');
-  check("Closing another repo leaves current repo and menu intact",await cdp.evaluate("window.__qa.getState().folders.length===1 && window.__qa.getState().sidebarTab.id==='two' && !!document.querySelector('[role=menu]')"));
-  await click('[role="menuitem"]');
-  check("Sessions returns through the same dropdown",await cdp.evaluate("window.__qa.getState().sidebarTab.kind==='sessions'"));
-  await click('[aria-haspopup="menu"]');await click('[aria-label="Close another-project"]');
-  check("Last repo close removes the strip",await cdp.evaluate("!document.querySelector('[aria-haspopup=menu]') && !document.querySelector('[role=menu]')"));
   for(const [width,height] of [[1100,780],[440,720]])for(const theme of ['basic','aurora']){
     await cdp.call("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:false});
     await cdp.evaluate(`window.__qa.setSurface('servers');window.__qa.setTheme(${JSON.stringify(theme)})`);await settle();

@@ -24,10 +24,13 @@
     ]
   },
   "home": {
-    "copy": ["Home", "Browser", "Localhost", "Din backend: Hono + Fly", "Din retrieval plan", "Din roadmap: next steps", "Plans", "Chats"],
+    "copy": ["Din backend: Hono + Fly", "Din retrieval plan", "Din roadmap: next steps", "Review status check", "Sessions"],
     "absent": ["Runs", "Plan a build"],
     "probes": [
       {"name": "sidebar", "css": [".rl-sb"]},
+      {"name": "Home, a Place", "css": [".rl-sb [data-place=home][aria-label=Home]"]},
+      {"name": "Browser, a Place", "css": [".rl-sb [data-place=browser][aria-label=Browser]"]},
+      {"name": "Localhost, a Place", "css": [".rl-sb [data-place=servers][aria-label=Localhost]"]},
       {"name": "door plate", "css": [".rl-wb-door-plate"]},
       {"name": "island", "css": [".rl-fd-island"]},
       {"name": "door prompt", "css": [".rl-fd-island .rl-fd-input", ".rl-fd-input"]},
@@ -58,9 +61,9 @@
       {"name": "Chat radio", "within": ".rl-agent-head", "text": "Chat", "up": "[role=radio]"},
       {"name": "CLI radio", "within": ".rl-agent-head", "text": "CLI", "up": "[role=radio]"},
       {"name": "conversation", "css": [".rl-agent-pane .rl-convo"]},
-      {"name": "compact composer (D27)", "css": [".rl-agent-pane [data-compact-composer]"], "expect": {"maxWidth": 720, "borderRadius": 14, "paddingTop": 14, "paddingLeft": 14}},
+      {"name": "compact composer (D27)", "css": [".rl-agent-pane [data-compact-composer]"], "expect": {"maxWidth": 720, "borderRadius": 24, "paddingTop": 18, "paddingLeft": 20}},
       {"name": "composer chip", "css": [".rl-agent-pane [data-compact-composer] .rl-convo-chip"], "expect": {"height": 32, "borderRadius": 18}},
-      {"name": "composer mic", "css": [".rl-agent-pane [data-compact-composer] .rl-convo-mic"], "expect": {"width": 32, "height": 32}},
+      {"name": "composer mic", "css": [".rl-agent-pane [data-compact-composer] .rl-convo-mic"], "expect": {"width": 30, "height": 30}},
       {"name": "session Agent view chip", "css": [".rl-session-view-tabs [data-tour=agent-tab]"]}
     ]
   },
@@ -120,7 +123,7 @@
       {"name": "chat room", "css": ["[data-chat-room]"]},
       {"name": "native chat composer", "css": ["[data-chat-room] [data-chat-composer]"]},
       {"name": "composer field", "css": ["[data-chat-room] [data-chat-composer] textarea"]},
-      {"name": "send", "css": ["[data-chat-room] [data-chat-composer] .rl-send"]}
+      {"name": "send", "css": ["[data-chat-room] [data-chat-composer] .rl-fd-go"], "expect": {"width": 34, "height": 34, "borderRadius": "50%"}}
     ]
   },
   "sidebar-click": {

@@ -40,7 +40,7 @@ async function screenshot(name) { const shot = await cdp.call("Page.captureScree
 async function bounds(selector) { return cdp.evaluate(`(() => {const e=document.querySelector(${JSON.stringify(selector)});if(!e)return null;const r=e.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,bottom:r.bottom,right:r.right,scrollHeight:e.scrollHeight,clientHeight:e.clientHeight,visible:r.width>0&&r.height>0,within:r.x>=-1&&r.y>=-1&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1};})()`); }
 try {
   await mkdir(output, { recursive: true });
-  for (const file of ["src/components/TerminalTileHeader.tsx", "src/components/TerminalShelf.tsx", "src/components/TermStateBadge.tsx"]) {
+  for (const file of ["src/components/TerminalTileHeader.tsx", "src/components/TermStateBadge.tsx"]) {
     report.sourceSha256[file] = createHash("sha256").update(await readFile(path.join(root, file))).digest("hex");
   }
   server = await createServer({ configFile: false, root, cacheDir: path.join(temporary, "vite-cache"), optimizeDeps: { entries: ["fixtures/terminal-wall-visual-qa/index.html"] }, plugins: [react(), tailwindcss()], resolve: { alias: [
@@ -69,13 +69,13 @@ try {
     for (const theme of ["basic", "studio"]) {
       const tone = theme === "studio" ? "dark" : "light";
       await cdp.evaluate(`window.__qa.setTheme(${JSON.stringify(theme)})`); await settle(); await delay(120);
-      const shelf = await bounds("[role='toolbar']");
-      check(`${tone} ${width}: the shelf is a 24px row`, shelf && Math.round(shelf.height) === 24, shelf);
-      check(`${tone} ${width}: one chip per untiled terminal, none clipped vertically`, await cdp.evaluate("(()=>{const s=document.querySelector('[role=toolbar]').getBoundingClientRect();const c=[...document.querySelectorAll('.rl-shelf-chip')];return c.length===5&&c.every(x=>{const r=x.getBoundingClientRect();return r.top>=s.top&&r.bottom<=s.bottom})})()"));
       check(`${tone} ${width}: a blocked agent's tile is framed`, await cdp.evaluate("getComputedStyle(document.querySelector('[data-qa-tile=a]'),'::before').boxShadow!=='none'"));
       check(`${tone} ${width}: only the blocked tile is framed`, await cdp.evaluate("getComputedStyle(document.querySelector('[data-qa-tile=b]'),'::before').content==='none'"));
       check(`${tone} ${width}: every header stays one strip tall`, await cdp.evaluate("[...document.querySelectorAll('.rl-tile-head')].every(h=>Math.round(h.getBoundingClientRect().height)===26)"));
-      check(`${tone} ${width}: badges differ by state`, await cdp.evaluate("(()=>{const c=s=>{const b=document.querySelector(`[data-qa-tile=${s}] .rl-term-badge`);const st=getComputedStyle(b);return st.backgroundColor+'|'+st.borderTopColor};return new Set(['a','b','c','d','e'].map(c)).size===5})()"));
+      // The one status vocabulary (workbench/status): what needs you is an amber
+      // dot, what runs is the spinner, a finished turn and an idle shell nothing.
+      const badges = await cdp.evaluate("(()=>{const probe=document.createElement('i');probe.style.color='var(--color-warning)';document.body.append(probe);const amber=getComputedStyle(probe).color;probe.remove();return ['a','b','c','d','e','f'].map(s=>{const t=document.querySelector(`[data-qa-tile=${s}]`),b=t.querySelector('.rl-term-badge'),p=t.querySelector('.rl-spinner');return b?(getComputedStyle(b).backgroundColor===amber?'needs':'other'):p?'working':'none'})})()");
+      check(`${tone} ${width}: each state's badge is the one vocabulary's`, badges.join() === "needs,none,working,working,needs,none", badges);
       check(`${tone} ${width}: a server shows its port`, await cdp.evaluate("document.querySelector('[data-qa-tile=d] .rl-tile-head').textContent.includes(':5173')"));
       check(`${tone} ${width}: no horizontal page overflow`, await cdp.evaluate("document.documentElement.scrollWidth<=innerWidth"));
       await screenshot(`wall-${tone}-${width}`);
