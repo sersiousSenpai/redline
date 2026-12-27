@@ -70,12 +70,12 @@ const SKILLS: &[EmbeddedSkill] = &[
     },
     EmbeddedSkill {
         name: "browse",
-        version: 10,
+        version: 11,
         content: include_str!("../../skills/browse/SKILL.md"),
     },
     EmbeddedSkill {
         name: "mission",
-        version: 4,
+        version: 5,
         content: include_str!("../../skills/mission/SKILL.md"),
     },
     EmbeddedSkill {

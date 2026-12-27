@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::state::{
-    AttachState, BrowseHarness, BrowseList, BrowseListItem, BrowseMessage, CodeReviewSession,
+    AttachState, BrowseChat, BrowseHarness, BrowseList, BrowseListItem, BrowseMessage, CodeReviewSession,
     Comment, CommentAttachment,
     CommentKind, CommentOffer, ResearchLink,
     CommentScope, CommentSelection, CommentStatus, EditPayload, Mission,
@@ -777,7 +777,7 @@ impl Database {
     /// Bump it and add a step to `MIGRATIONS` in the same diff; never edit a
     /// step that has shipped. Higher stamps are verified without migrations
     /// or restamping; only an unusable forward schema is refused.
-    const SCHEMA_VERSION: i64 = 11;
+    const SCHEMA_VERSION: i64 = 12;
 
     /// The schema version this build writes, for callers outside `db`.
     ///
@@ -803,6 +803,7 @@ impl Database {
             (9, Self::migrate_v9),
             (10, Self::migrate_v10),
             (11, Self::migrate_v11),
+            (12, Self::migrate_v12),
         ];
 
     /// Bring the database to `SCHEMA_VERSION`, or return an error.
@@ -828,7 +829,7 @@ impl Database {
         let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
 
         if current == Self::SCHEMA_VERSION {
-            Self::migrate_v11(conn)?;
+            Self::migrate_v12(conn)?;
             // Another migration lineage has used this same integer before.
             // Never let a matching stamp hide missing history-read columns.
             Self::verify_schema(conn)?;
@@ -855,7 +856,7 @@ impl Database {
             // and carry on. Only a forward stamp whose schema is genuinely
             // missing something we need is refused.
             //
-            // Except what v5–v11 add, which is applied first: nullable columns
+            // Except what v5–v12 add, which is applied first: nullable columns
             // and new tables this build owns, all idempotent. A foreign
             // lineage has never heard of them, and refusing over them would
             // brick a database that is otherwise perfectly usable.
@@ -863,7 +864,7 @@ impl Database {
             Self::migrate_v6(conn)?;
             Self::migrate_v8(conn)?;
             Self::migrate_v9(conn)?;
-            Self::migrate_v11(conn)?;
+            Self::migrate_v12(conn)?;
             Self::verify_schema(conn).map_err(|_| {
                 rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
@@ -980,7 +981,7 @@ impl Database {
             ),
         ];
         // Columns later steps add, keyed by the version that adds them.
-        const REQUIRED_SINCE: &[(i64, &str, &[&str])] = &[(5, "comments", &["research"]), (6, "companion_sessions", &["project_path"]), (6, "companion_messages", &["meta"]), (6, "change_narrations", &["repo", "fingerprint", "story", "created_at"]), (6, "commit_narrations", &["repo", "sha", "story", "created_at"]), (6, "git_workspaces", &["id", "repo", "path", "branch", "title", "base_sha", "created_at", "state"]), (7, "thread_messages", &["mode"]), (8, "browse_threads", &["backend", "model", "effort", "codex_thread_id", "codex_usage"]), (8, "browse_messages", &["backend"]), (9, "browse_messages", &["target_browse_id"]), (10, "sessions", &["archived_at", "title_override"]), (10, "companion_sessions", &["archived_at"]), (11, "comments", &["resolution_in_place"])];
+        const REQUIRED_SINCE: &[(i64, &str, &[&str])] = &[(5, "comments", &["research"]), (6, "companion_sessions", &["project_path"]), (6, "companion_messages", &["meta"]), (6, "change_narrations", &["repo", "fingerprint", "story", "created_at"]), (6, "commit_narrations", &["repo", "sha", "story", "created_at"]), (6, "git_workspaces", &["id", "repo", "path", "branch", "title", "base_sha", "created_at", "state"]), (7, "thread_messages", &["mode"]), (8, "browse_threads", &["backend", "model", "effort", "codex_thread_id", "codex_usage"]), (8, "browse_messages", &["backend"]), (9, "browse_messages", &["target_browse_id"]), (10, "sessions", &["archived_at", "title_override"]), (10, "companion_sessions", &["archived_at"]), (11, "comments", &["resolution_in_place"]), (12, "browse_threads", &["project_path"]), (12, "missions", &["folder"])];
         let later = REQUIRED_SINCE
             .iter()
             .filter(|(since, ..)| *since <= version)
@@ -1239,6 +1240,24 @@ impl Database {
         // No table at all is a foreign schema; `verify_schema` names it.
         if !columns.is_empty() && !columns.iter().any(|name| name == "resolution_in_place") {
             conn.execute("ALTER TABLE comments ADD COLUMN resolution_in_place INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+        Ok(())
+    }
+
+    /// v11 → v12: `browse_threads.project_path`, the repo a page chat works in.
+    /// NULL (every earlier row) is "never settled", '' is the user's own "No
+    /// repo". Nothing is guessed for a chat that predates it. And
+    /// `missions.folder`, where a mission's agent started and stays; NULL is an
+    /// earlier one, whose transcript says. Idempotent; v11 runs again first, as
+    /// v11 does v10.
+    fn migrate_v12(conn: &Connection) -> rusqlite::Result<()> {
+        Self::migrate_v11(conn)?;
+        for (table, column) in [("browse_threads", "project_path"), ("missions", "folder")] {
+            let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+            let columns = stmt.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
+            if !columns.is_empty() && !columns.iter().any(|name| name == column) {
+                conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"), [])?;
+            }
         }
         Ok(())
     }
@@ -6181,6 +6200,70 @@ impl Database {
         Ok(())
     }
 
+    /// The repo saved for a page chat: `None` when none was ever settled,
+    /// `Some("")` when the user chose to have none.
+    pub fn browse_project(&self, browse_id: &str) -> Option<String> {
+        self.read_conn()
+            .query_row("SELECT project_path FROM browse_threads WHERE browse_id = ?1", [browse_id], |row| row.get(0))
+            .ok()
+            .flatten()
+    }
+
+    /// Save a page chat's repo. Upserts, and never touches the pick or either
+    /// resumable id.
+    pub fn set_browse_project(&self, browse_id: &str, path: &str) -> rusqlite::Result<()> {
+        self.lock_conn().execute(
+            "INSERT INTO browse_threads (browse_id, project_path) VALUES (?1, ?2)
+             ON CONFLICT(browse_id) DO UPDATE SET project_path = ?2",
+            params![browse_id, path],
+        )?;
+        Ok(())
+    }
+
+    /// Let go of a page chat's Claude session, its Codex thread, or both. The
+    /// empty id left behind says there was one, so the next turn starts over
+    /// with a recap where NULL starts clean.
+    pub fn let_go_browse_agent(&self, browse_id: &str, claude: bool, codex: bool) -> rusqlite::Result<()> {
+        self.lock_conn().execute(
+            "UPDATE browse_threads SET
+                claude_session_id = CASE WHEN ?2 AND claude_session_id IS NOT NULL THEN '' ELSE claude_session_id END,
+                codex_thread_id = CASE WHEN ?3 AND codex_thread_id IS NOT NULL THEN '' ELSE codex_thread_id END,
+                codex_usage = CASE WHEN ?3 THEN NULL ELSE codex_usage END
+             WHERE browse_id = ?1",
+            params![browse_id, claude, codex],
+        )?;
+        Ok(())
+    }
+
+    /// Every repo a page chat is in.
+    pub fn browse_project_paths(&self) -> Vec<String> {
+        let conn = self.read_conn();
+        let Ok(mut stmt) = conn.prepare("SELECT DISTINCT project_path FROM browse_threads WHERE project_path <> ''") else { return Vec::new() };
+        stmt.query_map([], |r| r.get(0)).map(|rows| rows.flatten().collect()).unwrap_or_default()
+    }
+
+    pub fn browse_thread_started(&self, browse_id: &str) -> bool {
+        self.read_conn()
+            .query_row("SELECT 1 FROM browse_messages WHERE browse_id = ?1 LIMIT 1", [browse_id], |_| Ok(()))
+            .is_ok()
+    }
+
+    /// Every page chat something was said in, the latest first.
+    pub fn list_browse_chats(&self) -> rusqlite::Result<Vec<BrowseChat>> {
+        let conn = self.read_conn();
+        let mut stmt = conn.prepare(
+            "SELECT m.browse_id, MAX(m.created_at) AS at,
+                    (SELECT substr(u.body, 1, 1000) FROM browse_messages u
+                     WHERE u.browse_id = m.browse_id AND u.role = 'user' ORDER BY u.created_at, u.id LIMIT 1),
+                    (SELECT NULLIF(t.project_path, '') FROM browse_threads t WHERE t.browse_id = m.browse_id)
+             FROM browse_messages m GROUP BY m.browse_id ORDER BY at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(BrowseChat { browse_id: r.get(0)?, at: r.get(1)?, opening: r.get::<_, Option<String>>(2)?.unwrap_or_default(), repo: r.get(3)? })
+        })?;
+        rows.collect()
+    }
+
     // --- Browse working lists ----------------------------------------------
     // A tab's punch list, keyed on the same `browse_id` as its discussion. No
     // agent and no thread, so — unlike every fork/sidecar surface — this
@@ -6473,6 +6556,19 @@ impl Database {
             "UPDATE missions SET claude_session_id = ?2 WHERE mission_id = ?1",
             params![mission_id, claude_session_id],
         )?;
+        Ok(())
+    }
+
+    /// The folder a mission's agent runs in, once it has started.
+    pub fn mission_folder(&self, mission_id: &str) -> Option<String> {
+        self.read_conn()
+            .query_row("SELECT folder FROM missions WHERE mission_id = ?1", params![mission_id], |row| row.get(0))
+            .ok()
+            .flatten()
+    }
+
+    pub fn set_mission_folder(&self, mission_id: &str, folder: &str) -> rusqlite::Result<()> {
+        self.lock_conn().execute("UPDATE missions SET folder = ?2 WHERE mission_id = ?1", params![mission_id, folder])?;
         Ok(())
     }
 

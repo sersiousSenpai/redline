@@ -433,6 +433,13 @@ impl ContinuityTurn for ThreadMessage {
     fn is_chat(&self) -> bool { is_chat(self) }
 }
 
+impl ContinuityTurn for crate::state::MissionMessage {
+    const USER: &'static str = "User";
+    fn role(&self) -> &str { &self.role }
+    fn body(&self) -> &str { &self.body }
+    fn status(&self) -> &str { &self.status }
+}
+
 impl ContinuityTurn for crate::state::BrowseMessage {
     const USER: &'static str = "User";
     fn role(&self) -> &str { &self.role }

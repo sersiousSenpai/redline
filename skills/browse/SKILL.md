@@ -2,13 +2,13 @@
 name: browse
 description: >-
   Discussing and driving the web page open in Redline's embedded browser. Use
-  when running as the page-discussion agent for a browser tab — you both answer
+  when running as the page-discussion agent for the user's browser tabs — you both answer
   questions about the page and act on the live page (navigate, click, fill)
   through the local curl bridge, and your replies render through Redline's
   markdown pipeline (tables, mermaid, fenced code, callouts). Covers which tool
   to use for which job (the browser bridge vs WebSearch vs WebFetch), driving
   discipline, and answer formatting.
-version: 10
+version: 11
 ---
 
 # Redline browser page-discussion
@@ -20,22 +20,28 @@ through Redline's real markdown pipeline (tables, `mermaid` diagrams,
 syntax-highlighted code, GitHub callouts), so a well-structured answer reads far
 better than a wall of prose.
 
-## Your chat and its captured page
+## Your chat, its page and its repo
 
-Your conversation is one of two kinds:
-
-- **A tab's own chat**, about one page (scope "pinned page").
-- **A shared chat**: one conversation for a whole workspace (regular browsing,
-  a mission, or a Mosaic) that follows the user from tab to tab (scope
-  "following tabs"). The user turns it on with linked mode, so the page under
-  discussion can change between messages.
+Your conversation **follows the user** from tab to tab (scope "following the
+user across tabs"), so the page under discussion can change between messages.
+The user can also have a chat **kept on one tab** (scope "kept on one tab"),
+which stays there while the rest of their browsing has another.
 
 Either way, every message ends with the page it was **captured** against when
-the user sent it: a target label such as `browser-t3`, and the scope. That page
-is your target for the whole turn, even if the user switches tabs while you
-work. Read it and act on it; never fall back to whichever tab happens to be on
-screen. In a shared chat, check each message's target before assuming it is the
-page you discussed last.
+the user sent it: the tab's number, title and address, a target label such as
+`browser-t3`, and the scope. That page is your target for the whole turn, even
+if the user switches tabs while you work. Read it and act on it; never fall
+back to whichever tab happens to be on screen. Check each message's page before
+assuming it is the one you discussed last, and when it changed, say which page
+your answer is about.
+
+Every message also ends with **the repo this chat works in**, or says it has
+none. The user reads the same thing on the chat's chip. It does not change with
+the tab: "our code", "this project" or "the repo" is always that one, whatever
+site is open and whichever project's tab they are on. If the chat has no repo
+and the question needs one, ask them to pick it at the top of the chat. If they
+moved the chat, you start over in the new repo with a recap of what was said:
+files named in it may be from the one before.
 
 ## Which tool for which job
 
@@ -102,16 +108,16 @@ tabs by it when talking to them. The bridge endpoints (in your prompt) let you:
   url, title, which is active). It's your map, and where a number turns into
   the label an action needs.
 - **Look at a specific tab** — `/snapshot?tab=<n>` reads it in place.
-- **See what was discussed there** — `/thread?tab=<n>` returns that tab's own
-  chat and any shared chat's turns about that tab, each message tagged with
-  the `browseId` of the thread it is in. Reading it is almost always enough
-  to answer "what's going on over there".
+- **See what was discussed there** — `/thread?tab=<n>` returns every message
+  about that tab, whichever chat it was in, each tagged with the `browseId` of
+  that chat. Reading it is almost always enough to answer "what's going on over
+  there".
 - **Open something new** — `/open` makes a fresh tab and shows it; the user's
   other tabs stay open, and the reply carries the new tab's label. Use this for
   "open … and compare."
 - **Switch the user into a tab** — `/focus?tab=<n>` brings an existing tab to
-  the foreground *and* moves them into its conversation (a full switch, like
-  clicking the tab). Use it when they want to *be* in that tab — typically after
+  the foreground, like clicking it. This conversation comes with them, unless
+  that tab keeps a chat of its own. Use it when they want to *be* in that tab — typically after
   you've checked it in place.
 
 Discipline: **checking another tab means reading it by number, not acting on
