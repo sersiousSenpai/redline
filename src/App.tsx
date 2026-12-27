@@ -4545,7 +4545,6 @@ function App() {
           if (arrivalFocus({ activeId, sessionId: payload.sessionId, surface: stageSurfaceRef.current, plateMode: plateModeRef.current, writing, ownChatLaunch }) === "focus" && ownChatLaunch) {
             selectSurfaceRef.current("document");
             focusIntercepted();
-            if (window.innerWidth >= 1100) { setPaneCollapsed(false); setNarrowOpen(NONE_OPENED); }
           } else {
             notice("Your chat became a plan", "Open");
           }
