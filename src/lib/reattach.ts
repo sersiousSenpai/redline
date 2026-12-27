@@ -71,7 +71,8 @@ export interface ReattachIo {
   openTerminal(cwd: string | null): Promise<string | null>;
   /** This terminal is the plan's conversation from now on. */
   bind(sessionId: string, terminalId: string): void;
-  type(sessionId: string, terminalId: string, data: string, freshShell: boolean): Promise<HandoffResult>;
+  /** `ready` runs once its shell is, right before the write; a throw stops it. */
+  type(sessionId: string, terminalId: string, data: string, freshShell: boolean, ready: () => Promise<void>): Promise<HandoffResult>;
   clipboard(text: string): Promise<void>;
   /** Re-read the summaries. */
   refresh(): void;
@@ -247,13 +248,29 @@ export function createReattach(io: ReattachIo, changed: (prev: RestoreAttempts, 
       terminalId ??= io.terminalOf(sessionId);
       if (terminalId && !(await io.usable(terminalId).catch(() => false))) terminalId = null;
       const fresh = !terminalId;
+      const before = io.terminalOf(sessionId);
       terminalId ??= await io.openTerminal(projectPath);
       if (!terminalId) return fail("Redline couldn't open a terminal.");
       if (!mine()) return "started";
       io.bind(sessionId, terminalId);
       dispatch({ type: "dispatched", sessionId, run: id, terminalId, history: prep.history });
       const command = buildResumeCommand(sessionId, new Date(), prep.cwd, undone, prep.primed, { backend: harness, ...bins, model: s.model, effort: s.effort });
-      const typed = await io.type(sessionId, terminalId, `${fresh ? "" : CLEAR_LINE}${command}\r`, fresh);
+      // Someone can have resumed it since it was looked at: a new shell takes
+      // seconds to start. Its own rc files are not looked at for a CLI.
+      let found: Release = { state: "free", terminalId };
+      const typed = await io.type(sessionId, terminalId, `${fresh ? "" : CLEAR_LINE}${command}\r`, fresh, async () => {
+        found = await io.release(sessionId, fresh ? null : terminalId, harness, "nothing").catch((e): Release => ({ state: "unsure", why: reason(e) }));
+        if (found.state !== "free") throw found.state;
+      });
+      found = found as Release;
+      if (found.state !== "free") {
+        if (before) io.bind(sessionId, before);
+        if (fresh) io.closeTerminal(terminalId);
+        if (!auto && found.state !== "held") return fail(refusal(found, who) ?? `${who} has this plan's conversation open again. Try again.`);
+        dispatch({ type: "drop", sessionId });
+        io.refresh();
+        return "alive";
+      }
       if (!typed.ok) return fail(`Redline couldn't type into its terminal: ${typed.reason}`);
       watch(sessionId, id, terminalId, who);
       return "started";

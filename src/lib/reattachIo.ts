@@ -55,16 +55,16 @@ export function createIo(app: { readonly current: ReattachDeps }): ReattachIo {
       // Before the resumed CLI's own SessionStart, so it binds as it starts.
       void import("../components/agent/convo/api").then((api) => api.convoPrebind(terminalId, sessionId)).catch(() => {});
     },
-    async type(sessionId, terminalId, data, freshShell) {
+    async type(sessionId, terminalId, data, freshShell, ready) {
       const journal = (stage: string, detail?: string) =>
         void invoke("record_handoff_event", { sessionId, stage, detail: detail ?? null }).catch(() => {});
       const done = freshShell
         ? // Held until the shell has drawn its prompt, so the command is echoed
           // once (`SHELL_PROMPT`); a prompt nobody recognised is no reason to wait.
           await deliverToTerminal({ ...tauriHandoffDeps, journal }, terminalId, [
-            { stage: "launch", data, awaitBefore: SHELL_PROMPT, awaitTimeoutMs: PROMPT_TIMEOUT_MS, fallbackSettleMs: 0 },
+            { stage: "launch", data, awaitBefore: SHELL_PROMPT, awaitTimeoutMs: PROMPT_TIMEOUT_MS, fallbackSettleMs: 0, ready },
           ])
-        : await tauriHandoffDeps.writeChecked(terminalId, data).then(
+        : await ready().then(() => tauriHandoffDeps.writeChecked(terminalId, data)).then(
             () => (journal("handoff_launch_written"), { ok: true as const }),
             (e: unknown) => ({ ok: false as const, stage: "launch" as const, reason: String(e) }),
           );

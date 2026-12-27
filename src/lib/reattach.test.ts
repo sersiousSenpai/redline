@@ -76,7 +76,15 @@ beforeEach(() => {
     closeTerminal: (id) => void log.push(`close:${id}`),
     openTerminal: async () => (log.push("open"), `new${++opened}`),
     bind: (_s, id) => ((terminal = id), void log.push(`bind:${id}`)),
-    type: async (_s, id, data, fresh) => (log.push(`type:${id}:${data.startsWith("\x15") ? "cleared" : "plain"}${fresh ? ":fresh" : ""}`), { ok: true }),
+    type: async (_s, id, data, fresh, ready) => {
+      try {
+        await ready();
+      } catch (e) {
+        return { ok: false, stage: "launch", reason: String(e) };
+      }
+      log.push(`type:${id}:${data.startsWith("\x15") ? "cleared" : "plain"}${fresh ? ":fresh" : ""}`);
+      return { ok: true };
+    },
     clipboard: async (text) => void log.push(`copied:${text.includes("--resume")}`),
     refresh: () => void log.push("refresh"),
     toast: ({ message }) => void toasts.push(message),
@@ -92,7 +100,7 @@ describe("what Reattach does, by what became of the session", () => {
   it("the CLI has exited: resumes it, armed before the command, in a terminal out of sight", async () => {
     const r = make();
     await r.run("s1", "press");
-    expect(log).toEqual(["release:null:idle", "prepare", "arm", "open", "bind:new1", "type:new1:plain:fresh"]);
+    expect(log).toEqual(["release:null:idle", "prepare", "arm", "open", "bind:new1", "release:null:nothing", "type:new1:plain:fresh"]);
     expect(at(r)).toMatchObject({ phase: "waiting", terminalId: "new1" });
   });
 
@@ -101,13 +109,13 @@ describe("what Reattach does, by what became of the session", () => {
     shell.t1 = true;
     release = () => free("t1");
     await make().run("s1", "press");
-    expect(log).toEqual(["release:t1:idle", "prepare", "arm", "bind:t1", "type:t1:cleared"]);
+    expect(log).toEqual(["release:t1:idle", "prepare", "arm", "bind:t1", "release:t1:nothing", "type:t1:cleared"]);
   });
 
   it("Claude is open but idle: that CLI ends, and the same terminal resumes it", async () => {
     terminal = "t1";
     release = (mayEnd) => {
-      expect(mayEnd).toBe("idle");
+      expect(mayEnd).toBe(shell.t1 ? "nothing" : "idle");
       shell.t1 = true; // the shell is back
       return free("t1");
     };
@@ -126,7 +134,8 @@ describe("what Reattach does, by what became of the session", () => {
   });
 
   it("the agent is busy: asks first; yes stops it, no leaves it", async () => {
-    release = (mayEnd) => (mayEnd === "working" ? free("t1") : { state: "busy" });
+    let ended = false;
+    release = (mayEnd) => ((ended ||= mayEnd === "working") ? free("t1") : { state: "busy" });
     const r = make();
     await r.run("s1", "press");
     expect(at(r).phase).toBe("asking");
@@ -244,6 +253,16 @@ describe("a failed Reattach says why and can be tried again", () => {
 });
 
 describe("races", () => {
+  it("someone resumed it after it was looked at: a press types nothing either, and says so", async () => {
+    let looks = 0;
+    release = () => (++looks === 1 ? free() : { state: "idle" });
+    const r = make();
+    await r.run("s1", "press");
+    expect(typed()).toEqual([]);
+    expect(at(r)).toMatchObject({ phase: "failed", error: "Claude has this plan's conversation open again. Try again." });
+    expect(log.slice(-2)).toEqual(["close:new1", "disarm"]);
+  });
+
   it("pressed twice: one resume", async () => {
     const r = make();
     const [a, b] = await Promise.all([r.run("s1", "press"), r.run("s1", "press")]);
@@ -321,7 +340,8 @@ describe("the automatic one", () => {
   it("ends nothing, ever: looks, and only resumes what is gone", async () => {
     const r = make();
     expect(await r.run("s1", "auto")).toBe("started");
-    expect(log.filter((x) => x.startsWith("release"))).toEqual(["release:null:nothing"]);
+    // Twice: before a word is said, and right before the command is typed.
+    expect(log.filter((x) => x.startsWith("release"))).toEqual(["release:null:nothing", "release:null:nothing"]);
   });
 
   it("a conversation still open is no crash: not a word on screen", async () => {
@@ -345,11 +365,28 @@ describe("the automatic one", () => {
     expect(at(r)).toBeUndefined();
   });
 
+  it("someone resumed it while the new shell was starting: nothing typed, nothing said", async () => {
+    terminal = "t1";
+    let looks = 0;
+    for (const state of ["idle", "busy", "elsewhere", "held"] as const) {
+      release = () => (++looks % 2 ? free() : { state });
+      log.length = 0;
+      const r = make();
+      expect(await r.run("s1", "auto")).toBe("alive");
+      expect(typed()).toEqual([]);
+      expect(at(r)).toBeUndefined();
+      expect(terminal).toBe("t1");
+      expect(log.filter((x) => /^(close|disarm)/.test(x))).toEqual([expect.stringMatching(/^close:new/), "disarm"]);
+    }
+    expect(toasts).toEqual([]);
+  });
+
   it("a press that lands while it looks wins", async () => {
     const slow = later<Release>();
-    release = (mayEnd) => (mayEnd === "nothing" ? slow.promise : free());
+    release = () => slow.promise;
     const r = make();
     const auto = r.run("s1", "auto");
+    release = () => free();
     await r.run("s1", "press");
     slow.done(free());
     expect(await auto).toBe("busy");
