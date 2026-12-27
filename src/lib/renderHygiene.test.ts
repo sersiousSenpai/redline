@@ -76,9 +76,9 @@ describe("polling", () => {
     expect(source).not.toMatch(/\bsetInterval\(/);
   });
 
-  it("the shell runs no lsof of its own: it follows the fleet poll's report", () => {
+  it("the shell runs no lsof of its own: it reads the fleet poll's report", () => {
     expect(app).not.toMatch(/"pty_cwds?"|"pty_procs"/);
-    expect(element("TerminalLayer")).toContain("onFocusedCwd={handleFocusedCwd}");
+    expect(element("TerminalLayer")).toContain("onRepos={setTermRepos}");
   });
 
   it("the dock samples cwds and processes on one clock", () => {

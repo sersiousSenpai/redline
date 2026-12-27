@@ -5,7 +5,7 @@ import { act, createRef, StrictMode, useContext } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ menuIds: [] as string[], windowFocused: true, focusChanged: null as null | ((event: { payload: boolean }) => void), notify: vi.fn(), invoke: vi.fn(), inventory: [] as { id: string; cwd: string | null; pid: number | null; alive: boolean; kept?: boolean; persist?: boolean; startedAt?: number; exit?: number; meta?: unknown }[], closeHandler: null as null | ((event: { preventDefault: () => void }) => void), quitSettings: { helperActive: true, keepOnQuit: true, askOnQuit: true }, cwd: null as string | null, listeners: new Map<string, (event: { payload: unknown }) => void>(), attention: [] as unknown[], procs: [] as unknown[] }));
+const mocks = vi.hoisted(() => ({ menuIds: [] as string[], windowFocused: true, focusChanged: null as null | ((event: { payload: boolean }) => void), notify: vi.fn(), invoke: vi.fn(), inventory: [] as { id: string; cwd: string | null; pid: number | null; alive: boolean; kept?: boolean; persist?: boolean; startedAt?: number; exit?: number; meta?: unknown }[], closeHandler: null as null | ((event: { preventDefault: () => void }) => void), quitSettings: { helperActive: true, keepOnQuit: true, askOnQuit: true }, cwd: null as string | null, icons: new Map<string, unknown>(), listeners: new Map<string, (event: { payload: unknown }) => void>(), attention: [] as unknown[], procs: [] as unknown[] }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
 vi.mock("@tauri-apps/plugin-notification", () => ({ isPermissionGranted: async () => true, requestPermission: async () => "granted", sendNotification: mocks.notify }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: async (name: string, handler: (event: { payload: unknown }) => void) => { mocks.listeners.set(name, handler); return () => { if (mocks.listeners.get(name) === handler) mocks.listeners.delete(name); }; } }));
@@ -16,7 +16,7 @@ vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({
   isFocused: async () => mocks.windowFocused,
   onFocusChanged: async (handler: (event: { payload: boolean }) => void) => { mocks.focusChanged = handler; return () => {}; },
 }) }));
-vi.mock("../hooks/useRepoIcons", () => ({ useRepoIcons: () => new Map() }));
+vi.mock("../hooks/useRepoIcons", () => ({ useRepoIcons: () => mocks.icons }));
 vi.mock("./TerminalView", async () => {
   const { enqueuePtyOp } = await import("../lib/ptyFence");
   return { enqueuePtyOp, focusTerminalView: () => {}, TerminalView: ({ id, visible, onUserInput, onInterrupt, onUserData }: { id: string; visible: boolean; onUserInput: (id: string) => void; onInterrupt: (id: string) => void; onUserData: (id: string, data: string) => void }) => <div data-terminal-id={id} data-visible={visible}><button data-type={id} onClick={() => { onUserInput(id); onUserData(id, "y"); }}>Type</button><button data-nav={id} onClick={() => { onUserInput(id); onUserData(id, "\x1b[B"); }}>Down</button><button data-esc={id} onClick={() => { onUserInput(id); onInterrupt(id); }}>Esc</button></div> };
@@ -51,7 +51,7 @@ const click = async (selector: string) => {
 let walls: Record<string, WallData> = {};
 let wallKey: string | null = "w1";
 let changes: [string, WallData][] = [];
-type MountProps = { boundTerminalIds?: readonly string[]; onTabIdsChange?: (ids: string[]) => void; onAdopted?: (list: readonly unknown[]) => void; heldTerminalIds?: ReadonlySet<string>; heldPlanTitles?: ReadonlyMap<string, string>; onStatesChange?: (states: ReadonlyMap<string, { state: string; label: string }>) => void; collapsed?: boolean; onNeedsYouChange?: (count: number) => void; onFocusedCwd?: (id: string, cwd: string) => void; onActiveTabChange?: (id: string) => void; solo?: string | null; frame?: WallFrame | null; peers?: PeerWall[]; onPeerFocus?: (key: string) => void; watchIds?: string[]; onProcs?: (rows: readonly unknown[], at: number) => void };
+type MountProps = { boundTerminalIds?: readonly string[]; onTabIdsChange?: (ids: string[]) => void; onAdopted?: (list: readonly unknown[]) => void; heldTerminalIds?: ReadonlySet<string>; heldPlanTitles?: ReadonlyMap<string, string>; onStatesChange?: (states: ReadonlyMap<string, { state: string; label: string }>) => void; collapsed?: boolean; onNeedsYouChange?: (count: number) => void; onRepos?: (repos: ReadonlyMap<string, string>) => void; onActiveTabChange?: (id: string) => void; solo?: string | null; frame?: WallFrame | null; peers?: PeerWall[]; onPeerFocus?: (key: string) => void; watchIds?: string[]; onProcs?: (rows: readonly unknown[], at: number) => void };
 let props: MountProps = {};
 const order = () => (wallKey ? walls[wallKey]?.tiles ?? [] : []);
 function view() {
@@ -73,7 +73,7 @@ function view() {
         collapsed={props.collapsed ?? false}
         onNeedsYouChange={props.onNeedsYouChange}
         onStatesChange={props.onStatesChange}
-        onFocusedCwd={props.onFocusedCwd}
+        onRepos={props.onRepos}
         onActiveTabChange={props.onActiveTabChange}
         solo={props.solo ?? null}
         frame={props.frame ?? null}
@@ -125,6 +125,7 @@ beforeEach(() => {
   mocks.windowFocused = true;
   mocks.focusChanged = null;
   mocks.attention = [];
+  mocks.icons = new Map();
   mocks.procs = [];
   mocks.invoke.mockReset().mockImplementation(async (command, args) => {
     if (command === "pty_list") return mocks.inventory;
@@ -680,18 +681,42 @@ describe("the fleet poll", () => {
     expect(count("pty_procs")).toBe(procs + 1);
   });
 
-  it("hands the host the focused terminal's cwd from the same reads, once per change", async () => {
-    const seen: [string, string][] = [];
+  it("hands the host each terminal's repo from the same reads, once per change", async () => {
+    const seen: [string, string][][] = [];
+    mocks.icons = new Map(["/work/api", "/work/web"].map((root) => [root, { root, git: true }]));
     mocks.cwd = "/work/api";
-    await mount({ onFocusedCwd: (id, cwd) => seen.push([id, cwd]) });
+    await mount({ onRepos: (repos) => seen.push([...repos]) });
     const id = await open();
     expect(focused()).toBe(id);
-    expect(seen).toEqual([[id, "/work/api"]]);
+    expect(seen[seen.length - 1]).toEqual([[id, "/work/api"]]);
+    const settled = seen.length;
     await tick(6000);
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(settled);
     mocks.cwd = "/work/web";
     await tick(6000);
-    expect(seen).toEqual([[id, "/work/api"], [id, "/work/web"]]);
+    expect(seen).toHaveLength(settled + 1);
+    expect(seen[settled]).toEqual([[id, "/work/web"]]);
+  });
+
+  it("reports a repo's own root, and nothing until it is known or where there is none", async () => {
+    const seen: [string, string][][] = [];
+    const last = () => seen[seen.length - 1];
+    mocks.cwd = "/repos/api/src/routes";
+    await mount({ onRepos: (repos) => seen.push([...repos]) });
+    const id = await open();
+    expect(last()).toEqual([]);
+    mocks.icons = new Map([["/repos/api/src/routes", { root: "/repos/api", git: true }], ["/downloads/stuff", { root: "/downloads/stuff", git: false }]]);
+    await rerender();
+    expect(last()).toEqual([[id, "/repos/api"]]);
+    mocks.cwd = "/downloads/stuff";
+    await tick(12_000);
+    expect(last()).toEqual([]);
+    expect(seen.flat().every(([, repo]) => repo === "/repos/api")).toBe(true);
+    // Dotfiles kept in git don't make the home folder a repo.
+    mocks.icons = new Map([["/users/test/notes", { root: "/Users/test", git: true }]]);
+    mocks.cwd = "/users/test/notes";
+    await tick(6000);
+    expect(last()).toEqual([]);
   });
 });
 

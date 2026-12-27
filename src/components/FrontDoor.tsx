@@ -118,9 +118,8 @@ export interface FrontDoorProps {
   choice: ProjectChoice;
   onChoiceChange: (next: ProjectChoice) => void;
   projectOptions: ProjectOption[];
-  /** The rest of what `resolveLaunchProject` reads: the folder open in the
-   *  sidebar and the last repo a launch shipped into. */
-  openFolder: string | null;
+  /** The rest of what `resolveLaunchProject` reads: the last repo a launch
+   *  shipped into. */
   lastLaunchProject: string | null;
   /** Where ⏎ would launch, whenever that changes. The composer resolves it,
    *  because the sentence is the composer's; App needs it for the readiness
@@ -263,7 +262,6 @@ function FrontDoorView(props: FrontDoorProps) {
     choice,
     onChoiceChange,
     projectOptions,
-    openFolder,
     lastLaunchProject,
     onResolvedProjectChange,
     attachments,
@@ -313,8 +311,8 @@ function FrontDoorView(props: FrontDoorProps) {
   const deferredText = useDeferredValue(text);
   const resolvedProject = useMemo(
     // A chat's repo is the chat's own: nothing here to resolve.
-    () => workbench ? null : resolveLaunchProject(deferredText, choice, { projectOptions, openFolder, lastLaunchProject }),
-    [!workbench, deferredText, choice, projectOptions, openFolder, lastLaunchProject],
+    () => workbench ? null : resolveLaunchProject(deferredText, choice, { projectOptions, lastLaunchProject }),
+    [!workbench, deferredText, choice, projectOptions, lastLaunchProject],
   );
   useEffect(() => {
     onResolvedProjectChange(resolvedProject);

@@ -52,7 +52,7 @@ afterEach(async () => {
 
 const handlers = () => ({ onPlan: vi.fn(), onRun: vi.fn(), onDraft: vi.fn(), onDraftPrompt: vi.fn(), onWebsearch: vi.fn(() => true) });
 async function render(props: Partial<ChatRoomProps> = {}) {
-  await act(async () => root.render(<ChatRoom companionId="c1" cwd={null} onSelectChat={() => {}} onDeleted={() => {}} onClose={() => {}} {...props}/>));
+  await act(async () => root.render(<ChatRoom companionId="c1" onSelectChat={() => {}} onDeleted={() => {}} onClose={() => {}} {...props}/>));
 }
 const type = (text: string) => act(async () => writeSharedDraft("rl.chatDraft.c1", text));
 const field = () => host.querySelector<HTMLTextAreaElement>("[data-chat-composer] textarea")!;
@@ -242,8 +242,8 @@ describe("the repo by the title", () => {
 
   it("New project… makes a folder and binds this chat to it", async () => {
     const onCreateProject = vi.fn(async () => "/w/tray");
-    answers.companion_set_project = "/w/tray";
     await render({ ...handlers(), onCreateProject });
+    answers.companion_set_project = answers.companion_get_project = "/w/tray";
     await act(async () => chip().click());
     await act(async () => menuRows().find(row => row.textContent?.startsWith("New project"))!.click());
     const name = document.querySelector<HTMLInputElement>('[aria-label="Project name"]')!;
@@ -252,6 +252,64 @@ describe("the repo by the title", () => {
     expect(onCreateProject).toHaveBeenCalledWith("tray");
     expect(calls.find(c => c.cmd === "companion_set_project")?.args).toEqual({ companionId: "c1", projectPath: "/w/tray" });
     expect(chip().textContent).toBe("tray");
+  });
+
+  it("moving a chat that has said something says its agent starts fresh there; a new one just moves", async () => {
+    const thread = () => host.querySelector("[data-chat-messages]")!.textContent;
+    const projectOptions = ["tray", "qwallah"].map(name => ({ path: `/w/${name}`, name, source: "session" as const }));
+    const move = async (name: string) => {
+      answers.companion_set_project = answers.companion_get_project = `/w/${name}`;
+      await act(async () => chip().click());
+      await act(async () => menuRows().find(row => row.querySelector("strong")!.textContent === name)!.click());
+    };
+    answers.companion_get_project = "/w/redline";
+    await render({ ...handlers(), projectOptions });
+    expect(chip().textContent).toBe("redline");
+    await move("tray");
+    expect(calls.find(c => c.cmd === "companion_set_project")?.args).toEqual({ companionId: "c1", projectPath: "/w/tray" });
+    expect(chip().textContent).toBe("tray");
+    expect(thread()).not.toContain("Moved to");
+    turn.messages = talked;
+    await render({ ...handlers(), projectOptions });
+    await move("qwallah");
+    expect(thread()).toContain("Moved to qwallah. The agent starts fresh there, with a recap of your recent messages.");
+  });
+
+  it("a repo picked in the side panel shows on the chip", async () => {
+    await render(handlers());
+    expect(chip().textContent).toBe("No repo");
+    answers.companion_get_project = "/w/tray";
+    await act(async () => { window.dispatchEvent(new Event("redline:chats-changed")); });
+    expect(chip().textContent).toBe("tray");
+  });
+
+  it("where an older chat kept its repo is read once, saved on the chat, and let go", async () => {
+    localStorage.setItem("rl.chatProject.c1", JSON.stringify({ path: "/w/tray" }));
+    answers.companion_set_project = "/w/tray";
+    await render(handlers());
+    expect(calls.find(c => c.cmd === "companion_set_project")?.args).toEqual({ companionId: "c1", projectPath: "/w/tray" });
+    expect(localStorage.getItem("rl.chatProject.c1")).toBeNull();
+  });
+
+  it("a new chat from this one starts in its repo", async () => {
+    answers.companion_get_project = "/w/redline";
+    answers.companion_create = { companionId: "c2", title: "Chat" };
+    await render(handlers());
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-chat-toolbar] button")!.click());
+    await act(async () => [...document.querySelectorAll<HTMLElement>("button")].find(b => /new chat/i.test(b.textContent ?? ""))!.click());
+    expect(calls.find(c => c.cmd === "companion_create")?.args).toEqual({ title: null, projectPath: "/w/redline" });
+  });
+
+  it("a new chat is in everyone's list before it opens, or its tab says No repo", async () => {
+    const order: string[] = [];
+    const changed = () => order.push("listed");
+    window.addEventListener("redline:chats-changed", changed);
+    answers.companion_create = { companionId: "c2", title: "Chat" };
+    await render({ ...handlers(), onSelectChat: () => order.push("opened") });
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-chat-toolbar] button")!.click());
+    await act(async () => [...document.querySelectorAll<HTMLElement>("button")].find(b => /new chat/i.test(b.textContent ?? ""))!.click());
+    window.removeEventListener("redline:chats-changed", changed);
+    expect(order).toEqual(["listed", "opened"]);
   });
 });
 

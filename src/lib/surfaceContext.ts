@@ -17,9 +17,11 @@
 
 import type { SurfaceInfo } from "./activeSurface";
 import type { LaunchDestination } from "./frontDoor";
+import type { PageProject } from "../workbench/project";
 
-/** The browser tab the composer would quote, as BrowserPane reports it. */
-export interface BrowserIslandPage {
+/** The browser tab the composer would quote, as BrowserPane reports it, with
+ *  what its repo is worked out from (`projectOfPage`). */
+export interface BrowserIslandPage extends PageProject {
   label: string;
   title: string;
   url: string;

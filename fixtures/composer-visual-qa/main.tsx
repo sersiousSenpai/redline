@@ -25,7 +25,7 @@ const PROJECTS: FrontDoorProps["projectOptions"] = [{ path: "/Users/dev/redline"
 
 function composer(over: Partial<FrontDoorProps>, choice: BackendChoice, setChoice: (c: BackendChoice) => void) {
   return <FrontDoor floating recents={[]} onOpenRecent={noop} autoFocusOnShow={false}
-    visible choice={null} onChoiceChange={noop} openFolder={null} lastLaunchProject={null}
+    visible choice={null} onChoiceChange={noop} lastLaunchProject={null}
     projectOptions={PROJECTS} onResolvedProjectChange={noop}
     attachments={[]} onAttachmentsChange={noop} readiness={[SKILLS]} onFix={async () => true} pending={null} onLaunch={noop} refusal={null}
     onDrafter={noop} onChat={noop} chatEnabled destination="plan" onDestinationChange={noop}
@@ -54,7 +54,7 @@ function Scene() {
   </div>;
   return <div className="qa-shell">{sidebar}
     <main data-qa-scene className="qa-pane">
-      <ChatRoom companionId="qa" onSelectChat={noop} onDeleted={noop} cwd={null} onClose={noop} expanded
+      <ChatRoom companionId="qa" onSelectChat={noop} onDeleted={noop} onClose={noop} expanded
         projectOptions={PROJECTS} readiness={[SKILLS]} onFix={async () => true} onPlan={noop} onRun={noop} onDraft={noop} onDraftPrompt={noop} onWebsearch={() => true} onCreateProject={async () => null}/>
     </main>
   </div>;

@@ -635,6 +635,13 @@ const CLAUDE_MODELS = [
 const fixtureDrafts = new Map<string, { docJson: string | null; docMarkdown: string; projectPath: string | null; updatedAt: number }>();
 let fixtureDraftSeq = 0;
 
+/** Chats made in this page, and the repo each was moved to. */
+const fixtureChats: { companionId: string; title: string; createdAt: number; updatedAt: number; projectPath?: string }[] = [];
+const fixtureChatRepos = new Map<string, string | null>();
+let fixtureChatSeq = 0;
+const chatRows = () =>
+  [...(state.scenario?.chats ?? []), ...fixtureChats].map((c) => ({ ...c, projectPath: fixtureChatRepos.has(c.companionId) ? (fixtureChatRepos.get(c.companionId) ?? undefined) : c.projectPath, status: "active" }));
+
 const handlers: Record<string, Handler> = {
   // Boot: one snapshot decides the first frame (App's "Core bootstrap").
   bootstrap_state: () => ({
@@ -671,13 +678,22 @@ const handlers: Record<string, Handler> = {
   fork_thread_model: () => [null, null],
 
   // Chats.
-  companion_list: () =>
-    (state.scenario?.chats ?? []).map((c) => ({ ...c, status: "active" })),
+  companion_list: () => chatRows(),
+  companion_create: (a) => {
+    const chat = { companionId: `chat-new-${++fixtureChatSeq}`, title: String(a?.title ?? "New chat"), createdAt: clock.now, updatedAt: clock.now, projectPath: (a?.projectPath as string | null) ?? undefined };
+    fixtureChats.push(chat);
+    return { ...chat, status: "active" };
+  },
   companion_get_thread: () => [],
   adopt_attachments: (args) => (args as { text: string }).text,
   companion_prewarm: () => null,
   companion_release: () => null,
-  companion_get_project: (a) => state.scenario?.chats.find((c) => c.companionId === a?.companionId)?.projectPath ?? null,
+  companion_get_project: (a) => chatRows().find((c) => c.companionId === a?.companionId)?.projectPath ?? null,
+  companion_set_project: (a) => {
+    const path = (a?.projectPath as string | null) ?? null;
+    fixtureChatRepos.set(String(a?.companionId), path);
+    return path;
+  },
   // What its turns run on before a pick: the seat's model.
   companion_runs_on: () => ({ backend: "claude-code", model: "claude-opus-4-5", effort: "high" }),
   companion_changes: () => [],
@@ -880,7 +896,7 @@ const handlers: Record<string, Handler> = {
   // A repo has no logo file: the dock draws its generated mark.
   repo_icon: (a) => {
     const cwd = String(a?.cwd ?? HOME);
-    return { root: cwd, name: cwd.split("/").filter(Boolean).pop() ?? cwd, dataUrl: null };
+    return { root: cwd, name: cwd.split("/").filter(Boolean).pop() ?? cwd, dataUrl: null, git: true };
   },
   // The file tree of a session's repo: a plausible top level.
   list_dir: (a) => {
@@ -888,8 +904,12 @@ const handlers: Record<string, Handler> = {
     const names = FILE_TREE[dir.slice(DIN.length)] ?? (dir.startsWith(DIN) ? [] : ["docs", "src", "README.md", "package.json"]);
     return names.map((name) => ({ name, path: `${dir}/${name}`, isDir: !name.includes(".") }));
   },
-  // The Files and Changes rails (W4): the din repo's working tree.
-  git_gui_status: () => ({
+  // The Files and Changes rails (W4): the din repo's working tree, and any
+  // other repo's own, so the two can't be mistaken.
+  git_gui_status: (a) => String(a?.repo).replace(/\/+$/, "") !== DIN ? {
+    branch: "main", head: "77aa01c2d3", upstream: "origin/main", ahead: 0, behind: 0, inProgress: null,
+    staged: [], unstaged: [{ path: "README.md", status: "M" }], conflicted: [],
+  } : ({
     branch: "feat/durable-jobs",
     head: "4f1c2a9e0b",
     upstream: "origin/feat/durable-jobs",
@@ -906,6 +926,7 @@ const handlers: Record<string, Handler> = {
     ],
     conflicted: [],
   }),
+  review_open: (a) => ({ reviewId: `qa-review:${String(a?.repo)}`, repoPath: a?.repo, source: a?.source ?? "uncommitted", createdAt: clock.now, updatedAt: clock.now }),
   review_diff: (a) => {
     const lines = (add: number, del: number) => [
       ...Array.from({ length: add }, () => ({ kind: "add", oldLine: null, newLine: 1, text: "+" })),

@@ -70,7 +70,7 @@ function parsePane(raw: unknown): AnyPane | null {
   switch (raw.kind) {
     case "door": {
       const destination = DOOR_DESTINATIONS.find((x) => x === d.destination);
-      pane = { id: raw.id, kind: "door", data: { draftKey: str(d.draftKey) && d.draftKey ? d.draftKey : DEFAULT_DOOR_DRAFT_KEY, ...(destination ? { destination } : {}) } };
+      pane = { id: raw.id, kind: "door", data: { draftKey: str(d.draftKey) && d.draftKey ? d.draftKey : DEFAULT_DOOR_DRAFT_KEY, ...(destination ? { destination } : {}), ...(isRecord(d.project) ? { project: { path: str(d.project.path) && d.project.path ? d.project.path : null } } : {}) } };
       break;
     }
     case "plan":

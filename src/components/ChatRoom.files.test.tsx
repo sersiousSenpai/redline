@@ -52,7 +52,7 @@ afterEach(async () => {
   await act(async () => { for (const id of ["c1", "c2"]) for (const part of ["Draft", "Files"]) writeSharedDraft(`rl.chat${part}.${id}`, ""); root.unmount(); });
   host.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
-const room = (id: string) => <div key={id} data-side={id}><ChatRoom companionId={id} cwd={null} onSelectChat={() => {}} onDeleted={() => {}} onClose={() => {}}/></div>;
+const room = (id: string) => <div key={id} data-side={id}><ChatRoom companionId={id} onSelectChat={() => {}} onDeleted={() => {}} onClose={() => {}}/></div>;
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 2)); });
 /** The code that keeps a file loads with the first one, however busy the machine is. */
 const kept = (paths: string[], id = "c1") => vi.waitFor(() => expect(held(id)).toEqual(paths));

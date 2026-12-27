@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { Surface } from "../config/workspace";
 import { HOME_KEY, emptyWorkbench, singletonHolder, type PaneInit, type SplitDirection, type WorkbenchState } from "./model";
 import { reduce, type WorkbenchAction } from "./reducer";
-import { findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectFocusedDoorDestination, selectLayoutKey, selectStageView, selectVisibleCompanion, stageView, surfaceOfPane, tileOf } from "./view";
+import { findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectFocusedDoorDestination, selectFocusedDoorProject, selectLayoutKey, selectStageView, selectVisibleCompanion, stageView, surfaceOfPane, tileOf } from "./view";
 
 const browser: PaneInit = { kind: "browser", data: { workspace: "regular" } };
 const file = (path: string): PaneInit => ({ kind: "file", data: { path } });
@@ -132,6 +132,19 @@ describe("the plate's face", () => {
     expect(focusedDoorDraftKey(s, "fallback")).toBe("k");
     expect(selectFocusedDoorDestination(s)).toBe("browser");
     expect(focusedDoorDraftKey(apply([{ type: "selectSession", key: "plan:s" }]), "fallback")).toBe("fallback");
+  });
+});
+
+describe("a door's own repo", () => {
+  const door = (project?: { path: string | null }): PaneInit => ({ kind: "door", data: { draftKey: "k", ...(project ? { project } : {}) } });
+  it("only a ⌘T door of its own answers: null until its chip is touched", () => {
+    const own = (pane: PaneInit) => selectFocusedDoorProject(apply([{ type: "ensureDefaults", key: HOME_KEY }, { type: "openTab", pane }]));
+    expect(own(door())).toBeNull();
+    expect(own(door({ path: "/w/tray" }))).toEqual({ path: "/w/tray" });
+    expect(own(door({ path: null }))).toEqual({ path: null });
+    // Home's door keeps its repo with its sentence, outside the pane.
+    expect(selectFocusedDoorProject(apply([{ type: "ensureDefaults", key: HOME_KEY }]))).toBeUndefined();
+    expect(own(browser)).toBeUndefined();
   });
 });
 

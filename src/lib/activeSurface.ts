@@ -43,13 +43,14 @@ export interface SurfaceInputs {
   /** The active plan review session, when one is selected. */
   activeId: string | null;
   planTitle: string | null;
-  planProject: string | null;
+  /** The repo of the tab on screen (`workbench/project.ts`), as the user sees
+   *  it: whatever is on screen reports this one. */
+  project: string | null;
   /** The browser pane's active tab, when the browser is open. */
   activeTab: { url: string; title: string; browseId: string } | null;
   reviewId: string | null;
   reviewRepo: string | null;
   drafterDraftId: string | null;
-  drafterProject: string | null;
   /** The file open in the folder-explorer viewer (terminal-ish context). */
   activeFile: string | null;
   /** Which face the document plate is showing (the focused document kind,
@@ -73,7 +74,7 @@ export function deriveActiveSurface(s: SurfaceInputs): SurfaceInfo {
       id: s.reviewId,
       label: s.reviewRepo,
       detail: null,
-      projectPath: s.reviewRepo,
+      projectPath: s.project,
     };
   }
   if (s.drafterOpen) {
@@ -83,7 +84,7 @@ export function deriveActiveSurface(s: SurfaceInputs): SurfaceInfo {
       id: s.drafterDraftId,
       label: null,
       detail: null,
-      projectPath: s.drafterProject,
+      projectPath: s.project,
     };
   }
   if (s.browserOpen) {
@@ -93,7 +94,7 @@ export function deriveActiveSurface(s: SurfaceInputs): SurfaceInfo {
       id: s.activeTab?.browseId ?? null,
       label: s.activeTab?.title ?? null,
       detail: s.activeTab?.url ?? null,
-      projectPath: null,
+      projectPath: s.project,
     };
   }
   if (s.serversOpen) {
@@ -122,16 +123,16 @@ export function deriveActiveSurface(s: SurfaceInputs): SurfaceInfo {
     };
   }
   if (s.chatOpen) {
-    // A chat is unbound by construction — no document, no project, no plan
-    // margin. It carries an id and a title all the same: it is one named
-    // conversation, and the agent inside it keys on that id.
+    // A chat has no document and no plan margin. It carries an id and a
+    // title all the same: it is one named conversation, and the agent inside
+    // it keys on that id.
     return {
       ...base,
       kind: "chat",
       id: s.chatId,
       label: s.chatTitle,
       detail: null,
-      projectPath: null,
+      projectPath: s.project,
     };
   }
   // The file viewer replaces the document body outright, so it outranks a
@@ -144,7 +145,7 @@ export function deriveActiveSurface(s: SurfaceInputs): SurfaceInfo {
       id: null,
       label: null,
       detail: s.activeFile,
-      projectPath: null,
+      projectPath: s.project,
     };
   }
   if (s.activeId) {
@@ -154,7 +155,7 @@ export function deriveActiveSurface(s: SurfaceInputs): SurfaceInfo {
       id: s.activeId,
       label: s.planTitle,
       detail: s.activeFile,
-      projectPath: s.planProject,
+      projectPath: s.project,
     };
   }
   if (s.hasTerminal || s.activeFile) {
@@ -164,7 +165,7 @@ export function deriveActiveSurface(s: SurfaceInputs): SurfaceInfo {
       id: null,
       label: null,
       detail: s.activeFile,
-      projectPath: null,
+      projectPath: s.project,
     };
   }
   return {
@@ -173,6 +174,6 @@ export function deriveActiveSurface(s: SurfaceInputs): SurfaceInfo {
     id: null,
     label: null,
     detail: null,
-    projectPath: null,
+    projectPath: s.project,
   };
 }

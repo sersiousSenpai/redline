@@ -11,6 +11,7 @@
 
 import type { Surface } from "../config/workspace";
 import {
+  DEFAULT_DOOR_DRAFT_KEY,
   activeSessionOf,
   isSplit,
   activeTabOf,
@@ -194,6 +195,14 @@ export function selectVisibleCompanion(state: WorkbenchState): string | null {
 export function focusedDoorDraftKey(state: WorkbenchState, fallback: string): string {
   const pane = focusedPane(state);
   return pane?.kind === "door" ? pane.data.draftKey : fallback;
+}
+
+/** The repo the focused door tab was set to, null while its chip is
+ *  untouched; undefined where no door tab of its own has the focus (Home's
+ *  door keeps its pick with its sentence). */
+export function selectFocusedDoorProject(state: WorkbenchState): { path: string | null } | null | undefined {
+  const pane = focusedPane(state);
+  return pane?.kind === "door" && pane.data.draftKey !== DEFAULT_DOOR_DRAFT_KEY ? (pane.data.project ?? null) : undefined;
 }
 
 /** The destination the focused door pane remembers, among the ones its

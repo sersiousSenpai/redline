@@ -30,17 +30,15 @@ import { blockingItems, chatBlockingItems, runBlockingItems } from "./readiness"
 export type ProjectChoice = { path: string | null } | null;
 
 export interface LaunchProjectInputs {
-  /** Known repos: every review session's project plus each open folder. */
+  /** Known repos: every review session's project plus each folder seen. */
   projectOptions: ProjectOption[];
-  /** The folder workspace currently open in the sidebar, if any. */
-  openFolder: string | null;
   /** The repo the last successful launch shipped into. */
   lastLaunchProject: string | null;
 }
 
 /** Where ⏎ launches. Precedence: an explicit chip beats everything; then the
- *  repo named in the prompt itself; then the folder the user is browsing;
- *  then the last repo they launched into; then Home. */
+ *  repo named in the prompt itself; then the last repo they launched into;
+ *  then Home. The composer's chip shows the answer before ⏎. */
 export function resolveLaunchProject(
   text: string,
   chip: ProjectChoice,
@@ -48,9 +46,7 @@ export function resolveLaunchProject(
 ): string | null {
   if (chip) return chip.path;
   const guess = guessProjectForPlan(text, opts.projectOptions);
-  if (guess) return guess;
-  if (opts.openFolder) return opts.openFolder;
-  return opts.lastLaunchProject ?? null;
+  return guess ?? opts.lastLaunchProject ?? null;
 }
 
 /** A document's project pick, TAGGED with the document it belongs to.

@@ -254,7 +254,7 @@ import { useResizablePane } from "./hooks/useResizablePane";
 import { useAutoExitFullscreen } from "./hooks/useAutoExitFullscreen";
 import { PaneDivider } from "./components/PaneDivider";
 import { BoundaryFallback, ErrorBoundary } from "./components/ErrorBoundary";
-import { useFrontDoorConversation } from "./hooks/useFrontDoorConversation";
+import { CHATS_CHANGED_EVENT, newChatIn, useFrontDoorConversation } from "./hooks/useFrontDoorConversation";
 import { hasChildOverlay, MonochatIsland } from "./components/MonochatIsland";
 import { SurfaceChips } from "./components/SurfaceChips";
 import {
@@ -367,18 +367,20 @@ import { beginMeasure, endMeasure } from "./workbench/perf";
 // `store`, `persist` and the `view` selectors are the boot-path pieces
 // beyond perf: App reads what the active tab shows straight off the state.
 import { createWorkbenchStore, useWorkbench } from "./workbench/store";
+import { useRailOpen } from "./workbench/useRailOpen";
 import { bootToHome, migrateToWorkbenchOnce, persistWorkbench, readWorkbench, retireLegacyKeys } from "./workbench/persist";
 import { useDraftPaneSync } from "./workbench/useDraftPaneSync";
 import { captureWorkLaunchOrigin, launchedWorkAction, mintedDraftAction, type WorkLaunchOrigin } from "./workbench/workLaunch";
-import { activePanes, doorLands, findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectDrawerCovers, selectFocusedDoorDestination, selectLayoutKey, selectStageView, selectTabCompanion, selectVisibleCompanion, shownPanes, tileOf } from "./workbench/view";
+import { activePanes, doorLands, findPane, focusedDoorDraftKey, kindForSurface, plateFace, selectDrawerCovers, selectFocusedDoorDestination, selectFocusedDoorProject, focusedPane, selectLayoutKey, selectStageView, selectTabCompanion, selectVisibleCompanion, shownPanes, tileOf } from "./workbench/view";
 import { needsYouTerminals, terminalStatus, wallStatus } from "./workbench/status";
 import type { NeedReason } from "./lib/sessionGroups";
 import { HOME_KEY, activeSessionOf, activeTabOf, layoutMinWidth, tabMinWidth, isDocumentKind, isSplit, launchIdOf, launchKey, paneIdsOf, planKey, sessionIdOf, singletonHolder, type AnyPane, type PaneInit, type PaneKind, type SessionKey, type WorkbenchState } from "./workbench/model";
 import type { CliView } from "./components/agent/AgentPane";
 import type { EdgeSessionTone } from "./workbench/RightRail";
 import { doorDraftKey } from "./workbench/model";
-import { NO_NARROW_OPEN, narrowLayoutInputs, responsivePose, settleNarrowOpen, type NarrowOpen } from "./workbench/poses";
-import { RAIL_EDGE_W, SIDEBAR_EDGE_W, SIDEBAR_MIN_W, RAIL_MAX_W, RAIL_MEMORY_KEY, RAIL_MIN_W, clampRailWidth, clampSidebarWidth, parseRailMemory, railTabFor, railTabsFor, rememberRailTab, type RailMemory, type RailTab } from "./workbench/rail";
+import { NONE_OPENED, narrowLayoutInputs, narrowOpenIn, responsivePose, settleNarrowOpen } from "./workbench/poses";
+import { activeProject, projectOfPage, repoName, type ProjectSources } from "./workbench/project";
+import { RAIL_EDGE_W, SIDEBAR_EDGE_W, SIDEBAR_MIN_W, RAIL_MAX_W, RAIL_MEMORY_KEY, RAIL_MIN_W, clampRailWidth, clampSidebarWidth, parseRailMemory, railTabFor, railTabsFor, rememberRailTab, tabKindOf, type RailMemory, type RailTab } from "./workbench/rail";
 import type { OpenFileMode, WorkbenchAction } from "./workbench/reducer";
 import type { OpenFileDetail } from "./lib/fileLinks";
 import type { PaneContext } from "./workbench/WorkbenchStage";
@@ -478,7 +480,6 @@ import {
   runSupported,
 } from "./lib/planLaunchCommand";
 import { useModelCatalogs } from "./hooks/useModelCatalogs";
-import { guessProjectForPlan } from "./lib/guessProject";
 import {
   agentLabelFor,
   defaultChoice as defaultBackendChoice,
@@ -682,6 +683,7 @@ function isDetachError(err: unknown): boolean {
 let doorSentenceKey = FRONT_DOOR_TEXT_KEY;
 const getFrontDoorText = () => readSharedDraft(doorSentenceKey);
 const setFrontDoorText = (text: string) => writeSharedDraft(doorSentenceKey, text);
+const NO_TERM_REPOS: ReadonlyMap<string, string> = new Map();
 const selectFocusedDoorDraftKey = (state: WorkbenchState): string => focusedDoorDraftKey(state, FRONT_DOOR_TEXT_KEY);
 
 function App() {
@@ -995,10 +997,8 @@ function App() {
     { debounceMs: 250 },
   );
   const paneWidth = clampRailWidth(paneWidthPref);
-  const [paneCollapsedPref, setPaneCollapsed] = usePersistedState(
-    "redline.commentPane.collapsed",
-    false,
-  );
+  // Open or closed, per kind of tab (workbench/useRailOpen).
+  const { kind: tabKind, collapsed: paneCollapsedPref, setCollapsed: setPaneCollapsed, holdPlan: holdRailPlan, holdTab: holdRailTab } = useRailOpen(wb);
   const [paneFullscreenPref, setPaneFullscreen] = usePersistedState(
     "redline.commentPane.fullscreen",
     false,
@@ -1428,8 +1428,21 @@ function App() {
   // draft (FRONT_DOOR_TEXT_KEY, persisted on a debounce and on pagehide), so a
   // keystroke re-renders the composer instead of this whole shell; App reads
   // it through `getFrontDoorText` at the moment something is sent.
-  const [frontDoorProject, setFrontDoorProject] =
+  // The repo chip's pick is the door's it was made in: Home's stays with its
+  // sentence, a ⌘T door's on its own pane.
+  const [homeProject, setHomeProject] =
     usePersistedState<ProjectChoice>("redline.frontDoor.project", null);
+  const doorProject = useWorkbench(wb, selectFocusedDoorProject);
+  const frontDoorProject = doorProject === undefined ? homeProject : doorProject;
+  const setFrontDoorProject = useCallback((next: ProjectChoice) => {
+    const pane = focusedPane(wb.getState());
+    if (pane?.kind === "door" && pane.data.draftKey !== FRONT_DOOR_TEXT_KEY) wb.dispatch({ type: "replacePane", paneId: pane.id, pane: { kind: "door", data: { ...pane.data, project: next ?? undefined } } });
+    else setHomeProject(next);
+  }, [setHomeProject]);
+  // Where ⏎ would launch, as the composer last reported it: the composer
+  // resolves it from its own sentence, so this changes when the target does
+  // and never per keystroke. A launch resolves afresh from the text it sends.
+  const [frontDoorResolvedProject, setFrontDoorResolvedProject] = useState<string | null>(null);
   const [frontDoorAttachments, setFrontDoorAttachments] = usePersistedState<
     string[]
   >("redline.frontDoor.attachments", []);
@@ -2227,6 +2240,14 @@ function App() {
     const init = paneInitFor(next);
     wb.dispatch({ type: "openSurface", kind: next, data: init.data });
   };
+  // Review asked for by name opens on the tab's repo, not on the one it was
+  // last on. One already open here, or that an agent waits on, stays put.
+  const { reviewTabRepo } = useStableHandlers({
+    reviewTabRepo: (surface: string) => {
+      const repo = tabProjectRef.current;
+      if (surface === "review" && repo && repo !== codeReview.repo && !codeReview.holdActive && !findPane(wb.getState(), "review")) void codeReview.openReview(repo);
+    },
+  });
   // The browser host's holder joins the key: moving the host between two
   // panes is a pure reparent, which no ResizeObserver sees, so the key is
   // the only thing that moves the native webview.
@@ -2692,17 +2713,9 @@ function App() {
     };
   }, []);
 
-  // Project-folder explorer: open folders (sidebar tabs), the active tab, the
-  // file shown in the center pane, and the linked-nav toggle.
-  const {
-    openFolders,
-    sidebarTab,
-    linkNav,
-    openFolder,
-    selectSessions,
-    selectFolder,
-    setActiveFile,
-  } = useFolderWorkspaces();
+  // The folders seen so far, offered wherever a repo is picked. None of them
+  // is "the open one": which repo a tab is in is the tab's (`tabProject`).
+  const { openFolders, openFolder } = useFolderWorkspaces();
   // The document plate wears three faces — the Front Door, a plan, and a
   // file — and the conversation dock tells a plan (which has a discussion)
   // from a file (which has none) by it. A file is a pane: the focused file
@@ -2922,7 +2935,8 @@ function App() {
   // to its edge, below 900 px the sidebar to its icon pose. Opening one while
   // narrow is kept for the narrow spell; past the breakpoint the stored
   // preference applies again. A resize never writes the preference.
-  const [narrowOpen, setNarrowOpen] = useState<NarrowOpen>(NO_NARROW_OPEN);
+  const [narrowOpened, setNarrowOpen] = useState(NONE_OPENED);
+  const narrowOpen = narrowOpenIn(narrowOpened, tabKind);
   const [activityOpen, setActivityOpen] = useState(false);
   const [fullCanvas, setFullCanvas] = usePersistedState("redline.fullCanvas", false);
   const [canvasDrawer, setCanvasDrawer] = usePersistedState("redline.canvasDrawer", { open: false, maximized: false });
@@ -2974,7 +2988,7 @@ function App() {
    *  user's preference. Every gesture goes through these two. */
   const setRailFolded = useCallback((folded: boolean) => {
     if (!folded && fullCanvas) exitFullCanvas();
-    if (poseRef.current.railNarrow) setNarrowOpen((o) => (o.rail === !folded ? o : { ...o, rail: !folded }));
+    if (poseRef.current.railNarrow) setNarrowOpen((o) => ({ ...o, rail: { ...o.rail, [tabKindOf(wb.getState())]: !folded } }));
     else setPaneCollapsed(folded);
   }, [setPaneCollapsed, fullCanvas, exitFullCanvas]);
   const setSidebarFolded = useCallback((folded: boolean) => {
@@ -2991,19 +3005,25 @@ function App() {
   const revealPane = useCallback(() => {
     setRailFolded(false);
   }, [setRailFolded]);
+  // Something opened from the panel itself: the tab it lands in keeps the
+  // panel, so the list it was clicked in stays.
+  const openFromPanel = useCallback((open: () => void) => {
+    open();
+    if (poseRef.current.railNarrow) setRailFolded(false);
+    else holdRailTab();
+  }, [setRailFolded, holdRailTab]);
   // "Show me the terminals": this set's wall comes forward, or — with none —
-  // a terminal opens in the session's project, on a wall of its own. The
+  // a terminal opens in the tab's repo, on a wall of its own. The
   // intent to use them mounts the layer now rather than at the next idle
   // callback.
   const openTerminalRef = useRef<(cwd: string | null) => Promise<string | null>>(async () => null);
-  const sessionCwdRef = useRef<string | null>(null);
-  sessionCwdRef.current = session?.projectPath || null;
+  const tabProjectRef = useRef<string | null>(null);
   const revealTerm = useCallback(() => {
     setTerminalMounted(true);
     const state = wb.getState();
     const set = state.sets[state.activeKey];
     if (set && Object.values(set.panes).some((p) => p.kind === "terminals")) wb.dispatch({ type: "openSurface", kind: "terminals" });
-    else void openTerminalRef.current(sessionCwdRef.current);
+    else void openTerminalRef.current(tabProjectRef.current);
   }, []);
   // The user-driven toggles read the EFFECTIVE value to pick their direction:
   // masked, the pane reads as closed, so the gesture means "open" — which is
@@ -3158,9 +3178,10 @@ function App() {
     setSidebarWidth(target.sidebarWidth);
     setSidebarCollapsed(false);
     setPaneWidth(target.paneWidth);
-    setPaneCollapsed(false);
     setPaneFullscreen(false);
     selectSurface(target.surface);
+    // The panel of the tab landed on, not of the one left.
+    setPaneCollapsed(false);
   }, [
     workspace,
     selectSurface,
@@ -3325,39 +3346,11 @@ function App() {
     ],
   );
 
-  // Follow the active terminal's live working directory: when it `cd`s into a
-  // new folder, auto-open that folder as a sidebar tab, and — when linked nav
-  // is engaged — bring the tab forward. The dock's fleet poll reads every
-  // visible tile's cwd in one `lsof` and reports the focused one's here, with
-  // its id, so a focus change can never pair one terminal with another's
-  // folder; the shell runs no `lsof` loop of its own. `linkNav` is read
-  // through a ref so a toggle flip doesn't replay the last report.
-  const [termCwd, setTermCwd] = useState<{ id: string; dir: string } | null>(null);
-  const handleFocusedCwd = useCallback(
-    (id: string, dir: string) =>
-      setTermCwd((prev) => (prev?.id === id && prev.dir === dir ? prev : { id, dir })),
-    [],
-  );
-  const linkNavRef = useRef(linkNav);
-  linkNavRef.current = linkNav;
-  // Per-folder memory of the last file viewed in each folder. Activating a
-  // folder — by focusing a terminal sitting in it (linked nav), `cd`ing there,
-  // or clicking its sidebar tab — reopens whatever file you last had open in
-  // that folder, so every project keeps its place. Keyed by folder path; a ref
-  // because it's written from handlers and read from the cwd follow.
-  const folderFileRef = useRef<Map<string, string | null>>(new Map());
-  // Reverse of folder→file: which terminal currently lives in each folder, so
-  // clicking a folder tab can focus its terminal. Each terminal maps to exactly
-  // one folder (its live cwd); the cwd follow keeps it pruned.
-  const folderTermRef = useRef<Map<string, string>>(new Map());
-  // Per-terminal context: the folder this terminal lives in and the file last
-  // viewed *from* it. Switching terminal tabs restores this instantly (no
-  // wait for the next cwd read), so each terminal holds its own place even
-  // when several share a project. Stale ids are harmless — activeTermId only
-  // ever points at live tabs.
-  const termCtxRef = useRef<
-    Map<string, { folder: string | null; file: string | null }>
-  >(new Map());
+  // Which repo each terminal is in, read by the dock's fleet poll in one
+  // `lsof`; the shell runs no loop of its own. Each is remembered as a folder
+  // to pick from, and moves nothing.
+  const [termRepos, setTermRepos] = useState<ReadonlyMap<string, string>>(NO_TERM_REPOS);
+  useEffect(() => { for (const repo of termRepos.values()) openFolder(repo); }, [termRepos, openFolder]);
   // ── Deferred terminal dock (boot budget) ───────────────────────────────
   //
   // `TerminalTabs` used to mount with the shell: it loads xterm, spawns a PTY,
@@ -3545,19 +3538,6 @@ function App() {
   }, [jumpToNeedsYou]);
 
 
-  // Switch the sidebar to a folder and reopen the file last viewed there. The
-  // single path for "this folder is now active", whatever triggered it. Does
-  // NOT touch terminal focus — that's the caller's concern (the cwd follow is
-  // itself terminal-driven; a tab click adds the focus via selectFolderTab).
-  const activateFolder = useCallback(
-    (path: string) => {
-      selectFolder(path);
-      setActiveFile(folderFileRef.current.get(path) ?? null);
-    },
-    [selectFolder, setActiveFile],
-  );
-
-
   // Shift + arrows toggle the side columns (← sidebar, → rail), aliases of
   // ⌘B / ⌘⌥B. A capture-phase window
   // listener so the keystroke is caught — and swallowed — even when the xterm
@@ -3606,94 +3586,14 @@ function App() {
     togglePane,
   ]);
 
-  useEffect(() => {
-    if (!termCwd) return;
-    const { id: termId, dir } = termCwd;
-    let cancelled = false;
-    void (async () => {
-      // A terminal sitting in $HOME (where new shells spawn) or the filesystem
-      // root isn't "a project" — don't surface those as folder tabs. The user
-      // has to `cd` into an actual project for it to open.
-      if ((await isUninterestingDir(dir)) || cancelled) return;
-      openFolder(dir);
-      // Record folder→terminal, keeping this terminal in exactly one folder so
-      // a later `cd` doesn't leave a stale folder pointing at it.
-      for (const [f, t] of folderTermRef.current) {
-        if (t === termId && f !== dir) folderTermRef.current.delete(f);
-      }
-      folderTermRef.current.set(dir, termId);
-      // Track this terminal's own context. A `cd` to a different folder drops
-      // its remembered file — the file belonged to the old project.
-      const ctx = termCtxRef.current.get(termId);
-      const file = ctx?.folder === dir ? (ctx?.file ?? null) : null;
-      termCtxRef.current.set(termId, { folder: dir, file });
-      // Terminal-aware activation: THIS terminal's remembered file wins over
-      // the folder's shared memory. Going through activateFolder here would
-      // clobber the per-terminal restore on every tab switch (a switch is a
-      // new report, so it always lands here) — with two terminals in one
-      // folder, both tabs would converge on whichever file was opened last
-      // anywhere in that folder.
-      // Flow has no folder tabs and no file viewer on the stage: following
-      // the terminal there would swap the plan for "Browsing files".
-      if (linkNavRef.current) {
-        selectFolder(dir);
-        setActiveFile(file ?? folderFileRef.current.get(dir) ?? null);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [termCwd, openFolder, selectFolder, setActiveFile]);
-
-  // Opening/closing a file records it as the active folder's remembered file
-  // (so the folder reopens on it) AND as the active terminal's remembered file
-  // when that terminal lives in the folder (so switching terminals restores
-  // each one's own place).
+  // A file opens as a pane in the current set (the one already open with that
+  // path comes forward): previewed, pinned or in a tab of its own (W4's Files
+  // rail rules).
   const handleOpenFile = useCallback(
-    (path: string, mode: OpenFileMode = "preview") => {
-      setActiveFile(path);
-      // A file opens as a pane in the current set (the one already open with
-      // that path comes forward): previewed, pinned or in a tab of its own
-      // (W4's Files rail rules).
-      wb.dispatch({ type: "openFile", path, mode });
-      if (sidebarTab.kind === "folder") {
-        folderFileRef.current.set(sidebarTab.id, path);
-        if (activeTermId) {
-          const ctx = termCtxRef.current.get(activeTermId);
-          if (ctx?.folder === sidebarTab.id) {
-            termCtxRef.current.set(activeTermId, { ...ctx, file: path });
-          }
-        }
-      }
-    },
-    [setActiveFile, sidebarTab, activeTermId],
+    (path: string, mode: OpenFileMode = "preview") => wb.dispatch({ type: "openFile", path, mode }),
+    [],
   );
-  const handleCloseFile = useCallback(() => {
-    setActiveFile(null);
-    closeSurfacePane("file");
-    if (sidebarTab.kind === "folder") {
-      folderFileRef.current.set(sidebarTab.id, null);
-      if (activeTermId) {
-        const ctx = termCtxRef.current.get(activeTermId);
-        if (ctx?.folder === sidebarTab.id) {
-          termCtxRef.current.set(activeTermId, { ...ctx, file: null });
-        }
-      }
-    }
-  }, [setActiveFile, sidebarTab, activeTermId, closeSurfacePane]);
-
-  // Terminal tab switch → instantly restore that terminal's folder + file
-  // (the cwd report above follows within a fleet tick; this is immediate).
-  // Respects the linked-nav toggle exactly like the cwd follow does, and falls
-  // back to the folder's own memory when this terminal hasn't viewed a file
-  // yet.
-  useEffect(() => {
-    if (!activeTermId || !linkNavRef.current) return;
-    const ctx = termCtxRef.current.get(activeTermId);
-    if (!ctx?.folder) return;
-    selectFolder(ctx.folder);
-    setActiveFile(ctx.file ?? folderFileRef.current.get(ctx.folder) ?? null);
-  }, [activeTermId, selectFolder, setActiveFile]);
+  const handleCloseFile = useCallback(() => closeSurfacePane("file"), [closeSurfacePane]);
 
   const [documentRef, documentNode] = useObservedRef<HTMLElement>();
   // File ▸ Print… on the focused pane. A browser pane prints its page
@@ -4044,7 +3944,6 @@ function App() {
     // control's own width — and the ResizeObserver only sees the container,
     // which didn't move.
   }, [
-    sidebarTab,
     activeFile,
     activeId,
     documentNode,
@@ -4587,7 +4486,6 @@ function App() {
         // Taking focus never opens the discussion pane or dock, nor the door
         // or its card, and never closes them: they stay as the user left them.
         const focusIntercepted = () => {
-          selectSessions();
           setActiveId(payload.sessionId);
           // Land on the clean latest. Someone parked on an older version
           // gets here only through Open: the arrival itself flashes for them.
@@ -4646,7 +4544,7 @@ function App() {
           if (arrivalFocus({ activeId, sessionId: payload.sessionId, surface: stageSurfaceRef.current, plateMode: plateModeRef.current, writing, ownChatLaunch }) === "focus" && ownChatLaunch) {
             selectSurfaceRef.current("document");
             focusIntercepted();
-            if (window.innerWidth >= 1100) { setPaneCollapsed(false); setNarrowOpen(NO_NARROW_OPEN); }
+            if (window.innerWidth >= 1100) { holdRailPlan(payload.sessionId); setNarrowOpen(NONE_OPENED); }
           } else {
             notice("Your chat became a plan", "Open");
           }
@@ -4846,7 +4744,7 @@ function App() {
       void modeUnlisten.then(dropListener);
       void decisionUnlisten.then(dropListener);
     };
-  }, [activeId, selectSessions]);
+  }, [activeId]);
 
   // `redline://…#RLS1…` deep links — the browser viewer's "Open in Redline"
   // link lands a shared plan here as a full native review. The handler ref is
@@ -4860,7 +4758,6 @@ function App() {
           const id = await importSharedPlanFromUrl(url);
           if (!id) continue;
           await refreshSummaries();
-          selectSessions();
           setActiveId(id);
           setViewedVersionNumber(null);
           void loadSession(id);
@@ -5107,6 +5004,28 @@ function App() {
   // (`browser_set_active`/`browser_set_tabs`) — the backend enriches from
   // those cells when the surface is `browser`.
   const activeSummary = summaries.find((s) => s.sessionId === activeId);
+  // Which repo is this tab (workbench/project.ts)? What each thing on screen
+  // keeps for itself goes in; Files, Changes, ⌘P, new terminals, new chats
+  // and the agents all read the one answer.
+  const knownRepos = useMemo(() => [...summaries, ...chats].flatMap((x) => x.projectPath || []), [summaries, chats]);
+  const projectSources: ProjectSources = {
+    session: (id) => {
+      const found = session?.sessionId === id ? session : summaries.find((s) => s.sessionId === id);
+      return found && (found.projectPath || null);
+    },
+    launch: (id) => flowLaunches.find((l) => l.launchId === id)?.projectPath,
+    terminal: (id) => termRepos.get(id),
+    chat: (id) => chats.find((c) => c.companionId === id)?.projectPath ?? null,
+    // Another pane's draft says its own once it is the one being edited.
+    draft: (id) => (id && id !== drafterDraftId ? undefined : projectForDoc(drafterProject, drafterDraftId)?.path),
+    page: browserIslandPage,
+    review: codeReview.repo,
+    home: frontDoorResolvedProject,
+    known: knownRepos,
+    folders: openFolders.map((f) => f.path),
+  };
+  const tabProject = useWorkbench(wb, (state) => activeProject(state, projectSources));
+  tabProjectRef.current = tabProject;
   const activeSurface = deriveActiveSurface({
     browserOpen,
     drafterOpen,
@@ -5118,19 +5037,18 @@ function App() {
     chatTitle,
     activeId,
     planTitle: activeSummary?.planTitle ?? null,
-    planProject: activeSummary?.projectPath ?? null,
+    project: tabProject,
     activeTab: null,
     reviewId: codeReview.activeReviewId,
     reviewRepo: codeReview.repo,
     drafterDraftId,
-    drafterProject: drafterProjectPath,
     activeFile,
     plateMode,
     hasTerminal: termTabCount > 0,
   });
   const activeSurfaceKey = `${activeSurface.kind}\u0000${activeSurface.id ?? ""}\u0000${
     activeSurface.label ?? ""
-  }\u0000${activeSurface.detail ?? ""}`;
+  }\u0000${activeSurface.detail ?? ""}\u0000${activeSurface.projectPath ?? ""}`;
   useEffect(() => {
     const t = window.setTimeout(() => {
       void invoke("surface_set_active", { info: activeSurface }).catch(
@@ -7085,14 +7003,14 @@ function App() {
   // repo from the plan text and hold it for a one-tap repo-confirm step
   // (SendToRedlineDialog) before spawning. Close the native webview first — it
   // paints OVER the React DOM, so the dialog would be hidden behind it otherwise.
+  //
+  // The tab's own repo comes first; only words from a tab with none are
+  // guessed from.
+  const projectForText = (markdown: string) =>
+    tabProjectRef.current ?? resolveLaunchProject(markdown, null, { projectOptions, lastLaunchProject });
   const sendBrowserDraftToRedline = (markdown: string) => {
     if (!markdown.trim()) return;
-    const folder = sidebarTab.kind === "folder" ? sidebarTab.id : null;
-    const initialProject =
-      guessProjectForPlan(markdown, projectOptions) ??
-      folder ??
-      drafterProjectPath ??
-      lastLaunchProject;
+    const initialProject = projectForText(markdown);
     setFrontDoorText(markdown);
     setFrontDoorProject({ path: initialProject });
     // A plan to launch, so the door's composer.
@@ -7106,14 +7024,14 @@ function App() {
       if (sendPendingRef.current) return;
       const detail = (event as CustomEvent<ContinueRequest>).detail;
       if (!detail?.source?.messageIds.length || !detail.markdown?.trim()) return;
-      const folder = sidebarTab.kind === "folder" ? sidebarTab.id : null;
+      const initialProject = projectForText(detail.markdown);
       selectSurface("document");
       setSendError(null);
-      setSendConfirm({ markdown: detail.markdown, initialProject: guessProjectForPlan(detail.markdown, projectOptions) ?? folder ?? lastLaunchProject, source: detail.source, destination: detail.destination ?? "drafter" });
+      setSendConfirm({ markdown: detail.markdown, initialProject, source: detail.source, destination: detail.destination ?? "drafter" });
     };
     window.addEventListener(CONTINUE_EVENT, continueConversation);
     return () => window.removeEventListener(CONTINUE_EVENT, continueConversation);
-  }, [sidebarTab, projectOptions, lastLaunchProject]);
+  }, [projectOptions, lastLaunchProject]);
 
   // Repo confirmed in SendToRedlineDialog: bring the document pane forward and
   // launch the held plan in a terminal scoped to the chosen repo.
@@ -7216,7 +7134,7 @@ function App() {
           companionId, messageId: seed.id, text, projectPath: request.project?.path ?? null,
         });
       });
-      const project = resolveLaunchProject(brief.markdown, request.project, { projectOptions, openFolder: null, lastLaunchProject });
+      const project = resolveLaunchProject(brief.markdown, request.project, { projectOptions, lastLaunchProject });
       const result = await runContinuation({ ...brief, destination, project, harness: request.harness });
       if (destination === "drafter") return;
       setChatReceipts(previous => previous[companionId]?.status === "done" && result?.ok && previous[companionId]?.launchId === result.launchId ? previous : ({ ...previous, [companionId]: result?.ok ? { kind: destination, status: "planning", instruction, terminalId: result.terminalId, launchId: result.launchId } : { kind: destination, status: "error", instruction, error: result && !result.ok ? result.reason : "The brief is saved; its existing launch is already claimed.", blocked: result && !result.ok ? result.blocked : undefined } }));
@@ -7247,6 +7165,8 @@ function App() {
   const openDrafterWithMarkdown = async (markdown: string, sourcePaneId?: string) => {
     const sourceKey = wb.getState().activeKey;
     if (!markdown.trim()) return;
+    // Read before the drafter comes forward: the repo of where it came from.
+    const project = projectForText(markdown);
     // Grow on the frame of the keypress. The mint and the first persist are a
     // database round-trip and they used to gate this, so the key did nothing at
     // all until they landed; they now happen while the island is growing.
@@ -7279,10 +7199,6 @@ function App() {
     // the document this mints doesn't exist yet. Setting it now would be the
     // same bleed one function up — the new row is created WITH the project, and
     // the load effect tags the pick when it opens.
-    const project =
-      guessProjectForPlan(markdown, projectOptions) ??
-      drafterProjectPath ??
-      lastLaunchProject;
     try {
       const id = await newDraft(null, undefined, project);
       // Its files go with it: the door's are swept, and a chat's go with the chat.
@@ -7513,7 +7429,6 @@ function App() {
     // asked for, so the door and its card step aside for the plan.
     tripDoor();
     selectSurfaceRef.current("document");
-    selectSessions();
     setActiveId(dw.sessionId);
     void loadSession(dw.sessionId);
     setDecisionWindow(null);
@@ -7856,15 +7771,9 @@ function App() {
     return () => clearTimeout(t);
   }, [pendingLaunch]);
 
-  // Where ⏎ would launch, as the composer last reported it: the composer
-  // resolves it from its own sentence, so this changes when the target does
-  // and never per keystroke. A launch resolves afresh from the text it sends.
-  const [frontDoorResolvedProject, setFrontDoorResolvedProject] = useState<string | null>(null);
-  const frontDoorOpenFolder = sidebarTab.kind === "folder" ? sidebarTab.id : null;
   const resolveFrontDoorProject = (text: string) =>
     resolveLaunchProject(text, frontDoorProject, {
       projectOptions,
-      openFolder: frontDoorOpenFolder,
       lastLaunchProject,
     });
 
@@ -8353,15 +8262,15 @@ function App() {
   // The chat room's agent is a warm `claude` (companion_warm.rs). Spawn it
   // when the Chat destination is picked, before the first ⏎, so turn one
   // skips the CLI boot; the room's first turn adopts it. Claude only; Codex
-  // stays per-turn. ONE cwd for the pre-warm and the room, or they never match.
-  const chatCwd = activeSurface.projectPath ?? (sidebarTab.kind === "folder" ? sidebarTab.id : null);
+  // stays per-turn. In the repo the chip names, which the chat is made in, or
+  // the two never match.
   const chatPrewarmKey =
     doorVisible && frontDoorDest === "chat" && frontDoorBackend.backend === "claude-code"
-      ? JSON.stringify([chatCwd, frontDoorBackend])
+      ? JSON.stringify([frontDoorResolvedProject, frontDoorBackend])
       : null;
   useEffect(() => {
     if (!chatPrewarmKey) return;
-    void invoke("companion_prewarm", { companionId: null, cwd: chatCwd, harness: { ...frontDoorBackend, picked: !!frontDoorBackend.model } }).catch(() => {});
+    void invoke("companion_prewarm", { companionId: null, cwd: frontDoorResolvedProject, harness: { ...frontDoorBackend, picked: !!frontDoorBackend.model } }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chatPrewarmKey]);
 
@@ -8389,6 +8298,8 @@ function App() {
     // deliberately not called, because nothing is being navigated away from.
     // A plan launched from it earlier then lands as any other would.
     doorLaunchRef.current = null;
+    // The chip's repo is the chat's from here on.
+    const projectPath = resolveFrontDoorProject(text);
     try {
       // The provisional title is the opening sentence, trimmed to 80 by
       // `companion_create`. It is a placeholder, not a name: the backend
@@ -8396,14 +8307,14 @@ function App() {
       // user renames it themselves first. The chips are read alongside the
       // mint, as the sentence leaves the composer.
       const [chat, blocks] = await Promise.all([
-        invoke<Companion>("companion_create", { title: text || "Picture" }),
+        invoke<Companion>("companion_create", { title: text || "Picture", projectPath }),
         gatherContext("chat"),
       ]);
       const context = (await chatAttachment(chat.companionId, frontDoorBackend.backend, blocks))?.context;
       // Its files become the chat's own: where its agent can read them, and
       // gone when it is.
       const prompt = !frontDoorAttachments.length ? text
-        : await import("./lib/attachmentCapture").then(m => m.firstMessage(text, frontDoorAttachments, { owner: `chat-${chat.companionId}`, inPlace: [frontDoorProject?.path] }));
+        : await import("./lib/attachmentCapture").then(m => m.firstMessage(text, frontDoorAttachments, { owner: `chat-${chat.companionId}`, inPlace: [projectPath] }));
       setChatId(chat.companionId);
       // The door becomes the chat in place — a pane of this set, springing
       // out of the island's box; a door with no tab of its own opens one.
@@ -8412,7 +8323,6 @@ function App() {
       // The room sends it, not App — see `ChatRoomProps.seed` for why that
       // ordering is what keeps the first bubble from flickering out.
       setChatSeed({ companionId: chat.companionId, text: prompt, id: crypto.randomUUID(), target: activeSurface, context });
-      localStorage.setItem(`rl.chatProject.${chat.companionId}`, JSON.stringify(frontDoorProject));
       // The model picked here is this chat's from now on, whatever the door
       // is set to next.
       localStorage.setItem(`rl.chatHarness.${chat.companionId}`, JSON.stringify(frontDoorBackend));
@@ -8471,7 +8381,7 @@ function App() {
   // spring: the sentence-shaped way in is the Front Door's.
   const startChat = useCallback(() => {
     setChatOpening(true);
-    const pending = chatCreation.current ?? invoke<Companion>("companion_create", { title: null });
+    const pending = chatCreation.current ?? newChatIn(tabProjectRef.current);
     chatCreation.current = pending;
     void pending
       .then((chat) => {
@@ -8587,7 +8497,6 @@ function App() {
       // the fresh list now so its Front Door chip appears with the toast,
       // not at the next refocus.
       if (kind === "harness") refreshHarnesses();
-      setFrontDoorProject({ path });
       setToast(`Created ${path}`);
       return path;
     } catch (err) {
@@ -8724,7 +8633,6 @@ function App() {
           // are: the door and its card step aside (`doorTrip`).
           openSession: (id) => {
             tripDoor();
-            selectSessions();
             setActiveId(id);
             selectSurfaceRef.current("document");
           },
@@ -8732,7 +8640,7 @@ function App() {
           // validates and re-types them — no cast, nothing free-typed.
           selectSurface: (id) => {
             const d = paletteSurfaces.find((s) => s.id === id);
-            if (d) { tripDoor(); selectSurfaceRef.current(d.id); }
+            if (d) { tripDoor(); reviewTabRepo(d.id); selectSurfaceRef.current(d.id); }
           },
           navigateTo: (t) => {
             const d = paletteSurfaces.find((s) => s.id === t.surface);
@@ -8873,42 +8781,46 @@ function App() {
   // The rail's other tabs. Talk is still the conversation dock's column
   // beside the pane until the dock's body moves in; Files and Changes land
   // with their own bodies.
-  // The Files tab's root: the session's project (or the launch's) — on
-  // Home, the folder picked among the open ones and recent projects.
-  const railLaunch = launchIdOf(wbActiveKey) ? flowLaunches.find((l) => l.launchId === launchIdOf(wbActiveKey)) ?? null : null;
-  const railSessionRoot = activeId ? (session?.sessionId === activeId ? session.projectPath : summaries.find((x) => x.sessionId === activeId)?.projectPath) ?? null : railLaunch?.projectPath ?? null;
-  const railHomeRoots = useMemo(() => {
-    const out: string[] = [];
-    for (const f of openFolders) if (!out.includes(f.path)) out.push(f.path);
-    for (const x of summaries) if (x.projectPath && !out.includes(x.projectPath) && out.length < 12) out.push(x.projectPath);
-    return out;
-  }, [openFolders, summaries]);
-  const [railHomeRootPick, setRailHomeRootPick] = usePersistedState<string | null>("redline.rail.filesRoot", null);
-  const railHomeRoot = railHomeRootPick && railHomeRoots.includes(railHomeRootPick) ? railHomeRootPick : railHomeRoots[0] ?? null;
-  const railFilesRoot = wbActiveKey === HOME_KEY ? railHomeRoot : railSessionRoot;
-  // ⌘P: go to a file under the rail's root.
-  const [quickOpenRoot, setQuickOpenRoot] = useState<string | null>(null);
-  const railFilesRootRef = useRef(railFilesRoot);
-  railFilesRootRef.current = railFilesRoot;
+  // Files and Changes show the tab's repo. Browsing to another folder there
+  // moves only the panel, for this tab, and it says so; on a tab with no repo
+  // the same pick gives it one, where it keeps one (a chat, a door, a draft).
+  const panelTab = `${wbActiveKey}|${wbActiveTabId}`;
+  const [panelPicks, setPanelPicks] = useState<Record<string, { over: string | null; root: string }>>({});
+  const panelPick = panelPicks[panelTab];
+  const panelRoot = panelPick && panelPick.over === tabProject ? panelPick.root : tabProject;
+  const { pickPanelRepo } = useStableHandlers({
+    pickPanelRepo: (path: string | null) => {
+      if (path) openFolder(path);
+      const pane = path && !tabProject ? focusedPane(wb.getState()) : null;
+      if (pane?.kind === "chat" && pane.data.source === "companion")
+        void invoke("companion_set_project", { companionId: pane.data.companionId, projectPath: path })
+          .then(() => window.dispatchEvent(new Event(CHATS_CHANGED_EVENT)), (e) => setToast(String(e), 6000));
+      else if (pane?.kind === "door") setFrontDoorProject({ path });
+      else if (pane?.kind === "drafter") setDrafterProjectPath(path);
+      else setPanelPicks(({ [panelTab]: _, ...rest }) => (path && path !== tabProject ? { ...rest, [panelTab]: { over: tabProject, root: path } } : rest));
+    },
+  });
+  const panelRepo = { root: panelRoot, own: tabProject, options: projectOptions, onPick: pickPanelRepo };
+  // ⌘P: go to a file in the tab's repo.
+  const [quickOpen, setQuickOpen] = useState<{ root: string; fromPanel?: true } | null>(null);
   const openQuickOpen = useCallback(() => {
-    const root = railFilesRootRef.current;
-    if (root) setQuickOpenRoot(root);
-    else setToast({ message: "No project folder to search here yet.", tone: "info" });
-  }, []);
+    const root = tabProjectRef.current;
+    if (root) setQuickOpen({ root });
+    else setToast({ message: "No repo in this tab to search.", tone: "info", action: { label: "Pick one", onAction: () => openRailTab("files") } });
+  }, [openRailTab]);
   // `file:line` links (W4): a terminal's ⌘-click, a conversation's tool
   // row — every one arrives as this event and opens through `openFile`.
   useEffect(() => {
     const onOpen = (e: Event) => {
       const d = (e as CustomEvent<OpenFileDetail>).detail;
       if (!d?.path) return;
-      setActiveFile(d.path);
       wb.dispatch({ type: "openFile", path: d.path, line: d.line, mode: d.mode ?? "preview", at: Date.now() });
     };
     // lib/fileLinks' OPEN_FILE_EVENT, spelt here so the module stays off the
     // boot path (fileLinks.test pins the two together).
     window.addEventListener("redline:open-file", onOpen);
     return () => window.removeEventListener("redline:open-file", onOpen);
-  }, [setActiveFile]);
+  }, []);
   // ⌘P: the native menu's Go to File (menu-quick-open), and the same chord
   // where no menu took it first. Print moved to ⌘⌥P.
   useEffect(() => {
@@ -8927,28 +8839,22 @@ function App() {
   }, [openQuickOpen]);
   // A Changes row: that file's diff, in the Review pane over the working tree.
   const [reviewFocus, setReviewFocus] = useState<{ path: string; nonce: number } | null>(null);
-  const openRailDiff = (repo: string, path: string) => {
+  const openRailDiff = (repo: string, path: string) => openFromPanel(() => {
     codeReview.setSource("uncommitted");
     void codeReview.openReview(repo, "uncommitted");
     setReviewFocus({ path, nonce: Date.now() });
     selectSurface("review");
-  };
+  });
+  const openPanelQuickOpen = useCallback((root: string) => setQuickOpen({ root, fromPanel: true }), []);
+  const openPanelFile = useCallback((path: string, mode?: OpenFileMode) => openFromPanel(() => handleOpenFile(path, mode)), [openFromPanel, handleOpenFile]);
   const railOtherBody: ReactNode =
     railTab === "files" ? (
       <Suspense fallback={null}>
         <FilesRail
-          root={railFilesRoot}
-          roots={wbActiveKey === HOME_KEY ? railHomeRoots : undefined}
-          onPickRoot={(path) => {
-            // The door's project follows the pick; the centre does not — a
-            // root pick never brings a terminal forward (no linked nav here).
-            setRailHomeRootPick(path);
-            setFrontDoorProject({ path });
-            activateFolder(path);
-          }}
+          {...panelRepo}
           activeFile={activeFile}
-          onOpenFile={handleOpenFile}
-          onQuickOpen={openQuickOpen}
+          onOpenFile={openPanelFile}
+          onQuickOpen={openPanelQuickOpen}
         />
       </Suspense>
     ) : railTab === "talk" ? (
@@ -8982,7 +8888,9 @@ function App() {
       )
     ) : (
       <Suspense fallback={null}>
-        <ChangesRail repo={railFilesRoot} onOpenDiff={openRailDiff} onNotice={(message) => setToast({ message, tone: "warning" })} />
+        {/* Keyed by the repo: a commit message or an open push dialog never
+            carries over to another one. */}
+        <ChangesRail key={panelRoot} {...panelRepo} onOpenDiff={openRailDiff} onNotice={(message) => setToast({ message, tone: "warning" })} />
       </Suspense>
     );
 
@@ -9048,7 +8956,7 @@ function App() {
       setBrowserOpenRequest({ url, nonce: Date.now() });
       return;
     }
-    if (doorOpenTargets.some((t) => t.id === id)) selectSurface(id as Surface);
+    if (doorOpenTargets.some((t) => t.id === id)) { reviewTabRepo(id); selectSurface(id as Surface); }
   };
   const setDoorDestination = (next: LaunchDestination) => {
     setFrontDoorDest(next);
@@ -9079,7 +8987,6 @@ function App() {
                 choice={frontDoorProject}
                 onChoiceChange={setFrontDoorProject}
                 projectOptions={projectOptions}
-                openFolder={frontDoorOpenFolder}
                 lastLaunchProject={lastLaunchProject}
                 onResolvedProjectChange={setFrontDoorResolvedProject}
                 attachments={frontDoorAttachments}
@@ -9173,8 +9080,8 @@ function App() {
   const flowSidebarHandlers = useStableHandlers({
     // A project's "+": a door tab pointed at that folder.
     onNewSessionIn: (path: string) => {
-      setFrontDoorProject({ path });
       openDoorTab();
+      setFrontDoorProject({ path });
     },
     // A chat row (D29): its room as a tab of the set on screen, never in
     // place of the door that was in front.
@@ -9411,10 +9318,10 @@ function App() {
   const browserHandlers = useStableHandlers({
     onOpenDraft: (draftId: string) => { setDrafterDraftId(draftId); setDrafterShelfOpen(false); selectSurface("drafter"); },
     onMissionContinue: (missionId: string, destination: "plan", body: string, handoffId: string) => {
-      const folder = sidebarTab.kind === "folder" ? sidebarTab.id : null;
+      const initialProject = projectForText(body);
       selectSurface("document");
       setSendError(null);
-      setSendConfirm({ markdown: body, initialProject: guessProjectForPlan(body, projectOptions) ?? folder ?? lastLaunchProject, missionHandoff: { missionId, handoffId, destination } });
+      setSendConfirm({ markdown: body, initialProject, missionHandoff: { missionId, handoffId, destination } });
     },
     onClose: () => closeSurfacePane("browser"),
     // Drop a plan/prompt drafted while browsing into a fresh Redline plan
@@ -9691,7 +9598,7 @@ function App() {
       case "chat": {
         if (pane.data.source === "companion") {
           const id = pane.data.companionId;
-          return <ConversationHost visible={ctx.visible} rail={id === tabCompanion && !chatPane ? chatDockSlot : null}><CompanionRoom key={id} companionId={id} {...chatComposer} expanded cwd={chats.find(c => c.companionId === id)?.projectPath ?? null}
+          return <ConversationHost visible={ctx.visible} rail={id === tabCompanion && !chatPane ? chatDockSlot : null}><CompanionRoom key={id} companionId={id} {...chatComposer} expanded
             projectOptions={projectOptions} lastLaunchProject={lastLaunchProject}
             onSelectChat={openChat} onClose={() => wb.dispatch({ type: "closePane", paneId: pane.id })}
             onPlan={request => { void continueChatAsPlan(request); }} onRun={request => { void continueChatAsRun(request); }}
@@ -10110,7 +10017,7 @@ function App() {
               store={wb}
               terminalLabels={terminalTitles}
               sessionLabels={sessionLabels}
-              onNewTerminal={() => { void openTerminal(session?.projectPath ?? null); }}
+              onNewTerminal={() => { void openTerminal(tabProject); }}
               renderPane={renderPane}
               describePane={describePane}
               onNewTab={openDoorTab}
@@ -10119,7 +10026,9 @@ function App() {
               onClosePane={closePaneRequest}
               room={stageRoom}
               onNoRoom={noRoomHint}
-              right={stageActions}
+              // The tab's repo, where the pane doesn't name it itself (a
+              // chat and a door have it on their chip).
+              right={<>{tabProject && stageSurface !== "chat" && view.focusedKind !== "door" && <span className="rl-wb-repo" title={tabProject}>{repoName(tabProject)}</span>}{stageActions}</>}
             />
           </Suspense>
           {/* Floating document zoom + line-width control over a document on
@@ -10473,7 +10382,7 @@ function App() {
             agentSessions={agentSessions}
             onSessionAction={terminalSessionAction}
             onActiveTabChange={setActiveTermId}
-            onFocusedCwd={handleFocusedCwd}
+            onRepos={setTermRepos}
             watchIds={fleetWatchIds}
             onProcs={noteLaunchProcs}
             boundTerminalIds={boundTerminalIds}
@@ -10653,13 +10562,9 @@ function App() {
               queuedInstruction={queuedChatPlans.queued[chatId]?.instruction ?? null}
               onCancelQueuedPlan={() => { queuedChatPlans.cancel(chatId); }}
               onShowTerminal={id => { setFrontDoorOpen(false); void showRawTerminal(id); }}
-              onOpenPlan={id => { tripDoor(); selectSessions(); setActiveId(id); selectSurface("document"); setViewedVersionNumber(null); void loadSession(id); }}
+              onOpenPlan={id => { tripDoor(); setActiveId(id); selectSurface("document"); setViewedVersionNumber(null); void loadSession(id); }}
               onFix={applyReadinessFix}
                             onSelectChat={openChat}
-              // The agent's read-only file tools are scoped to
-              // whatever folder the user is browsing; HOME when
-              // there is none.
-              cwd={chatCwd}
               // The room reads at plate scale; the dock's column at its own.
               expanded={!!chatPane}
               onDraft={markdown => { void sendBrowserToDrafter(markdown); }}
@@ -10692,7 +10597,7 @@ function App() {
                   // A menu over the page: the pane pictures its pages first,
                   // then steps aside behind the picture, never into a blank.
                   menuOver={openMenuCount > 0}
-                  projectDir={sidebarTab.kind === "folder" ? sidebarTab.id : null}
+                  projectDir={projectOfPage(browserIslandPage, projectSources) ?? null}
                   // "Open" on a Localhost card. A prop, not an event: this pane
                   // mounts only when the browser surface is selected, so an event
                   // emitted at selection time would beat its own listener.
@@ -10796,9 +10701,9 @@ function App() {
         </Suspense>
       )}
       {/* ⌘P: go to a file under the rail's root (W4). */}
-      {quickOpenRoot && (
+      {quickOpen && (
         <Suspense fallback={null}>
-          <QuickOpen root={quickOpenRoot} onOpen={handleOpenFile} onClose={() => setQuickOpenRoot(null)} />
+          <QuickOpen root={quickOpen.root} onOpen={quickOpen.fromPanel ? openPanelFile : handleOpenFile} onClose={() => setQuickOpen(null)} />
         </Suspense>
       )}
       {/* Onboarding tour: replay from the menu always, or auto-run once on first
@@ -10851,31 +10756,6 @@ function cssEscape(s: string): string {
     return CSS.escape(s);
   }
   return s.replace(/["\\\n]/g, "\\$&");
-}
-
-/** Strip a single trailing slash so `/a/b/` and `/a/b` compare equal. */
-function trimSlash(path: string): string {
-  return path.length > 1 ? path.replace(/\/+$/, "") : path;
-}
-
-// Resolved once and cached — $HOME doesn't change over a session.
-let homeDirCache: Promise<string | null> | null = null;
-function getHomeDir(): Promise<string | null> {
-  if (!homeDirCache) {
-    homeDirCache = invoke<string | null>("home_dir")
-      .then((d) => (d ? trimSlash(d) : null))
-      .catch(() => null);
-  }
-  return homeDirCache;
-}
-
-/** A terminal's cwd that isn't worth surfacing as a project folder: the
- *  filesystem root, or $HOME (where new shells spawn by default). */
-async function isUninterestingDir(dir: string): Promise<boolean> {
-  const d = trimSlash(dir);
-  if (d === "/") return true;
-  const home = await getHomeDir();
-  return home != null && d === home;
 }
 
 export default App;
