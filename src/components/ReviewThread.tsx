@@ -9,6 +9,8 @@ import { priorUserBody } from "../lib/agentTurn";
 import { backendLabel } from "../lib/backendChoice";
 import { RetryNote } from "./TurnNotes";
 import { useAutoGrow } from "../hooks/useAutoGrow";
+import { useStickToBottom } from "../hooks/useStickToBottom";
+import { JumpToLatest } from "./JumpToLatest";
 
 import type { ThreadMessage } from "../types";
 import { ReplyBlock, UserTurn } from "./ReplyBlock";
@@ -86,10 +88,15 @@ export function ReviewThread({ reviewId, annotationId, kind = "annotation" }: Re
   const seat = monochat?.harness.model ?? null;
   useEffect(() => { if (turn.loaded) monochat?.reportActivity?.(`${reviewId}:${annotationId}`, streaming); }, [turn.loaded, reviewId, annotationId, streaming, monochat?.reportActivity]);
 
+  // The thread grows in the pane's scroller, with the cards around it: a send
+  // from here follows its reply, and nothing else moves the pane.
+  const { ref: threadRef, stick, jump, away } = useStickToBottom<HTMLDivElement>([messages, liveText], { nested: true });
+
   const send = () => {
     const text = input.trim();
     if (!text || streaming) return;
     setInput("");
+    stick();
     turn.send(text);
   };
 
@@ -101,13 +108,15 @@ export function ReviewThread({ reviewId, annotationId, kind = "annotation" }: Re
     const body = priorUserBody(messages, i);
     return body
       ? () => {
-          if (!streaming) turn.send(body);
+          if (streaming) return;
+          stick();
+          turn.send(body);
         }
       : undefined;
   };
 
   return (
-    <div className="rl-review-thread">
+    <div ref={threadRef} className="rl-review-thread">
       {messages.map((m, i) =>
         m.role === "assistant" ? (
           <ReplyBlock
@@ -165,6 +174,7 @@ export function ReviewThread({ reviewId, annotationId, kind = "annotation" }: Re
             Stop, and what is typed waits in the box. */}
         <SendStopButton state={sendState(streaming, !!input.trim(), false)} onSend={send} onStop={cancel} disabled={!input.trim()} />
       </div>
+      <JumpToLatest nested show={away} onJump={jump} />
     </div>
   );
 }

@@ -5,11 +5,8 @@ import {
   attachmentBody,
   classifyStep,
   composeTurn,
-  follows,
-  FOLLOW_WITHIN_PX,
   liveStepLabel,
   liveSteps,
-  parkAt,
   userTurnParts,
   workRows,
   type TurnChip,
@@ -114,19 +111,5 @@ describe("the user's card", () => {
     expect(userTurnParts("Summarize this page.")).toEqual({ chips: [], text: "Summarize this page." });
     // Only leading context is a chip: a quote written mid-message is text.
     expect(userTurnParts("Compare:\n\n> theirs")).toEqual({ chips: [], text: "Compare:\n\n> theirs" });
-  });
-});
-
-describe("following the thread", () => {
-  it("BC-38 follows only within 48 px of the bottom", () => {
-    expect(FOLLOW_WITHIN_PX).toBe(48);
-    expect(follows({ scrollHeight: 1000, scrollTop: 600, clientHeight: 400 })).toBe(true);
-    expect(follows({ scrollHeight: 1000, scrollTop: 553, clientHeight: 400 })).toBe(true);
-    expect(follows({ scrollHeight: 1000, scrollTop: 552, clientHeight: 400 })).toBe(false);
-  });
-  it("BC-38 parks a followed reply at its start once it outgrows the view, never one the reader left", () => {
-    expect(parkAt({ following: true, replyTop: 900, replyHeight: 300, viewHeight: 500 })).toBeNull();
-    expect(parkAt({ following: true, replyTop: 900, replyHeight: 600, viewHeight: 500 })).toBe(888);
-    expect(parkAt({ following: false, replyTop: 900, replyHeight: 600, viewHeight: 500 })).toBeNull();
   });
 });

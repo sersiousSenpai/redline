@@ -2666,7 +2666,7 @@ html[data-rl-tile-drag] * {
   color: var(--color-ink-muted);
   margin-top: 4px;
 }
-.rl-review-pane-card {
+.rl-review-card.rl-review-pane-card {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
   max-height: none;
   overflow: visible;
@@ -3074,6 +3074,7 @@ html[data-rl-tile-drag] * {
   overflow: auto;
 }
 .rl-review-thread {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;

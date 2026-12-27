@@ -189,7 +189,7 @@ export interface RailMission {
  *  thread keeps clear) instead of taking height from it. One tray at a time,
  *  opening upward; Esc closes it (the chat's key handler). */
 export function StatusRail({
-  following,
+  away,
   newCount,
   onJump,
   queue,
@@ -200,7 +200,8 @@ export function StatusRail({
   tray,
   onTray,
 }: {
-  following: boolean;
+  /** The thread's newest text is out of view. */
+  away: boolean;
   newCount: number;
   onJump: () => void;
   queue: QueueItem[];
@@ -218,7 +219,7 @@ export function StatusRail({
   useEffect(() => {
     if (tray && !open) onTray(null);
   }, [tray, open, onTray]);
-  if (following && !queue.length && !tasks.length && !mission) return null;
+  if (!away && !queue.length && !tasks.length && !mission) return null;
   return (
     <div className="rl-queue-anchor rb-rail-anchor" data-browser-chat-rail>
       <div className="rb-rail">
@@ -230,10 +231,10 @@ export function StatusRail({
           </div>
         )}
         <div className="rb-rail-row">
-          {!following && (
-            <button type="button" className="rb-rail-pill" data-jump aria-label={newCount ? `Jump to the newest message, ${newCount} new` : "Jump to the newest message"} title="Jump to the newest message (End)" onClick={onJump}>
+          {away && (
+            <button type="button" className="rb-rail-pill" data-jump title="Jump to latest (End)" onClick={onJump}>
               <ArrowDown size={12} aria-hidden />
-              {newCount > 0 && <span>{newCount} new</span>}
+              <span className="rb-rail-pill-text">Jump to latest{newCount > 0 && ` · ${newCount} new`}</span>
             </button>
           )}
           {queue.length > 0 && (

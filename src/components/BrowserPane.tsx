@@ -49,6 +49,9 @@ import {
 } from "../lib/browseChatState";
 import { cartKey, sameTabUrl } from "../lib/browseList";
 import { agentSearchTurn, rememberClosed, searchAddress, type ClosedPage } from "../lib/browserNewTab";
+import { pagesLeaving, useBrowserPanes } from "../lib/browserClose";
+import type { WorkbenchStore } from "../workbench/store";
+import type { PageSound } from "./BrowserTabRail";
 import { liveStepLabel } from "../lib/browserChat/transcript";
 import { Spinner } from "./Spinner";
 import {
@@ -170,11 +173,17 @@ let pendingTeardown = 0;
 // Destroy a tab's native webview AND stop its audio/video. A bare
 // Webview.close() can leave WKWebView's media session alive — a YouTube tab
 // keeps playing in the background with no visible tab — so every teardown path
-// routes through the native browser_close, which pauses/detaches all media
-// before closing the webview.
+// routes through the native browser_close, which stops all media (embedded
+// players too) before closing the webview.
 const closeWebview = (label: string): void => {
   void invoke("browser_close", { label }).catch(() => {});
 };
+/** Pause what a page plays and leave it open: its tab left the screen. */
+const pauseWebview = (label: string): void => {
+  void invoke("browser_pause", { label }).catch(() => {});
+};
+/** How often the strip asks which pages are playing, while it is on screen. */
+const SOUND_POLL_MS = 2000;
 
 interface Tab {
   id: string;
@@ -241,8 +250,10 @@ const MENU_SHOT_WAIT_MS = 250;
 
 interface BrowserPaneProps {
   onPageContext?: (page: import("../lib/surfaceContext").BrowserIslandPage | null) => void;
-  /** Close the browser (toggle it off). */
+  /** Close the browser's tab (or its pane of a split). */
   onClose: () => void;
+  /** The workbench: a Browser tab closing in it closes its pages here. */
+  workbench?: WorkbenchStore;
   onOpenDraft?: (draftId: string) => void;
   onMissionContinue?: (missionId: string, destination: "plan", body: string, handoffId: string) => void;
   /** When false (e.g. a modal/overlay covers the pane), the native webview is
@@ -352,6 +363,7 @@ const hostnameOf = (u: string): string => {
 
 function BrowserPaneBase({
   onClose,
+  workbench,
   onPageContext,
   onOpenDraft,
   onMissionContinue,
@@ -405,8 +417,8 @@ function BrowserPaneBase({
   const eventPagesRef = useRef(new Set<string>());
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   // Pages closed in this pane, newest first: the strip's Recently closed and
-  // the new-tab page's row. Kept for the pane's life only.
-  const [closedPages, setClosedPages] = useState<ClosedPage[]>([]);
+  // the new-tab page's row. Stored, since closing the browser closes them all.
+  const [closedPages, setClosedPages] = usePersistedState<ClosedPage[]>("redline.browser.closed", []);
   // The new tab whose omnibox takes the caret once its page mounts.
   const [homeFocus, setHomeFocus] = useState<string | null>(null);
   const pendingWorkspaceSaveRef = useRef<{ workspaceId: string; value: Omit<SavedBrowserWorkspace, "revision"> } | null>(null);
@@ -1422,7 +1434,8 @@ function BrowserPaneBase({
       switchTiming.current = null;
     });
     const timer = window.setTimeout(() => {
-      ensureLive(activeId); touchMru(activeId); enforceLiveBudget();
+      if (surfaceActiveRef.current) ensureLive(activeId);
+      touchMru(activeId); enforceLiveBudget();
       if (tab) updateTileLayoutRef.current({ focused: tab.browseId, ...(tileLayout.maximized && tileLayout.maximized !== tab.browseId ? { maximized: null } : {}) });
       if (lingered && leaving !== activeId && wvMapRef.current.has(leaving)) {
         const snapshot = () => scheduleCacheRef.current(leaving, 0);
@@ -1458,7 +1471,9 @@ function BrowserPaneBase({
   }, [scheduleSync, chatOpen, dockSlot, browserFullscreen]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => { for (const id of tileIdsRef.current) ensureLive(id); scheduleSync(); }, 120);
+    // Only what is on screen: a page woken behind another tab would load, and
+    // could play, unseen. Coming back into view runs this again.
+    const timer = window.setTimeout(() => { if (visibleRef.current) for (const id of tileIdsRef.current) ensureLive(id); scheduleSync(); }, 120);
     scheduleSync();
     return () => window.clearTimeout(timer);
   }, [tileGeometryKey, effectiveVisible, ensureLive, scheduleSync]);
@@ -1941,7 +1956,7 @@ function BrowserPaneBase({
    *  a plan Search opens a fresh tab with its own chat (BC-5, BC-6). */
   const openTab = (
     url: string = HOME,
-    { via = "user", owner }: { via?: "user" | "agent" | "source" | "plan-search"; owner?: string | null } = {},
+    { via = "user", owner, reopen }: { via?: "user" | "agent" | "source" | "plan-search"; owner?: string | null; reopen?: ClosedPage } = {},
   ): string | null => {
     const opened = (tab: Tab, existing: boolean): ChatEvent =>
       via === "agent" ? { type: "agent-open-tab", tab }
@@ -1968,7 +1983,8 @@ function BrowserPaneBase({
       }
     }
     if (tabsRef.current.length >= MAX_TABS) return null;
-    const browseId = newBrowseId();
+    // A page reopened after closing keeps its thread, so its chat is back too.
+    const browseId = reopen?.browseId && !tabsRef.current.some((t) => t.browseId === reopen.browseId) ? reopen.browseId : newBrowseId();
     const id = canonicalTabId(browseId);
     // The page is the session's that opened it: the request's, else the
     // session on screen (Home owns nothing).
@@ -1977,7 +1993,7 @@ function BrowserPaneBase({
       id,
       label: `browser-${id}`,
       url,
-      title: initialBrowserTitle(url),
+      title: reopen?.title || initialBrowserTitle(url),
       browseId,
       ...(tagged ? { owner: tagged } : {}),
     };
@@ -1993,29 +2009,76 @@ function BrowserPaneBase({
     return browseId;
   };
 
-  const closeTab = (id: string) => {
-    const remaining = tabsRef.current.filter((t) => t.id !== id);
-    if (remaining.length === 0) {
-      onClose();
-      return;
+  /** Close pages for good: out of the strip and the tiles (the reconcile then
+   *  closes their native views), into Recently closed. Closing them all leaves
+   *  the new-tab page, which is what the browser opens on next. */
+  const closePages = (closing: readonly Tab[]) => {
+    const all = tabsRef.current, ids = new Set(closing.map((t) => t.id)), threads = new Set(closing.map((t) => t.browseId));
+    if (!closing.length || (closing.length === all.length && closing.every((t) => t.url === NEWTAB))) return;
+    const remaining = all.filter((t) => !ids.has(t.id));
+    if (!remaining.length) {
+      const home = freshHomeTab();
+      remaining.push(home);
+      dispatchChat({ type: "user-open-tab", tab: home });
     }
-    if (id === activeIdRef.current) {
-      const idx = tabsRef.current.findIndex((t) => t.id === id);
-      const next = remaining[Math.min(idx, remaining.length - 1)];
-      setActiveId(next.id);
+    if (ids.has(activeIdRef.current)) {
+      const after = all.slice(all.findIndex((t) => t.id === activeIdRef.current)).find((t) => !ids.has(t.id));
+      setActiveId((after ?? remaining[remaining.length - 1]).id);
     }
-    // Closing the anchored tab re-anchors the conversation to the page on
-    // screen, so the chat never points at a dead thread (BC-5).
-    dispatchChat({ type: "close-tab", tabId: id });
-    explicitlyClosedRef.current.add(id);
-    const closing = tabsRef.current.find((t) => t.id === id);
-    if (closing) setClosedPages((list) => rememberClosed(list, { url: closing.url, title: closing.title, at: Date.now() }));
-    const closedBrowseId = tabsRef.current.find((tab) => tab.id === id)?.browseId;
-    updateTileLayout({ tiles: tileLayout.tiles.filter((bid) => bid !== closedBrowseId),
-      maximized: tileLayout.maximized === closedBrowseId ? null : tileLayout.maximized,
-      focused: tileLayout.focused === closedBrowseId ? remaining[0]?.browseId ?? null : tileLayout.focused });
+    const at = Date.now();
+    setClosedPages((list) => rememberClosed(list, ...closing.map(({ url, title, browseId, owner }) => ({ url, title, at, browseId, ...(owner ? { owner } : {}) }))));
+    for (const id of ids) {
+      // Closing the anchored tab re-anchors the conversation to the page on
+      // screen, so the chat never points at a dead thread (BC-5).
+      dispatchChat({ type: "close-tab", tabId: id });
+      explicitlyClosedRef.current.add(id);
+    }
+    updateTileLayout({ tiles: tileLayout.tiles.filter((bid) => !threads.has(bid)),
+      maximized: tileLayout.maximized && threads.has(tileLayout.maximized) ? null : tileLayout.maximized,
+      focused: tileLayout.focused && threads.has(tileLayout.focused) ? remaining[0].browseId : tileLayout.focused });
     setTabs(remaining);
   };
+  const closeTab = (id: string) => {
+    const last = tabsRef.current.length === 1;
+    closePages(tabsRef.current.filter((t) => t.id === id));
+    // The last page takes the Browser tab with it.
+    if (last) onClose();
+  };
+
+  // A Browser tab closed. Its pages close with it; a mission's or a mosaic's
+  // are its saved list, so those only unload and load again when next shown.
+  // A page that stays open, another session's, is paused: only a page whose
+  // Browser tab is open may be heard.
+  const leavePagesRef = useRef<(leaving: readonly Tab[], last: boolean) => void>(() => {});
+  leavePagesRef.current = (leaving, last) => {
+    if (workspaceKeyRef.current === "regular") closePages(leaving);
+    else {
+      nativeEpochRef.current++;
+      for (const tab of leaving) {
+        if (pageActions.acting.has(tab.label)) continue;
+        explicitlyClosedRef.current.add(tab.id);
+        closeWebview(tab.label);
+        forgetNative(tab.id, false);
+      }
+    }
+    // The rest: pages that stay, and those of a workspace left earlier, whose
+    // views live on behind this one. An agent keeps the page it is acting on.
+    void Webview.getAll().then((views) => {
+      for (const { label } of views) {
+        if (!label.startsWith("browser-t-")) continue;
+        if (last && !pageActions.acting.has(label)) closeWebview(label); else pauseWebview(label);
+      }
+    }).catch(() => {});
+  };
+  const browserPanes = useBrowserPanes(workbench);
+  const seenPanesRef = useRef<string | null>(null);
+  useEffect(() => {
+    // Until the saved pages are back there is nothing to close.
+    if (browserPanes === null || !workspaceRestored) return;
+    const leaving = pagesLeaving(tabsRef.current, seenPanesRef.current, browserPanes);
+    seenPanesRef.current = browserPanes;
+    if (leaving) leavePagesRef.current(leaving, !browserPanes);
+  }, [browserPanes, workspaceRestored]);
 
   // --- Mission tab-workspace swap -----------------------------------------
   // Each mission owns a tab set; "regular browsing" is its own bucket
@@ -2055,10 +2118,17 @@ function BrowserPaneBase({
     }
   };
 
-  // Tear down every live native webview (the swap rebuilds with new ids).
-  const teardownLiveWebviews = () => {
+  // Let go of every live native webview (the swap rebuilds with new ids). A
+  // workspace that closed closes its pages; one left for later keeps them,
+  // paused, since no tab is left on screen to stop them from.
+  const teardownLiveWebviews = (closed: boolean, left: boolean) => {
     nativeEpochRef.current++;
     geometry.hideAll();
+    if (left) for (const { id, label } of tabsRef.current) {
+      const close = closed && !pageActions.acting.has(label);
+      if (close) explicitlyClosedRef.current.add(id);
+      if (wvMapRef.current.has(id)) (close ? closeWebview : pauseWebview)(label);
+    }
     wvMapRef.current.clear();
     setPageErrors({});
     // In-flight creations settle against their stable browseId and hide if
@@ -2070,6 +2140,7 @@ function BrowserPaneBase({
   const workspaceSwapEpoch = useRef(0);
   const swapWorkspace = async (
     target: { kind: "mission"; id: string } | { kind: "mosaic"; id: string } | { kind: "regular" },
+    closed = false,
   ) => {
     const epoch = ++workspaceSwapEpoch.current;
     let newSet: Tab[];
@@ -2104,7 +2175,7 @@ function BrowserPaneBase({
     swappingRef.current = true;
     endRestore();
     if (missionTabsTimerRef.current) { window.clearTimeout(missionTabsTimerRef.current); missionTabsTimerRef.current = null; }
-    teardownLiveWebviews();
+    teardownLiveWebviews(closed, destinationId !== workspaceKeyRef.current);
     setLayouts((prev) => ({ ...prev, [destinationId]: destinationLayout }));
     setWorkspaceKey(destinationId);
     const active = focusedWorkspaceTab(newSet, destinationLayout)!;
@@ -2244,8 +2315,8 @@ function BrowserPaneBase({
   const leaveMosaic = async (save = true) => {
     const back = mosaicReturnRef.current;
     if (save) await saveCurrentWorkspace();
-    if (back !== "regular" && mission.missions.some((item) => item.missionId === back)) await swapWorkspace({ kind: "mission", id: back });
-    else await swapWorkspace({ kind: "regular" });
+    if (back !== "regular" && mission.missions.some((item) => item.missionId === back)) await swapWorkspace({ kind: "mission", id: back }, true);
+    else await swapWorkspace({ kind: "regular" }, true);
   };
   const editMosaic = async (id: string) => {
     const previous = await loadMosaic(id);
@@ -2276,7 +2347,7 @@ function BrowserPaneBase({
 
   const deleteMissionFlow = async (id: string) => {
     // Leave the mission first (without saving — its tabs are being discarded).
-    if (id === activeMissionIdRef.current) await swapWorkspace({ kind: "regular" });
+    if (id === activeMissionIdRef.current) await swapWorkspace({ kind: "regular" }, true);
     await mission.deleteMission(id);
   };
 
@@ -2617,10 +2688,21 @@ function BrowserPaneBase({
   // snapshot.
   const loadingTabs = new Set(tabs.filter((tab) => reloading.has(tab.id)).map((tab) => tab.id));
   const suspendedTabs = new Set(tabs.filter((tab) => tab.url !== NEWTAB && tab.id !== activeId && !wvMapRef.current.has(tab.id)).map((tab) => tab.id));
-  const reopenClosed = (page: ClosedPage) => {
-    setClosedPages((list) => list.filter((item) => item.url !== page.url));
-    openTab(page.url);
+  const reopenClosed = (page: ClosedPage, ...more: ClosedPage[]) => {
+    const pages = [page, ...more];
+    setClosedPages((list) => list.filter((item) => !pages.some((p) => p.url === item.url)));
+    openTab(page.url, { reopen: page, owner: page.owner });
+    // Reopen all: the first comes forward, the others load when selected.
+    if (more.length) setTabs((open) => [...open, ...restoreBrowserTabs(more.filter((p) => !open.some((t) => t.browseId === p.browseId || sameTabUrl(t.url, p.url))), newBrowseId, initialBrowserTitle)].slice(0, MAX_TABS));
   };
+  // The speaker on a page's tab. Asked only while the strip is on screen with
+  // a page loaded, and never while the window is hidden.
+  const [sounds, setSounds] = useState<Record<string, PageSound>>({});
+  const askSound = usePoll(() => invoke<Record<string, PageSound> | null>("browser_sound").catch(() => null),
+    surfaceActive && !browserFullscreen && tabs.some((tab) => wvMapRef.current.has(tab.id)) ? SOUND_POLL_MS : null,
+    { pauseWhenHidden: true, skipIfUnchanged: true, onResult: (next) => setSounds(next ?? {}) });
+  const mutePage = (id: string, muted: boolean) => void invoke("browser_set_muted", { label: `browser-${id}`, muted })
+    .catch((e) => setWorkspaceError(String(e))).finally(askSound);
   // The agent acting on a page on screen: the native webview paints over any
   // overlay, so the pane says so in a row under the page instead. The row
   // follows `acting`, which lasts the whole turn, not each action: it mounts
@@ -2682,7 +2764,7 @@ function BrowserPaneBase({
 
   return (
     <div className="rb-workspace">
-      {!browserFullscreen && <Suspense fallback={null}><BrowserTabRail tabs={tabs} owner={ownerKey} activeId={activeId} acting={actingTabs} loading={loadingTabs} suspended={suspendedTabs} failed={pageErrors} closed={closedPages} onReopen={reopenClosed} onSelect={selectTab} onCloseTab={closeTab} onNewTab={() => openTab(NEWTAB)} onTabDrag={startTabDrag} onResize={scheduleSync} tileBadges={tileBadges(visibleBrowseIds)} hoveredTileTab={hoveredTileTab} onHoverTile={setHoveredTileTab}
+      {!browserFullscreen && <Suspense fallback={null}><BrowserTabRail tabs={tabs} owner={ownerKey} activeId={activeId} acting={actingTabs} loading={loadingTabs} suspended={suspendedTabs} failed={pageErrors} sounds={sounds} onMute={mutePage} closed={closedPages} onReopen={reopenClosed} onSelect={selectTab} onCloseTab={closeTab} onNewTab={() => openTab(NEWTAB)} onTabDrag={startTabDrag} onResize={scheduleSync} tileBadges={tileBadges(visibleBrowseIds)} hoveredTileTab={hoveredTileTab} onHoverTile={setHoveredTileTab}
         groups={groups} organized={organized} organizing={organizing} onMode={value => setOrganizedByWorkspace(prev => ({ ...prev, [workspaceKey]: value }))} onOrganize={() => void organizeTabs()} onToggleGroup={id => setGroups(groups.map(group => group.id === id ? { ...group, collapsed: !group.collapsed } : group))}/></Suspense>}
       <div className="rb-workspace-pages">
       {!browserFullscreen && <BrowserChrome devServerPorts={devServerPorts} tabs={tabs} activeId={activeId} address={addr} onAddress={setAddr}
@@ -2691,6 +2773,7 @@ function BrowserPaneBase({
           if (focused) void Webview.getCurrent().setFocus().catch(() => {});
         }} onNavigate={() => navigate(addr)}
         onAddressCopyError={() => setWorkspaceError("Could not copy the selected address.")}
+        onPageCopyError={() => setWorkspaceError("Could not copy the address.")}
         onBack={() => evalActive("history.back()")} onForward={() => evalActive("history.forward()")}
         onReload={() => reloadPageRef.current()}
         onSelect={selectTab} onCloseTab={closeTab} onNewTab={() => openTab(NEWTAB)} onTabDrag={startTabDrag}

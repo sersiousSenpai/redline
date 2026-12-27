@@ -15,6 +15,7 @@ import { useSharedDraft } from "../hooks/useSharedDraft";
 import { ReplyBlock, UserTurn } from "./ReplyBlock";
 import { SendStopButton, sendState } from "./SendStopButton";
 import { QueueTray } from "./QueueTray";
+import { JumpToLatest } from "./JumpToLatest";
 import { contextResets, type TurnMeter } from "../lib/turnMeter";
 import type { ChatProgressStatus } from "../lib/chatProgress";
 
@@ -85,14 +86,9 @@ export function MemoryAsk({ onCite }: MemoryAskProps) {
     [messages, meters],
   );
 
-  // Follow a streaming thread only while the reader is parked at the bottom.
-  // The rule lives in `useStickToBottom` — the turn footer changes every
-  // settled bubble's height, so five copies of it would need the same fix.
-  const {
-    ref: scrollRef,
-    onScroll,
-    stick,
-  } = useStickToBottom<HTMLDivElement>([messages, liveText]);
+  // Follow a new reply, held at its start once it outgrows the view: the rule
+  // every chat shares (`useStickToBottom`).
+  const { ref: scrollRef, stick, jump, away } = useStickToBottom<HTMLDivElement>([messages, liveText]);
 
   // What the agent is retrieving right now. Retrieval takes most of a turn's
   // wall clock, so without this the user watches a blank ticker through the
@@ -206,7 +202,6 @@ export function MemoryAsk({ onCite }: MemoryAskProps) {
       {/* Thread */}
       <div
         ref={scrollRef}
-        onScroll={onScroll}
         className="rl-thin-scroll-y"
         style={{ flex: 1, minHeight: 0, overflowY: "auto" }}
       >
@@ -259,6 +254,7 @@ export function MemoryAsk({ onCite }: MemoryAskProps) {
         </div>
       </div>
 
+      <JumpToLatest show={away} onJump={jump} />
       <QueueTray
         rows={queue.map((row) => ({ id: row.id, text: row.body }))}
         onRemove={(id) => {

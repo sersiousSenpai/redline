@@ -219,9 +219,12 @@ describe("the page chat's UI laws", () => {
     expect(chat).toContain("composeTurn(chips, draft)");
     expect(chat).toMatch(/context=\{<TurnContext chips=\{parts\.chips\} pictures \/>\}/);
   });
-  it("BC-38 the thread follows within 48 px and parks a long reply at its start", () => {
-    expect(chat).toContain("threshold: FOLLOW_WITHIN_PX");
-    expect(chat).toContain("parkAt({");
+  it("BC-38 the thread scrolls by the rule every chat shares, and End and the rail's pill jump", () => {
+    expect(chat).toMatch(/= useStickToBottom<HTMLDivElement>\(\[messages, liveText\]\)/);
+    expect(chat, "a scroll rule of its own is back").not.toMatch(/scrollTop|scrollIntoView/);
+    expect(chat).toMatch(/e\.key === "End" && !typingIn\(e\.target\)\) \{\s*e\.preventDefault\(\);\s*jump\(\);/);
+    expect(chat).toContain("onJump={jump}");
+    pinnedBy("src/hooks/useStickToBottom.test.tsx", "BC-38 follows a new reply, then holds it at its start once it outgrows the view");
   });
   it("BC-35 links in replies open as Redline tabs", () => {
     // Every turn the chat draws hands its link handler to the one reply

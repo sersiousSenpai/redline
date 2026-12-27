@@ -37,6 +37,7 @@ import { CompactComposer } from "./CompactComposer";
 import { ideaNote, planFromReplyInstruction, type ChatContext } from "../lib/chatRoom";
 import { ChatModePicker, nextChatMode, type ChatMode, type BuildAssignee } from "./ChatModePicker";
 import { QueueTray, type QueueItem } from "./QueueTray";
+import { JumpToLatest } from "./JumpToLatest";
 import { ChangesCard, type ChatChanges } from "./ChangesCard";
 import { backendLabel, defaultChoice, type BackendChoice, type ModelCatalogs } from "../lib/backendChoice";
 import { standaloneNote } from "../lib/notes";
@@ -296,14 +297,9 @@ export function ChatRoom({
     [messages, meters],
   );
 
-  // Follow a streaming thread only while the reader is parked at the bottom.
-  // The rule lives in `useStickToBottom` — the turn footer changes every
-  // settled bubble's height, so five copies of it would need the same fix.
-  const {
-    ref: scrollRef,
-    onScroll,
-    stick,
-  } = useStickToBottom<HTMLDivElement>([messages, liveText]);
+  // Follow a new reply, held at its start once it outgrows the view: the rule
+  // every chat shares (`useStickToBottom`).
+  const { ref: scrollRef, stick, jump, away } = useStickToBottom<HTMLDivElement>([messages, liveText]);
 
   // What the agent is retrieving right now. Retrieval takes most of a first
   // turn's wall clock, so without this the ticker sits blank through the part
@@ -683,7 +679,6 @@ export function ChatRoom({
       <div
         ref={scrollRef}
         data-chat-messages
-        onScroll={onScroll}
         className="rl-thin-scroll-y"
         style={{ flex: "1 1 0%", minHeight: 0, minWidth: 0, overflowY: "auto", overflowX: "hidden", overflowWrap: "anywhere" }}
       >
@@ -749,6 +744,7 @@ export function ChatRoom({
       </div>
 
       {/* Over the thread's reserved bottom, never taking height from it. */}
+      <JumpToLatest show={away} onJump={jump} />
       <QueueTray rows={queueRows} onRemove={id => { void removeQueue(id); }} onSteer={id => { void steer(id).catch(error => setNotice(String(error))); }} onPromote={id => { if (!id.startsWith("armed-")) void promote(id).catch(error => setNotice(String(error))); }} />
       {/* The compact composer (D27) owns input when supplied: centred under
           the thread, pinned to the room's bottom. */}

@@ -7,6 +7,8 @@
 // idle → sent → tools → mid-stream → full stream → queued type-ahead →
 // settled, then a heading-first reply whose first tool fires after its text
 // began and is answered before it settles, and a reader parked mid-reply,
+// a reply longer than the view held at its start, jumped to its end, settled
+// and grown by a late picture,
 // and in the door's chat a Context chip arriving mid-turn and its list opened —
 // and checks the rule in
 // docs/perf-budget.md: a reply settles without moving, and the thread's
@@ -180,7 +182,7 @@ const measureTurn = (ask, first, last) => cdp.evaluate(`(${measure})(${JSON.stri
 /** The chat chrome (design decision 12): the reply's byline, steps line and
  *  tail row, the turn notes, the queue tray, the composers' footers, and the
  *  page chat's header and rail. Their texts are swept, not the prose. */
-const CHROME = [".rl-reply-head", ".rl-reply-tail", ".rl-reply-steplist", ".rl-turn-note", ".rl-thread-note", ".rl-user-turn", ".rl-queue-anchor", ".rb-rail", "[data-browser-chat-header]", ".rl-fd-tools", ".rb-capsule-foot"];
+const CHROME = [".rl-reply-head", ".rl-reply-tail", ".rl-reply-steplist", ".rl-turn-note", ".rl-thread-note", ".rl-user-turn", ".rl-queue-anchor", ".rl-jump", ".rb-rail", "[data-browser-chat-header]", ".rl-fd-tools", ".rb-capsule-foot"];
 /** Every visible chrome text in the scene, with its WCAG contrast on what it
  *  is painted on (the paper under everything). */
 function chromeContrast(chrome) {
@@ -248,6 +250,57 @@ const readChipLayout = () => cdp.evaluate(`(() => {
 })()`);
 /** Applies `patch` and reads the gap to the bottom on the first painted frame. */
 const firstFrameGap = (patch) => cdp.evaluate(`new Promise(resolve => { window.__turn.set(${JSON.stringify(patch)}); requestAnimationFrame(() => resolve((${measure})("QA-QUESTION-2", "MARKERSTART", "MARKEREND").scroller.gapToBottom)); })`);
+
+/** Two replies that outgrow the view, each from its send: the first held once
+ *  its first line reaches the top, settled and grown late; the second jumped
+ *  to its end. The threads that share a scroller follow only their own send,
+ *  so it is typed. */
+async function holdLongReply(scene, rec, c) {
+  const done = { liveText: "", status: "idle", meter: null, activity: [], meters: {} };
+  let thread = [...c.history, c.q2, c.a2, c.q3, c.a3, c.q4, c.a4];
+  const place = (n, mark) => cdp.evaluate(`(() => {
+    const m = (${measure})("QA-QUESTION-${n}", "${mark}", "${mark}END"), pill = document.querySelector("[data-qa-scene] [data-jump]"), r = pill?.getBoundingClientRect();
+    const hit = r && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return { first: m.first?.y ?? null, top: m.scroller.top, bottom: m.scroller.top + m.scroller.clientHeight, gap: m.scroller.gapToBottom, pill: r && r.width > 0 ? { top: +r.top.toFixed(1), bottom: +r.bottom.toFixed(1), reachable: pill.contains(hit) } : null };
+  })()`);
+  /** Sends question `n` from the thread's end and streams `text` in steps. */
+  const stream = async (n, text, cut) => {
+    const q = { ...c.q4, id: `q${n}`, body: `QA-QUESTION-${n} Longer than the view?` };
+    await setTurn({ ...done, messages: thread }); await settle();
+    await cdp.evaluate(`(() => { const s = document.querySelector("[data-qa-scroller]"); if (s) { s.scrollTop = s.scrollHeight; s.dispatchEvent(new Event("scroll")); } })()`); await settle();
+    if (scene !== "voice") {
+      await cdp.evaluate(`[...document.querySelectorAll("[data-qa-scene] textarea")].filter((t) => t.getBoundingClientRect().height > 0).pop().focus({ preventScroll: true })`);
+      await cdp.call("Input.insertText", { text: q.body });
+      for (const type of ["keyDown", "keyUp"]) await cdp.call("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}) });
+    }
+    thread = [...thread, q];
+    await setTurn({ messages: thread, status: "streaming", startedAt: Date.now(), liveText: "", meter: meter(0, false) }); await settle();
+    const steps = [];
+    // A probe moves the turn's start time on its way, which is no new turn.
+    for (let i = 1; i <= 16; i++) { await setTurn({ liveText: text.slice(0, Math.round((i / 16) * cut * text.length)), meter: meter(i, false), ...(i === 12 ? { startedAt: Date.now() - 5000 } : {}) }); await settle(); steps.push(await place(n, text.slice(2, text.indexOf("**", 2)))); }
+    return steps;
+  };
+  const settleAs = async (n, body) => { thread = [...thread, { ...c.a4, id: `a${n}`, body }]; await setTurn({ ...done, messages: thread }); await settle(); };
+  const text = (mark) => LONG.replaceAll("MARKERUP", mark) + "\n\n" + Array.from({ length: 24 }, (_, i) => `Paragraph ${i + 25} makes it longer than the tallest view here.`).join("\n\n");
+
+  const first = text("MARKERHOLD"), steps = await stream(5, first, 1);
+  await screenshot(`${scene}-11-held`);
+  await settleAs(5, first);
+  const heldSettled = await place(5, "MARKERHOLD");
+  // A picture that loads late, in the settled reply.
+  await cdp.evaluate(`(() => { const r = [...document.querySelectorAll("[data-qa-scene] [data-reply]")].pop(), d = document.createElement("div"); d.style.height = "420px"; d.dataset.qaLate = ""; r.querySelector(".rl-md").append(d); })()`); await settle();
+  const late = await place(5, "MARKERHOLD");
+  await cdp.evaluate(`document.querySelector("[data-qa-late]").remove()`); await settle();
+
+  const second = text("MARKERJUMP"), run = await stream(6, second, 0.7);
+  await cdp.evaluate(`document.querySelector("[data-qa-scene] [data-jump]").click()`); await settle();
+  const jumped = [await place(6, "MARKERJUMP")];
+  for (let i = 1; i <= 5; i++) { await setTurn({ liveText: second.slice(0, Math.round(second.length * (0.7 + i * 0.06))) }); await settle(); jumped.push(await place(6, "MARKERJUMP")); }
+  await screenshot(`${scene}-12-jumped`);
+  await settleAs(6, second);
+  jumped.push(await place(6, "MARKERJUMP"));
+  rec.hold = { steps, held: steps.at(-1), heldSettled, late, run, jumped };
+}
 
 async function runScene(scene) {
   const rec = { states: {} };
@@ -336,6 +389,7 @@ async function runScene(scene) {
   await cdp.evaluate("import('/src/theme/applyTheme.ts').then((m) => m.applyTheme('aurora'))");
   await setTurn({ queue: [] }); await settle();
   rec.chromeContrast = { themes: themes.length, swept, short };
+  await holdLongReply(scene, rec, c);
   // A new chat learns its context during its first turn: the chip joins the
   // header row mid-reply and its list hangs over the thread, so neither moves
   // a line. Esc shuts the list with the caret still in the composer.
@@ -388,6 +442,12 @@ async function runScene(scene) {
   check(scene, "tool-after-text", "keeps the turn still when a tool fires after the reply has started writing", Object.values(toolShift).every((d) => still(d)), toolShift);
   check(scene, "settle-heading-first", "settles a heading-first reply without moving it", still(delta(headAnswering.first?.y, headSettled.first?.y)), { delta: delta(headAnswering.first?.y, headSettled.first?.y), marginTop: [headAnswering.first?.marginTop, headSettled.first?.marginTop] });
   check(scene, "reader-up", "leaves a reader parked mid-reply where they are", readerBefore != null && delta(readerBefore, readerAfter) === 0, { before: readerBefore, after: readerAfter });
+  const { hold } = rec, holding = hold.steps.filter((s) => s.pill), firsts = holding.map((s) => s.first);
+  check(scene, "hold-start", "holds a long reply with its first line at the top of the view", holding.length > 3 && firsts.every((y) => still(delta(firsts[0], y))) && firsts[0] >= hold.held.top && firsts[0] - hold.held.top < 90, { firsts, top: hold.held.top });
+  check(scene, "hold-pill", "offers Jump to latest inside the view, clear to press, while the newest text is below", holding.every((s) => s.pill.reachable && s.pill.bottom <= s.bottom + 1) && hold.steps[0].pill === null, hold.held);
+  check(scene, "hold-settle", "settles a held reply without moving it", still(delta(hold.held.first, hold.heldSettled.first)), { held: hold.held.first, settled: hold.heldSettled.first });
+  check(scene, "hold-late", "leaves a held reply still when a picture loads in it", still(delta(hold.heldSettled.first, hold.late.first)), { before: hold.heldSettled.first, after: hold.late.first });
+  check(scene, "jump-follows", "after Jump to latest follows to the end and through the settle", !!hold.run.at(-1).pill && hold.jumped.every((s) => s.gap <= 2 && !s.pill), { before: hold.run.at(-1), jumped: hold.jumped });
   check(scene, "lead-scale", "sizes the lead paragraph at or above the reply's text, at any text size", !!settled.first && parseFloat(settled.first.font) >= parseFloat(settled.last?.font), { lead: settled.first?.font, body: settled.last?.font });
   check(scene, "lead-font", "keeps the lead paragraph's type at settle", !!full.first && full.first.font === settled.first?.font && full.first.weight === settled.first?.weight, { streamed: [full.first?.font, full.first?.weight], settled: [settled.first?.font, settled.first?.weight] });
   check(scene, "streaming-only-boxes", "draws no box that exists only while streaming", streamingOnly.size === 0, [...streamingOnly.values()]);
@@ -407,7 +467,7 @@ async function runScene(scene) {
 
 try {
   await mkdir(output, { recursive: true });
-  for (const file of ["src/components/ReplyBlock.tsx", "src/components/ReplyBlock.css", "src/components/StreamingText.tsx", "src/components/MarkdownView.tsx", "src/components/QueueTray.tsx", "src/components/SendStopButton.tsx", "src/components/ChatWorkbench.css", "src/components/ChatRoom.tsx", "src/components/BrowserChat.tsx", "src/components/MissionChat.tsx", "src/components/MemoryAsk.tsx", "src/components/ReviewThread.tsx", "src/components/CommentThread.tsx", "src/components/DrafterSidecar.tsx", "src/components/VoicePanel.tsx", "src/components/FrontDoor.tsx", "src/hooks/useStickToBottom.ts", "src/styles.css"]) report.sourceSha256[file] = createHash("sha256").update(await readFile(path.join(root, file))).digest("hex");
+  for (const file of ["src/components/ReplyBlock.tsx", "src/components/ReplyBlock.css", "src/components/StreamingText.tsx", "src/components/MarkdownView.tsx", "src/components/QueueTray.tsx", "src/components/SendStopButton.tsx", "src/components/ChatWorkbench.css", "src/components/ChatRoom.tsx", "src/components/BrowserChat.tsx", "src/components/MissionChat.tsx", "src/components/MemoryAsk.tsx", "src/components/ReviewThread.tsx", "src/components/CommentThread.tsx", "src/components/DrafterSidecar.tsx", "src/components/VoicePanel.tsx", "src/components/FrontDoor.tsx", "src/components/JumpToLatest.tsx", "src/hooks/useStickToBottom.ts", "src/lib/threadScroll.ts", "src/styles.css"]) report.sourceSha256[file] = createHash("sha256").update(await readFile(path.join(root, file))).digest("hex");
   server = await createServer({ configFile: false, root, cacheDir: path.join(temporary, "vite-cache"), optimizeDeps: { entries: ["fixtures/chat-stream-qa/index.html"], include: ["@tauri-apps/plugin-deep-link", "@tauri-apps/api/dpi"] }, plugins: [react(), tailwindcss()], resolve: { alias: [
     { find: /^.*\/hooks\/useAgentTurn$/, replacement: service }, { find: /^.*\/audio\/useReadAloud$/, replacement: service },
     ...["@tauri-apps/api/core", "@tauri-apps/api/event", "@tauri-apps/api/window", "@tauri-apps/api/webview", "@tauri-apps/plugin-dialog", "@tauri-apps/plugin-opener"].map((find) => ({ find, replacement: service })),

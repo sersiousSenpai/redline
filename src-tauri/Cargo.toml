@@ -191,8 +191,9 @@ whisper-rs = { version = "0.14", features = ["metal"] }
 # Enable WKWebView's back/forward swipe gestures on the embedded browser.
 # Tauri 2.11 doesn't expose `setAllowsBackForwardNavigationGestures`, so we
 # reach the WKWebView via `with_webview()` and send the selector with objc2
-# (already in the dependency tree via wry/tauri).
-objc2 = "0.6"
+# (already in the dependency tree via wry/tauri). `exception` (which wry turns
+# on too) lets browser_media.rs catch what WebKit throws.
+objc2 = { version = "0.6", features = ["exception"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer", "CAShapeLayer", "CATransaction", "objc2-core-graphics", "objc2-core-foundation"] }
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGPath", "CGGeometry"] }
 # Build the WKWebView `evaluateJavaScript:completionHandler:` block used by

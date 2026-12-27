@@ -10662,6 +10662,7 @@ function App() {
       {browserMounted && createPortal(
                 <BrowserBody
                   {...browserHandlers}
+                  workbench={wb}
                   onPageContext={setBrowserIslandPage}
                   surfaceActive={browserOpen}
                   visible={browserVisible && !hookConflicts.dialogOpen}

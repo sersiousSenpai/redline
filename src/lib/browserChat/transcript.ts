@@ -2,7 +2,7 @@
 // Copyright 2026 Yusuf Al-Bazian
 
 // How a page-chat turn is drawn: the context the user's card carries, the
-// reply's work rows, the one live line, and when the thread follows. Pure.
+// reply's work rows and the one live line. Pure.
 // BrowserChat renders these; nothing in it reads an activity label or a
 // message body to decide what a step or a chip is.
 //
@@ -289,24 +289,4 @@ export function userTurnParts(body: string): { chips: TurnChip[]; text: string }
     rest = rest.replace(/^\s+/, "");
   }
   return { chips, text: rest.trim() };
-}
-
-// --- following the thread ---------------------------------------------------
-
-/** How close to the bottom still counts as reading the end (BC-38). */
-export const FOLLOW_WITHIN_PX = 48;
-
-/** Whether the thread keeps the newest line in view: only while the reader
- *  is at the bottom. Scrolling up stops it; ↓, End or a send resumes it. */
-export function follows(scroller: { scrollHeight: number; scrollTop: number; clientHeight: number }): boolean {
-  return scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < FOLLOW_WITHIN_PX;
-}
-
-/** Where a reply the reader has been following parks once it is taller than
- *  the view: at its start, so a long answer is read from the top rather than
- *  chased to its end (BC-38). Null while it still fits, or when the reader
- *  has scrolled away themselves. */
-export function parkAt(i: { following: boolean; replyTop: number; replyHeight: number; viewHeight: number; margin?: number }): number | null {
-  const margin = i.margin ?? 12;
-  return i.following && i.replyHeight > i.viewHeight - margin ? Math.max(0, i.replyTop - margin) : null;
 }

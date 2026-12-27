@@ -168,3 +168,45 @@ describe("the address bar per the design", () => {
     expect(onToggleLinked).toHaveBeenCalledOnce();
   });
 });
+
+describe("Copy address", () => {
+  const button = () => host.querySelector<HTMLButtonElement>('[aria-label="Copy address"]');
+  const bar = (over: Partial<ComponentProps<typeof BrowserChrome>>) => act(async () => root.render(<BrowserChrome tabs={[{ id: "p", browseId: "p", title: "Splat", url: "https://example.test/a%20b?q=1#two" }]} activeId="p" address="something typed" onAddress={noop} onAddressFocus={noop} onNavigate={noop} onBack={noop} onForward={noop} onReload={noop} onSelect={noop} onCloseTab={noop} onNewTab={noop} onTabDrag={noop} chatOpen={false} onToggleChat={noop} split={false} onArrange={noop} onMosaics={noop} menuOpen={false} onMenu={noop} onBookmarks={noop} onAppearance={noop} onPreferences={noop} onInspect={noop} onCloseBrowser={noop} {...over}/>));
+  const press = () => act(async () => button()!.click());
+
+  it("copies where the page is, not what is typed, and says so for a moment", async () => {
+    vi.useFakeTimers();
+    try {
+      const writeText = vi.fn(async () => {});
+      vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+      await bar({});
+      await press();
+      expect(writeText).toHaveBeenCalledWith("https://example.test/a%20b?q=1#two");
+      expect(button()!.textContent).toBe("Copied ✓");
+      await act(async () => vi.advanceTimersByTime(1500));
+      expect(button()!.textContent).toBe("");
+    } finally { vi.useRealTimers(); }
+  });
+  it("leaves the caret in the box, and stops saying Copied on another page", async () => {
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async () => {} } });
+    await bar({});
+    const down = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    button()!.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    await press();
+    await bar({ tabs: [{ id: "p", browseId: "p", title: "Next", url: "https://example.test/next" }] });
+    expect(button()!.textContent).toBe("");
+  });
+  it("reports a refused copy, and claims nothing", async () => {
+    const onPageCopyError = vi.fn();
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: async () => { throw new Error("denied"); } } });
+    await bar({ onPageCopyError });
+    await press();
+    expect(onPageCopyError).toHaveBeenCalledOnce();
+    expect(button()!.textContent).toBe("");
+  });
+  it("is absent on the new-tab page, which has no address", async () => {
+    await bar({ newTab: true, address: "", tabs: [{ id: "p", browseId: "p", title: "New tab", url: "redline:newtab" }] });
+    expect(button()).toBeNull();
+  });
+});

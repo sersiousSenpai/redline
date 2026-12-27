@@ -21,8 +21,8 @@
 //!   never shows twice.
 //! - **About 400 rows are kept.** Following the live end, the oldest rows
 //!   fall off and `hasOlder` says there is more. Scrolling up pages them
-//!   back, and the window stays that wide until the reader is back at the
-//!   bottom (`trim`).
+//!   back. While the reader is above the live end the window is wider
+//!   (`widen`), until they are back at the bottom (`trim`).
 
 import type {
   ActivitySnapshot,
@@ -41,6 +41,9 @@ import type {
 
 /** Rows kept while following the live end (the plan's "~400 rows"). */
 export const MAX_ROWS = 400;
+/** And while the reader is above the live end, where a run left alone could
+ *  otherwise grow all night. */
+const AWAY_ROWS = 1600;
 
 /** Clock slack when a send is matched to the transcript by its text: the
  *  transcript stamps its own time, the composer stamps the host's. */
@@ -158,7 +161,9 @@ export type ConvoAction =
   /** A send that never reached the PTY (blocked, failed): its bubble goes. */
   | { type: "retract"; nonce: string }
   /** The reader is back at the live end: fall back to `MAX_ROWS`. */
-  | { type: "trim" };
+  | { type: "trim" }
+  /** The reader is above the live end: the oldest rows stay. */
+  | { type: "widen" };
 
 const EMPTY_FACTS: ConvoFacts = {
   activity: null,
@@ -199,9 +204,9 @@ export function convoReducer(state: ConvoState, action: ConvoAction): ConvoState
         const fresh = ingest(initialConvoState(), action.batch.events);
         return trimTo(fresh, MAX_ROWS);
       }
-      // Scrolled up into paged rows: nothing falls off under the reader.
+      // Read above the live end: nothing falls off under the reader.
       const next = ingest(state, action.batch.events);
-      return state.limit > MAX_ROWS ? next : trimTo(next, MAX_ROWS);
+      return trimTo(next, state.limit > MAX_ROWS ? Math.max(state.limit, AWAY_ROWS) : MAX_ROWS);
     }
     case "page": {
       const next = ingest(state, action.page.events);
@@ -229,6 +234,8 @@ export function convoReducer(state: ConvoState, action: ConvoAction): ConvoState
       if (state.limit === MAX_ROWS) return state;
       return trimTo({ ...state, limit: MAX_ROWS }, MAX_ROWS);
     }
+    case "widen":
+      return state.limit > MAX_ROWS ? state : { ...state, limit: MAX_ROWS + 1 };
   }
 }
 

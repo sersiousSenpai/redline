@@ -24,6 +24,9 @@
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
+  /* The view is kept on its row here (useConversationScroll), not by the
+     browser as well. */
+  overflow-anchor: none;
   overscroll-behavior: contain;
 }
 .rl-convo-list {

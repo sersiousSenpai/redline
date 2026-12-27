@@ -442,7 +442,7 @@ export class Webview {
     return childWebviews.get(label) ?? null;
   }
   static async getAll() {
-    return [currentWebview];
+    return [currentWebview, ...childWebviews.values()];
   }
   constructor(_window: unknown, label: string) {
     return nativeHandle(label) as unknown as Webview;
@@ -789,6 +789,9 @@ const handlers: Record<string, Handler> = {
   browser_set_tabs: () => null,
   browser_protect_tabs: () => null,
   browser_suspend: () => null,
+  browser_sound: () => ({}),
+  browser_set_muted: () => null,
+  browser_pause: () => null,
   browser_eval_result: () => "{}",
   mission_set_active: () => null,
   // The browser's new tab: lately read pages, a task list, one research

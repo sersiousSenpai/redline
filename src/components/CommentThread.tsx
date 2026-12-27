@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
-import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useAdjustDiscussionZoom } from "./DiscussionViewContext";
 import type { Comment, CommentAttachment, ThreadMessage } from "../types";
@@ -22,6 +22,7 @@ import { WorkingIndicator } from "./WorkingIndicator";
 import { useMonochat } from "./MonochatContext";
 import { useSidecarView, type SidecarView } from "../hooks/useSidecarView";
 import { useStickToBottom } from "../hooks/useStickToBottom";
+import { JumpToLatest } from "./JumpToLatest";
 import { askedMode, isChatRow, reportItems } from "../lib/sidecarRows";
 import { useAutoGrow } from "../hooks/useAutoGrow";
 import { useSharedDraft, writeSharedDraft } from "../hooks/useSharedDraft";
@@ -304,14 +305,19 @@ export const CommentThread = memo(function CommentThread({
     composerRef.current?.focus();
   }, [status, view, expanded]);
 
-  // The chat reads bottom-up: follow its newest line as rows land and the
-  // reply streams — while the reviewer is parked there. Scrolling back up to
-  // re-read isn't fought by every token: the rule every chat surface shares.
-  const chatScroll = useStickToBottom<HTMLDivElement>([view, expanded, chatRows.length, liveText]);
-  // And keep the reply box in view with it, while the reviewer is here — and
-  // only while it is on screen. In the enlarged thread the comment pane is
-  // the scroller, so a reviewer who scrolls it up to re-read, caret still in
-  // the box, must not be pulled back down by every streamed token.
+  // Either view follows a new reply, held at its start once it outgrows the
+  // view: the rule every chat shares. The thread scrolls in its own box;
+  // enlarged, it has none and moves the comment pane it grew into, reply box
+  // included.
+  const thread = useStickToBottom<HTMLDivElement>([view, expanded, visible.length, liveText], { nested: enlarged });
+  const setHost = useCallback((el: HTMLDivElement | null) => {
+    hostRef.current = el;
+    if (enlarged) thread.ref.current = el;
+  }, [enlarged, thread.ref]);
+  // In its own box, keep the reply box in view as that box grows, while the
+  // reviewer is here — and only while it is on screen: one who scrolls the
+  // pane up to re-read, caret still in the box, must not be pulled back down
+  // by every streamed token.
   const composerOnScreen = useRef(true);
   const watched = useRef<{ el: Element; io: IntersectionObserver } | null>(null);
   useEffect(() => {
@@ -329,15 +335,15 @@ export const CommentThread = memo(function CommentThread({
   });
   useEffect(() => () => watched.current?.io.disconnect(), []);
   useLayoutEffect(() => {
-    if (view !== "chat" || !expanded || !composerOnScreen.current) return;
+    if (enlarged || !expanded || !composerOnScreen.current) return;
     if (hostRef.current?.contains(document.activeElement)) {
       composerRef.current?.scrollIntoView?.({ block: "nearest" });
     }
-  }, [view, expanded, chatRows.length, liveText]);
+  }, [view, expanded, enlarged, visible.length, liveText]);
 
   /** Into the chat view, at its newest line. */
   function showChat() {
-    chatScroll.stick();
+    thread.stick();
     setView("chat");
   }
 
@@ -350,7 +356,7 @@ export const CommentThread = memo(function CommentThread({
     // just asked something, so they want to see the reply unfold.
     userCollapsedRef.current = false;
     setExpanded(true);
-    chatScroll.stick();
+    thread.stick();
     pendingAttachments.current = attachments.length > 0 ? attachments : undefined;
     pendingChat.current = mode === "chat";
     const extra: SendExtra = { attachments, mode };
@@ -538,8 +544,8 @@ export const CommentThread = memo(function CommentThread({
 
   return (
     <div
-      ref={hostRef}
-      className="mt-3 pt-3 border-t flex flex-col gap-2"
+      ref={setHost}
+      className="relative mt-3 pt-3 border-t flex flex-col gap-2"
       style={{ borderColor: "var(--color-rule)" }}
       onClick={(e) => e.stopPropagation()}
     >
@@ -672,8 +678,7 @@ export const CommentThread = memo(function CommentThread({
         <>
           {view === "chat" ? (
             <div
-              ref={chatScroll.ref}
-              onScroll={chatScroll.onScroll}
+              ref={enlarged ? null : thread.ref}
               className={`rl-chat-list flex flex-col gap-1.5 rl-thin-scroll-y ${
                 enlarged ? "rl-thread-scroll-tall" : "rl-thread-scroll"
               }`}
@@ -714,6 +719,7 @@ export const CommentThread = memo(function CommentThread({
             </div>
           ) : (
             <div
+              ref={enlarged ? null : thread.ref}
               className={`flex flex-col gap-2.5 rl-thin-scroll-y ${
                 enlarged ? "rl-thread-scroll-tall" : "rl-thread-scroll"
               }`}
@@ -779,6 +785,8 @@ export const CommentThread = memo(function CommentThread({
             </div>
           )}
 
+          {/* The column's gap is 8 px. */}
+          <JumpToLatest nested={enlarged} gap={enlarged ? 0 : 8} show={thread.away} onJump={thread.jump} />
           <Composer
             sessionId={sessionId}
             draftKey={draftKey}

@@ -70,7 +70,8 @@ export function dateSpan(times: readonly number[], now: number): string {
 }
 
 export interface OpenPage { id: string; browseId: string; title: string; url: string; favicon?: string }
-export interface ClosedPage { url: string; title: string; at: number }
+/** `browseId` and `owner` bring its chat and its session back with it. */
+export interface ClosedPage { url: string; title: string; at: number; browseId?: string; owner?: string }
 
 export type PickRow =
   | { kind: "tab"; key: string; tabId: string; title: string; detail: string; url: string; favicon?: string; at?: number }
@@ -160,11 +161,21 @@ export function denylistCount(text: string | null | undefined): number {
   return (text ?? "").split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#")).length;
 }
 
-/** The cap on remembered closed pages, newest first. */
-export const CLOSED_PAGES_CAP = 10;
+/** The cap on remembered closed pages, newest first. Closing the browser
+ *  closes every page in it, so pages closed together are never cut. */
+export const CLOSED_PAGES_CAP = 50;
 
-/** Remembers a closed page: newest first, one entry per address, web pages only. */
-export function rememberClosed(list: readonly ClosedPage[], page: ClosedPage): ClosedPage[] {
-  if (!isWeb(page.url)) return list as ClosedPage[];
-  return [page, ...list.filter((p) => p.url !== page.url)].slice(0, CLOSED_PAGES_CAP);
+/** Remembers closed pages: newest first, one entry per address, web pages and
+ *  local files only (the new-tab page is nothing to come back to). */
+export function rememberClosed(list: readonly ClosedPage[], ...pages: ClosedPage[]): ClosedPage[] {
+  const kept = pages.filter((page, i) => (isWeb(page.url) || /^file:/i.test(page.url)) && pages.findIndex((p) => p.url === page.url) === i);
+  if (!kept.length) return list as ClosedPage[];
+  return [...kept, ...list.filter((p) => !kept.some((page) => page.url === p.url))].slice(0, Math.max(CLOSED_PAGES_CAP, kept.length));
+}
+
+/** The pages the last close took together ("Reopen all"), in strip order;
+ *  none when it took one. */
+export function closedTogether(list: readonly ClosedPage[]): ClosedPage[] {
+  const last = list.filter((page) => page.at === list[0].at);
+  return last.length > 1 ? last : [];
 }

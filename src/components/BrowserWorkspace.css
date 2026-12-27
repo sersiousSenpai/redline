@@ -27,11 +27,15 @@
 .rb-icon-button:hover,.rb-icon-button[aria-expanded="true"] { background:var(--color-anchor-bg); color:var(--color-ink); }
 .rb-icon-button[aria-pressed="true"] { color:var(--color-info-text); background:color-mix(in srgb,var(--color-info) 12%,transparent); }
 .rb-icon-button:disabled { opacity:.35; cursor:default; }
-.rb-address { flex:1 1 0%; min-width:60px; display:flex; align-items:center; gap:8px; height:28px; box-sizing:border-box; margin:0 4px; padding:0 10px; border:1px solid var(--color-rule-strong); border-radius:8px; background:var(--color-canvas,var(--color-bg)); }
+.rb-address { flex:1 1 0%; min-width:60px; display:flex; align-items:center; gap:8px; height:28px; box-sizing:border-box; margin:0 4px; padding:0 10px; border:1px solid var(--color-rule-strong); border-radius:8px; background:var(--color-canvas,var(--color-bg)); container-type:inline-size; }
 .rb-address:focus-within { border-color:var(--color-focus-rim); box-shadow:0 0 0 1px var(--color-focus-rim); }
 .rb-address-icon { display:flex; flex:none; color:var(--color-ink-quiet); }
 .rb-address input { flex:1; width:100%; height:100%; min-width:0; padding:0; border:0; outline:none; background:transparent; color:var(--color-ink); font:inherit; font-size:12.5px; }
 .rb-address input::placeholder { color:var(--color-ink-quiet); }
+.rb-address-copy { display:inline-flex; align-items:center; justify-content:center; flex:none; height:20px; min-width:20px; margin-right:-6px; padding:0 4px; border:0; border-radius:5px; background:transparent; color:var(--color-ink-muted); font:500 11px/1 var(--font-sans); white-space:nowrap; cursor:pointer; }
+.rb-address-copy:hover { background:color-mix(in srgb, var(--color-ink) 9%, transparent); color:var(--color-ink); }
+.rb-address-copy:focus-visible { outline:2px solid var(--color-info); outline-offset:-1px; }
+.rb-address-copy[data-copied] { color:var(--color-success); }
 .rb-address-status { display:inline-flex; align-items:center; gap:5px; flex:none; font-size:11px; color:var(--color-success); white-space:nowrap; }
 .rb-address-status i { width:6px; height:6px; border-radius:50%; background:var(--color-success); }
 .rb-chat-toggle { display:flex; align-items:center; gap:6px; flex:none; height:28px; box-sizing:border-box; padding:0 10px; border:1px solid var(--color-rule-strong); border-radius:7px; color:var(--color-ink); background:transparent; font:inherit; font-size:12.5px; font-weight:500; cursor:pointer; }
@@ -122,6 +126,10 @@
 .rb-fullscreen-edge kbd { color:var(--color-ink-muted); font:inherit; font-size:11px; }
 @media (max-width:520px) { .rb-mosaic-pages li { grid-template-columns:22px minmax(0,1fr); } .rb-mosaic-pages li>input:last-child { grid-column:2; } .rb-mosaic-shape { flex-direction:column; align-items:stretch; } }
 @media(max-width:700px) { .rb-navigation-row { gap:4px; padding:0 6px; } .rb-history { gap:0; } .rb-chat-toggle { padding:0 7px; } .rb-chat-toggle span, .rb-address-status { display:none; } }
+/* A bar too short for words: the tick alone, then the address itself before
+   the icon that leads it. */
+@container (max-width:200px) { .rb-address-copied, .rb-address-status { display:none; } }
+@container (max-width:110px) { .rb-address-icon { display:none; } }
 
 /* Browser refresh: rail and page form one measurable stage. */
 .rb-workspace { flex-direction:row; }
@@ -151,6 +159,11 @@
 .rb-tab-rail[data-collapsed] .rb-tab-close svg { width:9px; height:9px; }
 .rb-tab-rail[data-collapsed] .rb-tab:hover .rb-tab-close, .rb-tab-rail[data-collapsed] .rb-tab:focus-within .rb-tab-close, .rb-tab-rail[data-collapsed] .rb-tab-close:focus-visible { opacity:1; }
 .rb-tab-rail[data-collapsed] .rb-tab:hover .rb-tab-status { opacity:0; }
+/* A page making sound: the speaker mutes it, and stays while it is muted. */
+.rb-tab-sound { display:grid; place-items:center; flex:none; width:20px; height:20px; padding:0; border:0; border-radius:4px; background:none; color:var(--color-ink-muted); cursor:pointer; }
+.rb-tab-sound:hover, .rb-tab-sound:focus-visible { background:var(--color-fill-2,var(--color-anchor-bg)); color:var(--color-ink); }
+.rb-tab-rail[data-collapsed] .rb-tab-sound { position:absolute; left:-5px; bottom:-2px; width:15px; height:15px; border-radius:50%; background:var(--color-bg-elevated); box-shadow:0 0 0 1px var(--color-rule-strong); }
+.rb-tab-rail[data-collapsed] .rb-tab-sound svg { width:10px; height:10px; }
 .rb-tab-rail[data-collapsed] .rb-tile-badge { position:absolute; right:-3px; bottom:-3px; min-width:13px; height:13px; border-radius:4px; font-size:9px; box-shadow:0 0 0 1px var(--color-canvas,var(--color-bg)); }
 .rb-favicon { width:16px; height:16px; flex:none; object-fit:contain; }
 /* The one status vocabulary: working (the agent acting, a page loading) is
