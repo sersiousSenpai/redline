@@ -5276,6 +5276,10 @@ html[data-rl-resizing] [data-rl-pane] {
   min-height: 0;
   background: var(--color-paper);
 }
+/* macOS thickens the stems of text it smooths, Terminal.app's and the WebGL
+   renderer's alike. The body turns that off; a terminal past the WebGL
+   ceiling is drawn as page text and came out a quarter thinner beside them. */
+.xterm { -webkit-font-smoothing: auto; }
 /* Off screen, xterm's helper textareas leave the window too, so no hidden
    text field can anchor macOS's input-source bubble (workbench/caret.ts). */
 .rl-wb-terminal-layer[data-offscreen] .xterm-helper-textarea {

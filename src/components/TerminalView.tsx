@@ -13,6 +13,7 @@ import { acquireGraphics } from "../lib/graphicsAllocation";
 import type { WebglAddon } from "@xterm/addon-webgl";
 import { loadXterm, xtermMods, type XtermMods } from "../lib/xtermLoader";
 import { readTerminalPrefs, terminalFamily, TERMINAL_PREFS_EVENT, type TerminalPrefs } from "../lib/terminalPrefs";
+import { cellSpacing, keepCanvasExact, remeasureFont, watchTerminalMetrics } from "../lib/terminalMetrics";
 import { contrastRatio, luminance, mix, deriveTokens } from "../theme/derive";
 import { registerTerminalRenderer, recoverTerminalRendering } from "../lib/terminalRendering";
 import { getTheme, type AnsiSlot } from "../theme/themes";
@@ -314,6 +315,17 @@ export const TerminalView = memo(function TerminalView({
   const colFitCostRef = useRef(0);
   const colFitAtRef = useRef(0);
 
+  // A cell is the nearest whole pixel, not the one below (terminalMetrics).
+  // Only the WebGL renderer drops the fraction, so only it is given it back.
+  // Asked again before every fit: the same answer costs two reads, and a new
+  // one is drawn and fitted in the same frame.
+  const syncSpacing = useCallback(() => {
+    const term = termRef.current;
+    if (!term) return;
+    const spacing = giveGraphicsRef.current ? cellSpacing(term) : 0;
+    if ((term.options.letterSpacing ?? 0) !== spacing) term.options.letterSpacing = spacing;
+  }, []);
+
   // The one way any code here fits the terminal: verify the proposed geometry
   // is usable first (a squished host proposes FitAddon's 2×1 floor, which
   // corrupts claude's TUI if it ever reaches the PTY), then fit and hand the
@@ -344,6 +356,7 @@ export const TerminalView = memo(function TerminalView({
       // its rect, a wall frame mid-placement) is never a size to give a
       // PTY: the next observer entry with real room fits instead.
       if (!roomToFit(hostRef.current)) return;
+      syncSpacing();
       // At the bottom before this fit (or before the drag it settles): kept
       // at the bottom after it.
       const wasAtBottom = !!opts.stick || stickRef.current || viewportAtBottom(term);
@@ -383,7 +396,7 @@ export const TerminalView = memo(function TerminalView({
         opts.immediate,
       );
     },
-    [],
+    [syncSpacing],
   );
 
   // The mount effect runs once ([]-deps, "spawn once"), so anything it closes
@@ -854,10 +867,12 @@ export const TerminalView = memo(function TerminalView({
     // Shared by context loss, a reclaim and the terminal going, which can
     // all fire for one addon — the counter must move exactly once.
     let given = false;
+    let releaseCanvas: (() => void) | null = null;
     const give = () => {
       if (given) return;
       given = true;
       releaseGraphics();
+      releaseCanvas?.();
       if (hiddenGraphics.get(id) === give) hiddenGraphics.delete(id);
       if (giveGraphicsRef.current === give) giveGraphicsRef.current = null;
       try {
@@ -865,17 +880,24 @@ export const TerminalView = memo(function TerminalView({
       } catch {
         /* already torn down with the terminal */
       }
+      // xterm's DOM renderer draws from here on, unless the terminal is going.
+      if (termRef.current === term) syncSpacing();
     };
     addon.onContextLoss(() => { give(); recoverTerminalRendering(); });
     try {
+      // Before the renderer exists: set after, it would build a glyph atlas
+      // for the old spacing only to drop it for the one the others share.
+      term.options.letterSpacing = cellSpacing(term);
       term.loadAddon(addon);
     } catch {
       give();
       return true;
     }
     giveGraphicsRef.current = give;
+    const canvas = term.element?.querySelector<HTMLCanvasElement>(".xterm-screen canvas:not(.xterm-link-layer)");
+    if (canvas) releaseCanvas = keepCanvasExact(canvas);
     return true;
-  }, [id]);
+  }, [id, syncSpacing]);
 
   // The terminal going (its tab closed, or a StrictMode/HMR remount) is the
   // one planned moment a context is given back.
@@ -917,15 +939,32 @@ export const TerminalView = memo(function TerminalView({
       term.options.fontFamily = terminalFamily(prefs);
       term.options.fontSize = prefs.size;
       term.options.lineHeight = prefs.lineHeight;
-      if (visibleRef.current && fitRef.current && roomToFit(hostRef.current)) {
-        const wasAtBottom = stickRef.current || viewportAtBottom(term);
-        fitRef.current.fit();
-        keepBottom(term, wasAtBottom);
-      }
+      syncSpacing();
+      // Through the one fit path, so the shell hears its new size too.
+      if (visibleRef.current) applyFit({ immediate: true });
     };
     window.addEventListener(TERMINAL_PREFS_EVENT, apply);
     return () => window.removeEventListener(TERMINAL_PREFS_EVENT, apply);
-  }, []);
+  }, [applyFit, syncSpacing]);
+
+  // The window moved to a screen of another scale, or this terminal's own web
+  // font arrived: the cell is another width. On a later frame, once xterm has
+  // reacted too, a fleet's worth spread out like a swap's; hidden terminals
+  // take the new spacing now, so showing one later costs nothing extra.
+  useEffect(() => watchTerminalMetrics((change) => {
+    const term = termRef.current;
+    if (!term) return;
+    if ("fonts" in change) {
+      const family = String(term.options.fontFamily ?? "");
+      if (!change.fonts.some((name) => family.includes(name))) return;
+      remeasureFont(term);
+      recoverTerminalRendering();
+    }
+    deferTerminalWork(`fit:${id}`, () => {
+      syncSpacing();
+      if (visibleRef.current) applyFit({ immediate: true });
+    });
+  }), [id, applyFit, syncSpacing]);
 
   // Re-theme in place when the app theme changes.
   useEffect(() => {

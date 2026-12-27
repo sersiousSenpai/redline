@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => ({
   events: new Map<string, Set<(event: { payload: unknown }) => void>>(),
   nextPid: 100,
   // The renderer and geometry seams the swap-cost tests read.
-  webgl: { created: 0, disposed: 0 },
+  webgl: { created: 0, disposed: 0, spacing: undefined as unknown, lose: () => {} },
   fits: 0,
   fitScrollsUp: false,
   dims: { cols: 80, rows: 24 },
@@ -56,7 +56,9 @@ vi.mock("../lib/xtermLoader", () => {
     data = (_text: string) => {};
     key = () => {};
     constructor() { mocks.terminals.push(this); }
-    loadAddon() {}
+    // xterm's own measure of SF Mono 14, which its WebGL renderer floors.
+    _core = { _charSizeService: { width: 8.654296875, measure() {} } };
+    loadAddon(addon: unknown) { if (addon instanceof WebglAddon) mocks.webgl.spacing = (this.options as { letterSpacing?: number }).letterSpacing; }
     open() {}
     onTitleChange() { return { dispose() {} }; }
     links: FakeLinkProvider | null = null;
@@ -83,7 +85,7 @@ vi.mock("../lib/xtermLoader", () => {
   // `fitScrollsUp`: the reflow leaves the viewport at the top of the
   // scrollback, as xterm did after a wall's divider drag (W5 walk).
   class FitAddon { fit() { mocks.fits++; const t = mocks.terminals[mocks.terminals.length - 1] as unknown as { cols: number; rows: number; buffer: { active: { viewportY: number } } }; t.cols = mocks.dims.cols; t.rows = mocks.dims.rows; if (mocks.fitScrollsUp) t.buffer.active.viewportY = 0; } proposeDimensions() { return { ...mocks.dims }; } }
-  class WebglAddon { constructor() { mocks.webgl.created++; } onContextLoss() {} dispose() { mocks.webgl.disposed++; } }
+  class WebglAddon { constructor() { mocks.webgl.created++; } onContextLoss(fn: () => void) { mocks.webgl.lose = fn; } dispose() { mocks.webgl.disposed++; } }
   class Unicode11Addon {}
   const mods = { Terminal, FitAddon, WebglAddon, Unicode11Addon };
   return { xtermMods: () => mods, loadXterm: async () => mods };
@@ -92,6 +94,7 @@ vi.mock("../lib/xtermLoader", () => {
 import { TerminalView } from "./TerminalView";
 import { __resetRevealFocus, suppressTerminalRevealFocus, tauriHandoffDeps, whenPtySpawned } from "../lib/terminalSeams";
 import { enqueuePtyOp } from "../lib/ptyFence";
+import { LIKE_TERMINAL_APP, writeTerminalPrefs } from "../lib/terminalPrefs";
 import { PROMISED_DROP_EVENT } from "../lib/nativeFileDrop";
 import { __resetTerminalSwapForTest, beginTerminalSwap, pendingTerminalWork } from "../lib/terminalSwap";
 
@@ -606,5 +609,49 @@ describe("a region not laid out yet is never a terminal's size", () => {
     mocks.dims = { cols: 120, rows: 40 };
     act(() => { mocks.resizeObservers[mocks.resizeObservers.length - 1](); });
     expect((currentTerm() as unknown as { cols: number }).cols).toBe(120);
+  });
+});
+
+describe("a cell is the nearest whole pixel, and the shell hears the columns that makes", () => {
+  const frame = () => act(async () => { await new Promise((done) => requestAnimationFrame(() => done(null))); });
+  const ratio = (value: number) => Object.defineProperty(window, "devicePixelRatio", { configurable: true, value });
+  const told = () => mocks.invoke.mock.calls.filter(([cmd]) => cmd === "pty_resize").map(([, args]) => args.cols);
+  afterEach(() => { ratio(1); localStorage.clear(); });
+
+  it("gives the WebGL renderer the pixel it drops before it draws, and takes it back for the DOM renderer", async () => {
+    await mount();
+    expect(mocks.webgl.spacing).toBe(1);
+    expect(currentTerm().options.letterSpacing).toBe(1);
+    act(() => mocks.webgl.lose());
+    expect(currentTerm().options.letterSpacing).toBe(0);
+  });
+
+  it("follows the window to a screen of another scale and back, shown or hidden", async () => {
+    await mount();
+    await frame();
+    mocks.dims = { cols: 84, rows: 24 };
+    ratio(2);
+    act(() => { window.dispatchEvent(new Event("resize")); });
+    await frame();
+    expect(currentTerm().options.letterSpacing).toBe(0);
+    expect(told()[told().length - 1]).toBe(84);
+    await mount(false);
+    const before = told().length;
+    ratio(1);
+    act(() => { window.dispatchEvent(new Event("resize")); });
+    await frame();
+    // Hidden, it takes the spacing; its size waits for a box to measure.
+    expect(currentTerm().options.letterSpacing).toBe(1);
+    expect(told()).toHaveLength(before);
+  });
+
+  it("a size picked in Settings reaches the shell as well as the screen", async () => {
+    await mount();
+    await frame();
+    mocks.dims = { cols: 102, rows: 30 };
+    act(() => writeTerminalPrefs(LIKE_TERMINAL_APP));
+    expect(currentTerm().options).toMatchObject({ fontSize: 11, lineHeight: 1.1 });
+    await act(async () => { await enqueuePtyOp(id, async () => {}); });
+    expect(told()[told().length - 1]).toBe(102);
   });
 });
