@@ -221,7 +221,10 @@ const DRIVES = {
   "rail-plan-talk": [...SELECT_PLAN, ...RAIL_TAB("talk")],
   "rail-plan-files": PLAN_FILES,
   "rail-plan-changes": [...SELECT_PLAN, ...RAIL_TAB("changes")],
-  "rail-browser-talk": OPEN_BROWSER,
+  "rail-browser-talk": [
+    ...OPEN_BROWSER,
+    { do: "waitFor", expr: "(() => { const t = document.querySelector('[data-browser-chat-composer] textarea'); return !!t && t.offsetWidth > 200 && t.offsetHeight >= 18 && t.offsetHeight <= 48; })()", timeout: 5000, why: "the page chat's empty box is a line or two tall, though its column opened from nothing" },
+  ],
   "rail-browser-files": [...OPEN_BROWSER, ...RAIL_TAB("files")],
   "rail-browser-changes": [...OPEN_BROWSER, ...RAIL_TAB("changes")],
   "rail-folded": [
