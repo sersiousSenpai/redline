@@ -1002,8 +1002,14 @@ function App() {
   const [paneCollapsedBefore] = usePersistedState("redline.commentPane.collapsed", false);
   const [railOpenStored, setRailOpen] = usePersistedState<RailOpen>(RAIL_OPEN_KEY, {});
   const tabKind = useWorkbench(wb, tabKindOf);
-  const paneCollapsedPref = !railOpenIn(tabKind, parseRailOpen(railOpenStored), !paneCollapsedBefore);
+  // The plan a chat just became keeps that chat in view beside it. Redline
+  // opened it, so it is this plan's until you fold it, never your choice for
+  // every plan.
+  const [railGuest, setRailGuest] = useState<string | null>(null);
+  const railGuestHere = useWorkbench(wb, (state) => state.activeKey === railGuest);
+  const paneCollapsedPref = !railGuestHere && !railOpenIn(tabKind, parseRailOpen(railOpenStored), !paneCollapsedBefore);
   const setPaneCollapsed = useCallback((collapsed: boolean) => {
+    setRailGuest(null);
     const kind = tabKindOf(wb.getState());
     setRailOpen((stored) => ({ ...parseRailOpen(stored), [kind]: !collapsed }));
   }, [setRailOpen]);
@@ -4545,6 +4551,7 @@ function App() {
           if (arrivalFocus({ activeId, sessionId: payload.sessionId, surface: stageSurfaceRef.current, plateMode: plateModeRef.current, writing, ownChatLaunch }) === "focus" && ownChatLaunch) {
             selectSurfaceRef.current("document");
             focusIntercepted();
+            if (window.innerWidth >= 1100) { setRailGuest(planKey(payload.sessionId)); setNarrowOpen(NONE_OPENED); }
           } else {
             notice("Your chat became a plan", "Open");
           }

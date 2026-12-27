@@ -19,7 +19,9 @@ describe("panel mask wiring", () => {
     // Unrelated plan arrivals still cannot change the reader's rail state.
     const graduation = arrival.slice(arrival.indexOf('const ownChatLaunch ='), arrival.indexOf('// A new version of the plan already selected'));
     expect(graduation).toContain('=== "focus" && ownChatLaunch');
-    expect(graduation).toContain('if (window.innerWidth >= 1100) { setPaneCollapsed(false);');
+    // For that plan alone: it is never saved as the choice for every plan.
+    expect(graduation).toContain('if (window.innerWidth >= 1100) { setRailGuest(planKey(payload.sessionId));');
+    expect(arrival).not.toContain("setPaneCollapsed");
     expect(arrival.replace(graduation, "")).not.toMatch(/setPaneCollapsed|revealPane|openPane|togglePane|setPanelBreaks/);
     expect(arrival).not.toMatch(/setDockOpenBy|openDock|closeDock|toggleDock|openRailTab|selectRailTab|toggleTalk/);
     // The masked-surface branch of `arrivalFocus`'s "focus": selects, never
