@@ -137,7 +137,6 @@ describe("resolveLaunchProject", () => {
   ];
   const base = {
     projectOptions: options,
-    openFolder: null as string | null,
     lastLaunchProject: null as string | null,
   };
 
@@ -146,7 +145,6 @@ describe("resolveLaunchProject", () => {
     expect(
       resolveLaunchProject("fix a bug in redline", chip, {
         ...base,
-        openFolder: "/Users/me/qwallah",
         lastLaunchProject: "/Users/me/last",
       }),
     ).toBe("/Users/me/other");
@@ -166,14 +164,7 @@ describe("resolveLaunchProject", () => {
     );
   });
 
-  it("falls back to the open folder, then the last launch project", () => {
-    expect(
-      resolveLaunchProject("add a toggle", null, {
-        ...base,
-        openFolder: "/Users/me/folder",
-        lastLaunchProject: "/Users/me/last",
-      }),
-    ).toBe("/Users/me/folder");
+  it("falls back to the last launch project", () => {
     expect(
       resolveLaunchProject("add a toggle", null, {
         ...base,
@@ -186,11 +177,11 @@ describe("resolveLaunchProject", () => {
     expect(resolveLaunchProject("add a toggle", null, base)).toBeNull();
   });
 
-  it("prefers the prompt's repo over the folder the user happens to browse", () => {
+  it("prefers the prompt's repo over the one launched into last", () => {
     expect(
       resolveLaunchProject("fix qwallah's login", null, {
         ...base,
-        openFolder: "/Users/me/redline",
+        lastLaunchProject: "/Users/me/redline",
       }),
     ).toBe("/Users/me/qwallah");
   });

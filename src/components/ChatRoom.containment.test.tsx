@@ -26,13 +26,13 @@ beforeEach(() => {
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 async function render() {
-  await act(async () => root.render(<ChatRoom companionId="carried-chat" onSelectChat={() => {}} onDeleted={() => {}} cwd={null} onClose={() => {}} />));
+  await act(async () => root.render(<ChatRoom companionId="carried-chat" onSelectChat={() => {}} onDeleted={() => {}} onClose={() => {}} />));
 }
 
 describe("Home chat containment", () => {
   it("keeps usage on the title's ⋯ and does not navigate history when it opens", async () => {
     const onSelectChat = vi.fn();
-    await act(async () => root.render(<ChatRoom companionId="saved-chat" cwd={null}
+    await act(async () => root.render(<ChatRoom companionId="saved-chat"
       onSelectChat={onSelectChat} onDeleted={() => {}} onClose={() => {}}/>));
     // Chats ▾ is the one way to a new chat: never a second one in the box.
     expect([...host.querySelectorAll("[data-chat-composer] button")].some(button => /New chat/.test(button.textContent ?? ""))).toBe(false);
@@ -72,7 +72,7 @@ describe("Home chat containment", () => {
   it("holds a plan until the reply is done, and goes back to Chat once it is sent", async () => {
     turn.messages = [{ id: "reply", role: "assistant", body: "A complete reply", status: "complete" }];
     const onPlan = vi.fn();
-    const renderPlanning = () => root.render(<ChatRoom companionId="carried-chat" onSelectChat={() => {}} onDeleted={() => {}} cwd={null} onClose={() => {}} onPlan={onPlan} />);
+    const renderPlanning = () => root.render(<ChatRoom companionId="carried-chat" onSelectChat={() => {}} onDeleted={() => {}} onClose={() => {}} onPlan={onPlan} />);
     await act(async () => renderPlanning());
     const mode = () => host.querySelector<HTMLButtonElement>('[data-chat-composer] [data-chip="mode"]')!;
     await act(async () => mode().click());
@@ -102,7 +102,7 @@ describe("Home chat containment", () => {
     // Unsent words from before the change, only on disk as after an upgrade.
     localStorage.setItem("rl.chatDraft.upgraded-chat", JSON.stringify("Previous chat draft"));
     writeSharedDraft(FRONT_DOOR_TEXT_KEY, "Original launch draft");
-    const room = (id: string) => <div data-side={id}><ChatRoom companionId={id} cwd={null} onSelectChat={() => {}} onDeleted={() => {}} onClose={() => {}}/></div>;
+    const room = (id: string) => <div data-side={id}><ChatRoom companionId={id} onSelectChat={() => {}} onDeleted={() => {}} onClose={() => {}}/></div>;
     await act(async () => root.render(<>{room("upgraded-chat")}{room("other-chat")}</>));
     const box = (id: string) => host.querySelector<HTMLTextAreaElement>(`[data-side="${id}"] [data-chat-composer] textarea`)!;
     expect(box("upgraded-chat").value).toBe("Previous chat draft");

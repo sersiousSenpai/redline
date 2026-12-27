@@ -158,7 +158,7 @@ export default function ReviewPushDialog({
         <div className="flex items-center gap-2">
           <GitBranch size={16} strokeWidth={2} style={{ color: "var(--color-ink)" }} />
           <span style={{ fontSize: "14px", fontWeight: 600, color: "var(--color-ink)" }}>
-            Commit &amp; push
+            Commit &amp; push in {repo.replace(/\/+$/, "").split("/").pop()}
           </span>
           <button
             type="button"

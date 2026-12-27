@@ -35,6 +35,8 @@ interface ProjectPickerProps {
   /** What no folder is called, where it isn't the home folder: a chat's
    *  "No repo". */
   none?: string;
+  /** A second line for that row. */
+  noneDetail?: string;
   /** How the chip names the chosen folder. The folder's name by default; the
    *  flow shell's start screen shows where it is ("~/projects/din"). */
   display?: (path: string | null) => string;
@@ -74,6 +76,7 @@ export function ProjectPicker({
   onNewProject,
   display,
   none,
+  noneDetail,
 }: ProjectPickerProps) {
 
   // Dedupe by normalized path; sessions win over folders on a tie.
@@ -103,9 +106,9 @@ export function ProjectPicker({
     }
   };
 
-  return <ComposerMenu label="Choose project" title={none ? value ?? none : "Choose the project to launch the plan in"} value={value === null ? "home" : `path:${value.replace(/\/+$/, "")}`} icon={<Folder size={13}/>} chip="project"
+  return <ComposerMenu label="Choose project" title={none ? value ?? noneDetail ?? none : "Choose the project to launch the plan in"} value={value === null ? "home" : `path:${value.replace(/\/+$/, "")}`} icon={<Folder size={13}/>} chip="project"
     options={[
-      { value: "home", label: none ?? "Home (~)", detail: none ? undefined : "Use your home directory" },
+      { value: "home", label: none ?? "Home (~)", detail: none ? noneDetail : "Use your home directory" },
       ...merged.map(option => ({ value: `path:${option.path.replace(/\/+$/, "")}`, label: option.name, detail: option.path, group: "Projects" })),
       ...(onNewProject ? [{ value: "new", label: "New project…", detail: "Create a folder for this work", group: "Workspace" }] : []),
       { value: "browse", label: "Browse…", detail: "Choose another folder", group: "Workspace" },

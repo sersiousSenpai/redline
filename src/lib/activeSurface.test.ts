@@ -12,12 +12,11 @@ const base: SurfaceInputs = {
   chatTitle: null,
   activeId: null,
   planTitle: null,
-  planProject: null,
+  project: null,
   activeTab: null,
   reviewId: null,
   reviewRepo: null,
   drafterDraftId: null,
-  drafterProject: null,
   activeFile: null,
   hasTerminal: false,
 };
@@ -34,7 +33,7 @@ describe("deriveActiveSurface", () => {
       ...base,
       serversOpen: true,
       activeId: "sess-1",
-      planProject: "/repo",
+      project: "/repo",
       hasTerminal: true,
     });
     expect(s).toMatchObject({
@@ -71,13 +70,15 @@ describe("deriveActiveSurface", () => {
       chatOpen: true,
       chatId: "chat-7",
       chatTitle: "The anchoring thing",
+      project: "/chat-repo",
       activeId: "sess-1",
       planTitle: "Some plan",
     });
     expect(s.kind).toBe("chat");
     expect(s.id).toBe("chat-7");
     expect(s.label).toBe("The anchoring thing");
-    expect(s.projectPath).toBeNull();
+    // In a repo of its own, never the selected plan's.
+    expect(s.projectPath).toBe("/chat-repo");
   });
 
   it("keeps the center-pane occupants ahead of the chat room", () => {
@@ -100,7 +101,7 @@ describe("deriveActiveSurface", () => {
       ...base,
       activeId: "sess-1",
       planTitle: "My plan",
-      planProject: "/repo",
+      project: "/repo",
       hasTerminal: true,
     });
     expect(s).toMatchObject({
@@ -132,7 +133,7 @@ describe("deriveActiveSurface", () => {
       browserOpen: true,
       drafterOpen: true,
       drafterDraftId: "draft-1",
-      drafterProject: "/repo",
+      project: "/repo",
     });
     expect(s).toMatchObject({
       kind: "drafter",
@@ -149,6 +150,7 @@ describe("deriveActiveSurface", () => {
       reviewOpen: true,
       reviewId: "rev-1",
       reviewRepo: "/repo",
+      project: "/repo",
       activeId: "sess-1",
     });
     expect(s).toMatchObject({ kind: "review", id: "rev-1", label: "/repo" });

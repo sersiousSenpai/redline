@@ -232,6 +232,15 @@
   padding: 0 6px;
   border-bottom: 1px solid var(--color-rule);
 }
+.rl-wb-repo {
+  max-width: 140px;
+  padding: 0 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--color-ink-muted);
+}
 .rl-wb-right-btn {
   display: grid;
   place-items: center;

@@ -23,6 +23,7 @@ import { FrontDoor, type FrontDoorProps } from "./FrontDoor";
 import type { LaunchDestination } from "../lib/frontDoor";
 import { toolbarPose, type ToolbarPose } from "../lib/toolbarPose";
 import { usePersistedState } from "../theme/usePersistedState";
+import { repoName } from "../workbench/project";
 import { useSharedDraft } from "../hooks/useSharedDraft";
 import { useModelCatalogs } from "../hooks/useModelCatalogs";
 import { useRoomHeight } from "../hooks/useRoomHeight";
@@ -107,7 +108,7 @@ type HarnessPick = BackendChoice & { picked?: boolean };
 
 /** Everything Home's composer does that a chat leaves to its room. */
 const NOT_HOME = {
-  floating: true, visible: true, choice: null, onChoiceChange: () => {}, openFolder: null, lastLaunchProject: null,
+  floating: true, visible: true, choice: null, onChoiceChange: () => {}, lastLaunchProject: null,
   onResolvedProjectChange: () => {}, pending: null, onLaunch: () => {}, onDrafter: () => {}, onChat: () => {},
   chatEnabled: true, onCancelPending: () => {}, onRevealPending: () => {}, onCreateProject: async () => null,
   focusNonce: 0, consumeSeed: () => "",
@@ -160,8 +161,6 @@ export interface ChatRoomProps {
    *  pulled back (`unsent`), or the conversation started a fresh CLI session
    *  (`fresh-session`). The owner decides what the next send carries again. */
   onContextLost?: (why: import("../lib/surfaceContext").ContextLoss) => void;
-  /** Working directory for the spawn (the agent's read-only file tools). */
-  cwd: string | null;
   projectOptions?: ProjectOption[];
   lastLaunchProject?: string | null;
   onPlan?: (request: ChatPlanRequest) => void;
@@ -193,7 +192,6 @@ export function ChatRoom({
   companionId,
   onSelectChat,
   onDeleted,
-  cwd,
   projectOptions = NO_PROJECTS,
   lastLaunchProject = null,
   onPlan, receipt, onShowTerminal, onOpenPlan, onFix, onQueuePlan, queuedInstruction, onCancelQueuedPlan,
@@ -253,19 +251,44 @@ export function ChatRoom({
   const provider = backendLabel(backend);
   const [project, setBoundProject] = useState<ProjectChoice>(null);
   const [projectLoaded, setProjectLoaded] = useState(false);
-  // The sidebar groups a chat under its project: tell App's list it moved.
-  const chatsChanged = () => window.dispatchEvent(new Event(CHATS_CHANGED_EVENT));
-  const setProject = (next: ProjectChoice) => { void invoke<string | null>("companion_set_project", { companionId, projectPath: next?.path ?? null }).then(path => { setBoundProject(typeof path === "string" && path ? { path } : null); chatsChanged(); }).catch(error => setNotice(String(error))); };
+  // The chat's one repo, saved on it: where its agent runs, whatever tab the
+  // user is on. Its agent can't carry a conversation to another folder, so a
+  // move starts it fresh there, and the thread says so.
+  const showProject = useRef<(answer: unknown) => void>(() => {});
+  showProject.current = (answer) => {
+    const path = typeof answer === "string" && answer ? answer : null;
+    if (projectLoaded && path !== (project?.path ?? null) && messages.length > 0)
+      setNotice(path ? `Moved to ${repoName(path)}. The agent starts fresh there, with a recap of your recent messages.` : "This chat has no repo now. The agent starts fresh, with a recap of your recent messages.");
+    setBoundProject(path ? { path } : null);
+    setProjectLoaded(true);
+  };
+  const saveProject = useCallback(async (path: string | null) => {
+    const saved = await invoke<string | null>("companion_set_project", { companionId, projectPath: path });
+    // Where a chat's repo was kept before it was saved on the chat.
+    try { localStorage.removeItem(`rl.chatProject.${companionId}`); } catch { /* It is only read when nothing is saved. */ }
+    showProject.current(saved);
+    // The sidebar groups a chat under its repo: tell App's list it moved.
+    window.dispatchEvent(new Event(CHATS_CHANGED_EVENT));
+  }, [companionId]);
+  const setProject = (next: ProjectChoice) => { void saveProject(next?.path ?? null).catch(error => setNotice(String(error))); };
   useEffect(() => {
     let alive = true;
-    void invoke<string | null>("companion_get_project", { companionId }).then(async path => {
-      // Migrate a previously explicit per-chat choice once; never infer write
-      // authorization from whichever repository happens to be on screen.
-      if (!path) { try { const prior = JSON.parse(localStorage.getItem(`rl.chatProject.${companionId}`) ?? "null") as ProjectChoice; if (prior?.path) { path = await invoke<string | null>("companion_set_project", { companionId, projectPath: prior.path }); chatsChanged(); } } catch { /* Keep a missing project unbound. */ } }
-      if (alive) { setBoundProject(typeof path === "string" && path ? { path } : null); setProjectLoaded(true); }
+    const read = () => invoke<string | null>("companion_get_project", { companionId });
+    void read().then(path => {
+      if (!alive) return;
+      if (!path) {
+        try {
+          const prior = JSON.parse(localStorage.getItem(`rl.chatProject.${companionId}`) ?? "null") as ProjectChoice;
+          if (prior?.path) return saveProject(prior.path);
+        } catch { /* A chat with nothing saved has no repo. */ }
+      }
+      showProject.current(path);
     }).catch(() => { if (alive) setProjectLoaded(true); });
-    return () => { alive = false; };
-  }, [companionId]);
+    // The side panel can give it one too.
+    const changed = () => { void read().then(path => { if (alive) showProject.current(path); }).catch(() => {}); };
+    window.addEventListener(CHATS_CHANGED_EVENT, changed);
+    return () => { alive = false; window.removeEventListener(CHATS_CHANGED_EVENT, changed); };
+  }, [companionId, saveProject]);
   const [buildConflict, setBuildConflict] = useState(false);
   const buildPath = mode === "build" ? project?.path : undefined;
   useEffect(() => { if (!buildPath) setBuildConflict(false); }, [buildPath]);
@@ -322,7 +345,6 @@ export function ChatRoom({
       return {
         companionId,
         text,
-        cwd,
         harness,
         mode: "chat",
         target: opts?.target ?? target,
@@ -391,10 +413,10 @@ export function ChatRoom({
   // unmount. Claude only; Codex stays per-turn. Keyed on what the spawn
   // depends on, so a model or folder change re-warms on the new one, and so
   // does the first file: it is what gives the agent a folder to read.
-  const warmKey = JSON.stringify([project?.path ?? cwd, harness, files.length > 0]);
+  const warmKey = JSON.stringify([projectLoaded, project?.path, harness, files.length > 0]);
   useEffect(() => {
-    if (backend !== "claude-code") return;
-    void invoke("companion_prewarm", { companionId, cwd: project?.path ?? cwd, harness, mode: "chat" }).catch(() => {});
+    if (backend !== "claude-code" || !projectLoaded) return;
+    void invoke("companion_prewarm", { companionId, harness, mode: "chat" }).catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [companionId, warmKey]);
   useEffect(() => () => { void invoke("companion_release", { companionId }).catch(() => {}); }, [companionId]);
@@ -463,7 +485,7 @@ export function ChatRoom({
   // the deferred draft.
   const deferredDraft = useDeferredValue(mode === "plan" && projectLoaded && !project?.path ? draft : null);
   const planLandsIn = useMemo(
-    () => deferredDraft === null ? null : resolveLaunchProject([...messages.map(message => message.body), deferredDraft].join("\n"), null, { projectOptions, openFolder: null, lastLaunchProject }),
+    () => deferredDraft === null ? null : resolveLaunchProject([...messages.map(message => message.body), deferredDraft].join("\n"), null, { projectOptions, lastLaunchProject }),
     [messages, deferredDraft, projectOptions, lastLaunchProject],
   );
   const queued = queue.length;
@@ -575,7 +597,8 @@ export function ChatRoom({
     setSpeakReplies((value) => !value);
   };
   const newChat = useCallback(() => {
-    void invoke<Companion>("companion_create", { title: null })
+    // In this one's repo: a new chat beside it is about the same thing.
+    void invoke<Companion>("companion_create", { title: null, projectPath: project?.path ?? null })
       .then((c) => {
         // It starts on the model this one was given.
         if (picked) localStorage.setItem(`rl.chatHarness.${c.companionId}`, JSON.stringify(pick));
@@ -583,7 +606,7 @@ export function ChatRoom({
         onSelectChat(c.companionId);
       })
       .catch((e) => setNotice(String(e)));
-  }, [onSelectChat, refreshChats, picked, pick]);
+  }, [onSelectChat, refreshChats, picked, pick, project?.path]);
 
   const [chatAction, setChatAction] = useState<{ kind: "rename" | "delete" | "project"; id: string; title: string } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -641,9 +664,9 @@ export function ChatRoom({
   // a standalone memory note.
   const saveIdea = useCallback(async (body: string) => {
     await invoke("memory_note_write", {
-      write: standaloneNote(ideaNote(body, { id: companionId, title: me?.title ?? "Chat" }, project?.path ?? cwd)),
+      write: standaloneNote(ideaNote(body, { id: companionId, title: me?.title ?? "Chat" }, project?.path ?? null)),
     });
-  }, [companionId, me?.title, project?.path, cwd]);
+  }, [companionId, me?.title, project?.path]);
   // Stable, so a settled bubble sits out every render that isn't about it —
   // a keystroke in the composer re-renders this room, never the transcript.
   const planRef = useRef(plan);

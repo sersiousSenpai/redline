@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
 //
-// The rail's Changes tab (W4): the working tree at a glance — branch,
+// The rail's Changes tab (W4): the working tree of the repo named at its top
+// (the tab's own, or the one browsed to there), at a glance — branch,
 // ahead/behind, +/− totals — staged and unstaged files with their line
 // stats and a checkbox that stages or unstages, a click that opens the
 // file's diff in the Review pane, and the commit box: Commit for what is
@@ -18,12 +19,13 @@ import { usePush } from "../hooks/usePush";
 import ReviewPushDialog from "../components/ReviewPushDialog";
 import type { DiffFile, ReviewBranches } from "../types";
 import type { FileCode, GitFileEntry } from "../lib/git/types";
+import { NoRepo, PanelHead, type PanelRepoProps } from "./PanelRepo";
+import { repoName } from "./project";
 import { useRepoStatus } from "./useRepoStatus";
 import { diffStats, type LineStats } from "./changeStats";
 import "./rail.css";
 
-export interface ChangesRailProps {
-  repo: string | null;
+export interface ChangesRailProps extends PanelRepoProps {
   /** A row clicked: its diff, in the Review pane. */
   onOpenDiff: (repo: string, path: string) => void;
   /** Something to say in the app's toast (a failed git step). */
@@ -36,7 +38,12 @@ function tone(code: FileCode): string {
   return "var(--color-ink-muted)";
 }
 
-function ChangesRailBase({ repo, onOpenDiff, onNotice }: ChangesRailProps) {
+/** What was typed for each repo's next commit: it stays with that repo while
+ *  the panel shows another. */
+const messages = new Map<string, string>();
+
+function ChangesRailBase({ onOpenDiff, onNotice, ...panel }: ChangesRailProps) {
+  const repo = panel.root;
   const { status, error, refresh } = useRepoStatus(repo);
   const api = useMemo(() => (repo ? gitApi(repo) : null), [repo]);
   const staged = status?.staged ?? [];
@@ -80,7 +87,11 @@ function ChangesRailBase({ repo, onOpenDiff, onNotice }: ChangesRailProps) {
     }
   };
 
-  const [message, setMessage] = useState("");
+  const [message, setMessageState] = useState(() => (repo && messages.get(repo)) || "");
+  const setMessage = (next: string) => {
+    if (repo) messages.set(repo, next);
+    setMessageState(next);
+  };
   const [pushOpen, setPushOpen] = useState(false);
   const push = usePush(pushOpen ? repo : null, repo ? `rail:${repo}` : null);
   const [branches, setBranches] = useState<ReviewBranches | null>(null);
@@ -96,8 +107,14 @@ function ChangesRailBase({ repo, onOpenDiff, onNotice }: ChangesRailProps) {
     };
   }, [pushOpen, repo]);
 
-  if (!repo) return <div className="rl-rail-empty">No project folder here yet: changes show for a session's project, or a folder picked in Files.</div>;
-  if (error && !status) return <div className="rl-rail-empty">Not a git repository Redline knows: {repo}</div>;
+  if (!repo) return <NoRepo {...panel}>Pick one and its changes show here.</NoRepo>;
+  if (error && !status)
+    return (
+      <>
+        <PanelHead {...panel} />
+        <div className="rl-rail-empty">No changes to show for {repoName(repo)}: it isn't a git repo, or no plan or chat has used it yet.</div>
+      </>
+    );
 
   const files = staged.length + unstaged.length;
   const commit = () => {
@@ -145,6 +162,7 @@ function ChangesRailBase({ repo, onOpenDiff, onNotice }: ChangesRailProps) {
 
   return (
     <>
+      <PanelHead {...panel} />
       <div className="rl-rail-head">
         <GitBranch size={14} aria-hidden />
         <span className="truncate" style={{ color: "var(--color-ink)" }} title={status?.upstream ? `${status.branch} → ${status.upstream}` : undefined}>
@@ -194,11 +212,11 @@ function ChangesRailBase({ repo, onOpenDiff, onNotice }: ChangesRailProps) {
           }}
         />
         <div className="rl-ch-actions">
-          <button type="button" className="rl-ch-btn" disabled={busy || !message.trim() || staged.length === 0} title="Commit what is staged (⌘↩)" onClick={commit}>
+          <button type="button" className="rl-ch-btn" disabled={busy || !message.trim() || staged.length === 0} title={`Commit what is staged in ${repoName(repo)} (⌘↩)`} onClick={commit}>
             Commit
           </button>
           <span className="rl-rail-spacer" />
-          <button type="button" className="rl-ch-btn" data-primary="" disabled={busy || (files === 0 && !(status && status.ahead > 0))} title="Commit, push to a branch, and open a PR" onClick={() => setPushOpen(true)}>
+          <button type="button" className="rl-ch-btn" data-primary="" disabled={busy || (files === 0 && !(status && status.ahead > 0))} title={`Commit in ${repoName(repo)}, push to a branch, and open a PR`} onClick={() => setPushOpen(true)}>
             <GitPullRequest size={13} aria-hidden /> Commit &amp; Push…
           </button>
         </div>

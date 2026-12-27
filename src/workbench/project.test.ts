@@ -76,6 +76,12 @@ describe("projectOfPane: every kind of tab answers for itself", () => {
     expect(projectOfPane(DOOR, sources())).toBeNull();
   });
 
+  it("a ⌘T door is in its own chip's repo, whatever Home's says", () => {
+    const door = (project: { path: string | null }) => pane("door2", "door", { draftKey: "k2", project });
+    expect(projectOfPane(door({ path: TRAY }), sources({ home: DIN }))).toBe(TRAY);
+    expect(projectOfPane(door({ path: null }), sources({ home: DIN }))).toBeNull();
+  });
+
   it("a wall is where its focused terminal is; one in the home folder is nowhere", () => {
     const wall = (focus: number) => pane("w", "terminals", { tiles: ["t1", "t2", "t9"], focus, zoomed: null, pinned: [] });
     expect(projectOfPane(wall(0), sources())).toBe(ATLAS);

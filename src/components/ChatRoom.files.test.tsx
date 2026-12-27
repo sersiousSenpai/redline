@@ -52,7 +52,7 @@ afterEach(async () => {
   await act(async () => { for (const id of ["c1", "c2"]) writeSharedDraft(`rl.chatDraft.${id}`, ""); root.unmount(); });
   host.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
-const room = (id: string) => <div key={id} data-side={id}><ChatRoom companionId={id} cwd={null} onSelectChat={() => {}} onDeleted={() => {}} onClose={() => {}}/></div>;
+const room = (id: string) => <div key={id} data-side={id}><ChatRoom companionId={id} onSelectChat={() => {}} onDeleted={() => {}} onClose={() => {}}/></div>;
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 2)); });
 const render = async (...ids: string[]) => { await act(async () => root.render(<>{ids.map(room)}</>)); await settle(); };
 const drag = (type: string, over: () => Element[], paths?: string[]) => {

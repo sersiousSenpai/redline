@@ -42,7 +42,7 @@ const SECTIONS: Section[] = [{ anchorId: "A", blockId: "b-a", level: 1, title: "
 /** The door's composer, as App renders it in each of its places. */
 function door(over: Partial<FrontDoorProps>) {
   return <FrontDoor floating recents={[]} onOpenRecent={noop} autoFocusOnShow={false}
-    visible choice={{ path: "/projects/redline" }} onChoiceChange={noop} projectOptions={PROJECTS} openFolder={null} lastLaunchProject={null} onResolvedProjectChange={noop}
+    visible choice={{ path: "/projects/redline" }} onChoiceChange={noop} projectOptions={PROJECTS} lastLaunchProject={null} onResolvedProjectChange={noop}
     attachments={[]} onAttachmentsChange={noop} readiness={[]} onFix={async () => true} pending={null} onLaunch={noop} onRun={noop} refusal={null}
     onDrafter={noop} onChat={noop} chatEnabled destination="plan" onDestinationChange={noop}
     backend={{ backend: "claude-code", model: null, effort: null }} onBackendChange={noop} modelCatalogs={{}} onNeedModels={noop}
@@ -71,7 +71,7 @@ function Chat() {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   return <>
     <div ref={setSlot} className="qa-room rl-frontdoor-chat-slot"/>
-    {slot && createPortal(<ChatRoom companionId="qa" onSelectChat={noop} onDeleted={noop} cwd={null} onClose={noop} expanded/>, slot)}
+    {slot && createPortal(<ChatRoom companionId="qa" onSelectChat={noop} onDeleted={noop} onClose={noop} expanded/>, slot)}
   </>;
 }
 

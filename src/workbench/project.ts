@@ -37,7 +37,7 @@ export interface ProjectSources {
   page: PageProject | null;
   /** The repo the Review pane has open. */
   review: string | null;
-  /** The repo Home's chip names. */
+  /** The repo the chip of the door in front names, guess included. */
   home: string | null;
   /** Every repo Redline knows, for a file's. */
   known: readonly string[];
@@ -89,7 +89,7 @@ export function projectOfPane(pane: AnyPane, from: ProjectSources): string | nul
     case "review":
       return from.review;
     case "door":
-      return from.home;
+      return pane.data.project ? pane.data.project.path : from.home;
     case "terminals": {
       const focused = pane.data.tiles[pane.data.focus] ?? pane.data.tiles[0];
       return focused ? from.terminal(focused) : undefined;

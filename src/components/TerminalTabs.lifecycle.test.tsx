@@ -51,7 +51,7 @@ const click = async (selector: string) => {
 let walls: Record<string, WallData> = {};
 let wallKey: string | null = "w1";
 let changes: [string, WallData][] = [];
-type MountProps = { boundTerminalIds?: readonly string[]; onTabIdsChange?: (ids: string[]) => void; onAdopted?: (list: readonly unknown[]) => void; heldTerminalIds?: ReadonlySet<string>; heldPlanTitles?: ReadonlyMap<string, string>; onStatesChange?: (states: ReadonlyMap<string, { state: string; label: string }>) => void; collapsed?: boolean; onNeedsYouChange?: (count: number) => void; onFocusedCwd?: (id: string, cwd: string) => void; onActiveTabChange?: (id: string) => void; solo?: string | null; frame?: WallFrame | null; peers?: PeerWall[]; onPeerFocus?: (key: string) => void; watchIds?: string[]; onProcs?: (rows: readonly unknown[], at: number) => void };
+type MountProps = { boundTerminalIds?: readonly string[]; onTabIdsChange?: (ids: string[]) => void; onAdopted?: (list: readonly unknown[]) => void; heldTerminalIds?: ReadonlySet<string>; heldPlanTitles?: ReadonlyMap<string, string>; onStatesChange?: (states: ReadonlyMap<string, { state: string; label: string }>) => void; collapsed?: boolean; onNeedsYouChange?: (count: number) => void; onRepos?: (repos: ReadonlyMap<string, string>) => void; onActiveTabChange?: (id: string) => void; solo?: string | null; frame?: WallFrame | null; peers?: PeerWall[]; onPeerFocus?: (key: string) => void; watchIds?: string[]; onProcs?: (rows: readonly unknown[], at: number) => void };
 let props: MountProps = {};
 const order = () => (wallKey ? walls[wallKey]?.tiles ?? [] : []);
 function view() {
@@ -73,7 +73,7 @@ function view() {
         collapsed={props.collapsed ?? false}
         onNeedsYouChange={props.onNeedsYouChange}
         onStatesChange={props.onStatesChange}
-        onFocusedCwd={props.onFocusedCwd}
+        onRepos={props.onRepos}
         onActiveTabChange={props.onActiveTabChange}
         solo={props.solo ?? null}
         frame={props.frame ?? null}
@@ -680,18 +680,20 @@ describe("the fleet poll", () => {
     expect(count("pty_procs")).toBe(procs + 1);
   });
 
-  it("hands the host the focused terminal's cwd from the same reads, once per change", async () => {
-    const seen: [string, string][] = [];
+  it("hands the host each terminal's repo from the same reads, once per change", async () => {
+    const seen: [string, string][][] = [];
     mocks.cwd = "/work/api";
-    await mount({ onFocusedCwd: (id, cwd) => seen.push([id, cwd]) });
+    await mount({ onRepos: (repos) => seen.push([...repos]) });
     const id = await open();
     expect(focused()).toBe(id);
-    expect(seen).toEqual([[id, "/work/api"]]);
+    expect(seen[seen.length - 1]).toEqual([[id, "/work/api"]]);
+    const settled = seen.length;
     await tick(6000);
-    expect(seen).toHaveLength(1);
+    expect(seen).toHaveLength(settled);
     mocks.cwd = "/work/web";
     await tick(6000);
-    expect(seen).toEqual([[id, "/work/api"], [id, "/work/web"]]);
+    expect(seen).toHaveLength(settled + 1);
+    expect(seen[settled]).toEqual([[id, "/work/web"]]);
   });
 });
 

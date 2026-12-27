@@ -147,7 +147,9 @@ export type ChatData =
 /** Per-kind pane data. Kinds with nothing of their own carry an empty
  *  record so every pane still has a `data`. */
 export interface PaneDataByKind {
-  door: { draftKey: string; destination?: DoorDestination };
+  /** `project` is the repo this door's own chip was set to; Home's own door
+   *  keeps its pick with its sentence. */
+  door: { draftKey: string; destination?: DoorDestination; project?: { path: string | null } };
   plan: { sessionId: string; version: number | null };
   chat: ChatData;
   terminals: WallData;

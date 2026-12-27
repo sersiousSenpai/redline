@@ -189,10 +189,10 @@ interface TerminalTabsProps {
    *  terminal the reviewer is currently watching. Best-effort: a "wrong" tile
    *  is still strictly better than the alternative of no inject at all. */
   onActiveTabChange?: (id: string) => void;
-  /** The focused terminal's live cwd, whenever it or the focus moves — read
-   *  by the fleet poll, so the host can follow a `cd` without an `lsof` loop
-   *  of its own. */
-  onFocusedCwd?: (id: string, cwd: string) => void;
+  /** Each terminal's repo, whenever one moves: the root its folder resolves
+   *  to, read by the fleet poll, so the host runs no `lsof` loop of its own.
+   *  A shell in the home folder is in none and is left out. */
+  onRepos?: (repos: ReadonlyMap<string, string>) => void;
   /** Terminals whose foreground the host must hear about even while no wall
    *  is on screen: launches waiting on their plan, whose agent may die
    *  before it ever speaks (LAST2). The fleet poll keeps sampling while any
@@ -431,7 +431,7 @@ export const TerminalTabs = memo(
       onStatesChange,
       collapsed,
       onActiveTabChange,
-      onFocusedCwd,
+      onRepos,
       watchIds,
       onProcs,
       heldTerminalIds,
@@ -1083,15 +1083,15 @@ export const TerminalTabs = memo(
   // batched `pty_cwds` — one `lsof` at any tile count. Every other tick also
   // runs `sampleProcs` (one `ps` + one listening-socket `lsof` for the whole
   // fleet); "every other" is measured in time, so a sample a `tiles` change
-  // asks for between ticks never shifts that cadence. The host follows the
-  // focused terminal's cwd from these reads (`onFocusedCwd`) instead of
-  // running an `lsof` loop of its own.
+  // asks for between ticks never shifts that cadence. The host learns
+  // each terminal's repo from these reads (`onRepos`) instead of running an
+  // `lsof` loop of its own.
   //
   // Each read runs one at a time: on a loaded machine a slow scan must not
   // stack a second one behind it. The cwd read goes through usePoll; the
   // process scan keeps its own flag and runs beside it, never in front of it,
   // because its system-wide `lsof` is the read that crawls or hangs, and the
-  // cwds are what the labels and the host's folder-follow wait on. Paused
+  // cwds are what the labels and each terminal's repo wait on. Paused
   // while the window is hidden and while the dock is collapsed — nothing it
   // reads is on screen. Hidden terminals keep their last-known label
   // and refresh the instant they're shown (a `tiles` change samples now) or
@@ -1167,11 +1167,6 @@ export const TerminalTabs = memo(
     [collapsed, claimsActivity],
   );
 
-  const focusedCwd = focusedId ? liveCwds.get(focusedId) : undefined;
-  useEffect(() => {
-    if (focusedId && focusedCwd) onFocusedCwd?.(focusedId, focusedCwd);
-  }, [focusedId, focusedCwd, onFocusedCwd]);
-
   // The menu is the fleet's only inventory, and a never-tiled terminal only
   // has its spawn cwd — refresh EVERY terminal (still one subprocess) when a
   // menu opens so its rows are accurate.
@@ -1193,6 +1188,14 @@ export const TerminalTabs = memo(
   );
   // Cached per directory for the session, so this is a map read per render.
   const repoIcons = useRepoIcons(tabDirs);
+  const reposKey = useMemo(
+    () => JSON.stringify(tabs.flatMap((t, i) => {
+      const dir = tabDirs[i];
+      return dir ? [[t.id, repoIcons.get(dir)?.root ?? dir]] : [];
+    })),
+    [tabs, tabDirs, repoIcons],
+  );
+  useEffect(() => { onRepos?.(new Map(JSON.parse(reposKey) as [string, string][])); }, [reposKey, onRepos]);
 
   // What the memoized HEADERS render: one shared array + byId map, so a
   // header takes scalars plus the map and does an O(1) lookup — never a

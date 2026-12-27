@@ -39,7 +39,7 @@ export const DIALCROWN = `${HOME}/projects/dialcrown`;
 export const MACHINE_OS = `${HOME}/projects/machine-os`;
 export const REDLINE = `${HOME}/projects/redline`;
 
-export type BoardId = "activity" | "workbench" | "walls" | "plan-detached" | "4a" | "4b" | "4c" | "4d" | "5a";
+export type BoardId = "activity" | "workbench" | "repos" | "walls" | "plan-detached" | "4a" | "4b" | "4c" | "4d" | "5a";
 
 /** A comment as `get_session` returns it; `provenance` is an extra field the
  *  Comment type doesn't carry yet (5a's "🎙 voice note" tag). */
@@ -334,9 +334,6 @@ function baseStorage(extra: Record<string, unknown> = {}): Record<string, unknow
     "redline.frontDoor.project": { path: DIN },
     "redline.frontDoor.backend": { backend: "claude-code", model: "opus", effort: "high" },
     "redline.lastLaunchProject": DIN,
-    // The sidebar shows sessions, not the folder of whichever terminal is
-    // focused (classic's linked navigation).
-    "redline.folders.linkNav": false,
     ...extra,
   };
 }
@@ -667,6 +664,24 @@ function wallsScenario(): Scenario {
   };
 }
 
+/** Several repos at once: the din world, a plan and a chat in dialcrown, a
+ *  chat with none, and two shells, each in its own repo. Which
+ *  repo a tab is in shows in the side panel's header. */
+function reposScenario(): Scenario {
+  const base = wallsScenario();
+  const terminals = base.terminals.map((t) => (t.id === "t-shell-test" ? { ...t, cwd: DIALCROWN } : t));
+  const chat = (companionId: string, title: string, projectPath?: string): SeedChat => ({ companionId, title, createdAt: oct(14, 10, 15), updatedAt: oct(14, 10, 22), ...(projectPath ? { projectPath } : {}) });
+  return {
+    ...base,
+    id: "repos",
+    title: "Several repos",
+    sessions: [...base.sessions, DIALCROWN_SESSION],
+    chats: [...base.chats, chat("chat-crown", "Crown colours", DIALCROWN), chat("chat-loose", "Loose thoughts")],
+    terminals,
+    session: dock(terminals.map((t) => ({ id: t.id, cwd: t.cwd }))),
+  };
+}
+
 /** D41's detached notice: the workbench world with the roadmap plan's
  *  Claude gone — the session reconciled to Detached at boot (the startup
  *  sweep's state, so nothing resumes on its own), its plan still in review
@@ -686,6 +701,7 @@ export const SCENARIOS: Record<BoardId, () => Scenario> = {
   activity: () => { const base = workbenchScenario(); return { ...base, id: "activity", sessions: base.sessions.map(seed => ({ ...seed, attachState: "idle" })) }; },
   workbench: workbenchScenario,
   walls: wallsScenario,
+  repos: reposScenario,
   "plan-detached": planDetachedScenario,
   "4a": () => dinScenario("4a", "1 · Start", false),
   "4b": () => dinScenario("4b", "2 · Claude plans", false),

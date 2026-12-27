@@ -123,7 +123,7 @@ describe("the stored shape", () => {
             t3: { id: "t3", root: { pane: "orphan" } },
           },
           panes: {
-            p1: { id: "p1", kind: "door", data: { draftKey: "" } },
+            p1: { id: "p1", kind: "door", data: { draftKey: "", project: { path: 7 } } },
             bad: { id: "bad", kind: "plan", data: {} },
             unused: { id: "unused", kind: "memory", data: {} },
             wrong: { id: "other", kind: "servers", data: {} },
@@ -150,7 +150,8 @@ describe("the stored shape", () => {
     expect(home.order).toEqual(["t1"]);
     expect(home.activeTabId).toBe("t1");
     expect(Object.keys(home.panes)).toEqual(["p1"]);
-    expect(home.panes.p1.data).toEqual({ draftKey: DEFAULT_DOOR_DRAFT_KEY });
+    // A door repo that isn't a path is no repo.
+    expect(home.panes.p1.data).toEqual({ draftKey: DEFAULT_DOOR_DRAFT_KEY, project: { path: null } });
     expect(home.closed).toHaveLength(1);
     expect(home.closed[0].panes[0].data).toEqual({ path: "/f" });
     expect(home.closed[0].index).toBe(0);

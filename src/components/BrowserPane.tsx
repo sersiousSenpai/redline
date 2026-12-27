@@ -1190,7 +1190,8 @@ function BrowserPaneBase({
 
   const activeUrl = tabs.find((t) => t.id === activeId)?.url ?? "";
   const activeTitle = tabs.find(tab => tab.id === activeId)?.title ?? "";
-  useEffect(() => { onPageContext?.({ label: `browser-${activeId}`, url: activeUrl, title: activeTitle }); }, [activeId, activeUrl, activeTitle, onPageContext]);
+  const activeOwner = tabs.find(tab => tab.id === activeId)?.owner;
+  useEffect(() => { onPageContext?.({ label: `browser-${activeId}`, url: activeUrl, title: activeTitle, owner: activeOwner }); }, [activeId, activeUrl, activeTitle, activeOwner, onPageContext]);
   useEffect(() => () => onPageContext?.(null), [onPageContext]);
   const activeUrlRef = useRef(activeUrl);
   activeUrlRef.current = activeUrl;

@@ -117,8 +117,9 @@ describe("panel mask wiring", () => {
     expect(memo).toContain('conversationContexts({ ...inputs, surface: "document", plateMode: planDiscussable && activeId ? "plan" : "door" })');
     // ⌘J's palette entry is Talk's; the door has its own.
     expect(app).toContain("toggleDock: toggleTalk,");
-    const pick = app.slice(app.indexOf("onPickRoot={(path) => {"), app.indexOf("onQuickOpen={openQuickOpen}"));
-    expect(pick).not.toContain("selectFolderTab");
+    const pick = app.slice(app.indexOf("pickPanelRepo: (path"), app.indexOf("const panelRepo = {"));
+    expect(pick).toContain("setPanelPicks(");
     expect(pick).not.toContain("showTerminal");
+    expect(pick).not.toContain("selectSurface");
   });
 });

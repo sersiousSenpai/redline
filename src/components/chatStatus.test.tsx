@@ -74,7 +74,7 @@ interface Surface {
   setup?: () => void;
 }
 const SURFACES: Surface[] = [
-  { name: "ChatRoom", queues: true, render: () => createElement(ChatRoom, { companionId: "chat-1", onSelectChat: noop, onDeleted: noop, cwd: null, onClose: noop }) },
+  { name: "ChatRoom", queues: true, render: () => createElement(ChatRoom, { companionId: "chat-1", onSelectChat: noop, onDeleted: noop, onClose: noop }) },
   { name: "BrowserChat", queues: true, mic: true, render: () => createElement(BrowserChat, { conversation: { kind: "tab", browseId: "b-1", title: "Page", targetLabel: "browser-b1", targetBrowseId: "b-1", targetTitle: "Page", targetNumber: 1, scope: "pinned-page", anchoredFrom: null, exception: false }, workspace: "regular", onClose: noop }) },
   { name: "MissionChat", queues: true, render: () => createElement(MissionChat, { mission, findings: [], onClose: noop, onRemoveFinding: noop, onEditGoal: noop }) },
   { name: "MemoryAsk", queues: true, render: () => createElement(MemoryAsk, { onCite: noop }) },
@@ -207,7 +207,7 @@ describe("in-turn notices", () => {
   it("end the chat room's thread as a quiet note instead of a bar above it", async () => {
     Object.assign(turn, { messages: asked(), steerNotice: "Interrupted the previous turn and sent your instruction next" });
     try {
-      await mount(createElement(ChatRoom, { companionId: "chat-1", onSelectChat: noop, onDeleted: noop, cwd: null, onClose: noop }));
+      await mount(createElement(ChatRoom, { companionId: "chat-1", onSelectChat: noop, onDeleted: noop, onClose: noop }));
       const note = host.querySelector(".rl-thread-note")!;
       expect(note.textContent).toContain("Interrupted the previous turn");
       // Inside the scrolling thread, after the live reply.

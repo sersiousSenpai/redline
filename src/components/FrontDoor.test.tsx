@@ -92,7 +92,6 @@ function baseProps(over: Partial<FrontDoorProps> = {}): FrontDoorProps {
     onChoiceChange: () => {},
     // Non-empty, so ⏎ launches instead of offering to create a folder first.
     projectOptions: [{ path: "/tmp/proj", name: "proj", source: "folder" }],
-    openFolder: null,
     lastLaunchProject: "/tmp/proj",
     onResolvedProjectChange: () => {},
     attachments: [],

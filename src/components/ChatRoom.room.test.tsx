@@ -28,6 +28,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (cmd: string, args: Record<string, unknown>) => {
     calls.push({ cmd, args });
     if (cmd === "companion_context") return contextReply.value;
+    if (cmd === "companion_get_project") return "/Users/me/redline";
     return cmd === "companion_list" || cmd === "companion_graduations" ? [] : null;
   },
 }));
@@ -59,7 +60,7 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 
 async function render(props: Partial<ChatRoomProps> = {}) {
-  await act(async () => root.render(<ChatRoom companionId="chat-1" cwd="/Users/me/redline" onSelectChat={() => {}} onDeleted={() => {}}
+  await act(async () => root.render(<ChatRoom companionId="chat-1" onSelectChat={() => {}} onDeleted={() => {}}
     onClose={() => {}} {...props} />));
 }
 const button = (label: string) => Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(b => b.textContent === label);
@@ -170,7 +171,10 @@ describe("the chat as a brainstorm room", () => {
 
   it("warms the room's agent on mount and lets it go on unmount", async () => {
     await render();
-    expect(calls.find(c => c.cmd === "companion_prewarm")?.args).toMatchObject({ companionId: "chat-1", cwd: "/Users/me/redline" });
+    const warmed = calls.find(c => c.cmd === "companion_prewarm")?.args;
+    expect(warmed).toMatchObject({ companionId: "chat-1" });
+    // Where it runs is the chat's own repo, which the daemon reads.
+    expect(warmed).not.toHaveProperty("cwd");
     await act(async () => root.unmount());
     expect(calls.some(c => c.cmd === "companion_release" && c.args.companionId === "chat-1")).toBe(true);
     root = createRoot(host);
