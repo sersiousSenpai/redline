@@ -55,6 +55,14 @@ describe("showing the terminal", () => {
     expect(body).not.toContain("openTerminal(");
   });
 
+  it("is offered only while the terminal is live", () => {
+    // Live: on the dock, its shell not ended.
+    expect(app).toContain("const terminalLive = (id: string | null | undefined) => !!id && !!liveTermIds?.includes(id) && !termStatuses.get(id)?.ended;");
+    expect(app).toContain("const planShowTerminal = planChromeTerminalId && terminalLive(planChromeTerminalId)");
+    expect(app.match(/onShowTerminal=\{terminalLive\(/g)).toHaveLength(2);
+    expect(app).toContain("onRevealPending={!terminalLive(frontDoorFlight?.terminalId) ? null : () => {");
+    expect(app).toContain("terminalLive={liveTermIds && terminalLive(agentTerm)}");
+  });
 });
 
 describe("one way back", () => {

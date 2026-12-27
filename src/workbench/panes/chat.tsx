@@ -47,8 +47,8 @@ export interface AgentPaneViewProps {
   ctx: PaneContext;
   facts: AgentSessionFacts;
   launches: readonly FlowLaunch[];
-  /** The terminals the layer has reported live; null until it has. */
-  liveTermIds: readonly string[] | null;
+  /** Its terminal is live; null until the layer has reported. */
+  terminalLive: boolean | null;
   termState: AgentPaneProps["termState"];
   /** The plan is a tab of this set and on screen. */
   planOpen: boolean;
@@ -86,7 +86,7 @@ export function stoppedRetry({ launch, own, inReview, building, terminalId, hand
   return (building ? handlers.onRetryBuild : handlers.onResume) ?? null;
 }
 
-export function AgentPaneView({ data, ctx, facts, launches, liveTermIds, termState, planOpen, talking, onCliView, onViewChange, viewChips, handlers }: AgentPaneViewProps) {
+export function AgentPaneView({ data, ctx, facts, launches, terminalLive, termState, planOpen, talking, onCliView, onViewChange, viewChips, handlers }: AgentPaneViewProps) {
   const agentTerminal = data.terminalId;
   const agentSession = data.sessionId;
   const launch = launches.find((l) => l.terminalId === agentTerminal) ?? null;
@@ -104,7 +104,8 @@ export function AgentPaneView({ data, ctx, facts, launches, liveTermIds, termSta
         sessionId={agentSession}
         harness={harness}
         visible={ctx.visible}
-        cliAvailable={!liveTermIds || liveTermIds.includes(agentTerminal)}
+        // A CLI view left up holds its place until the layer has reported.
+        cliAvailable={terminalLive ?? data.view === "cli"}
         onCliView={onCliView}
         view={data.view ?? "chat"}
         onViewChange={onViewChange}

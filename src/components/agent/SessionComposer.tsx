@@ -66,7 +66,7 @@ export interface SessionComposerProps {
   /** Hand the text over; the conversation types it or queues it. */
   onSend: (text: string) => void;
   onStop: () => void;
-  onShowTerminal: () => void;
+  onShowTerminal: (() => void) | null;
   /** The voice panel is open on this conversation. */
   talking?: boolean;
   /** Open (or close) the voice panel. Without it, Talk asks the app to, by
@@ -174,7 +174,7 @@ export function SessionComposer(props: SessionComposerProps) {
           </span>
         )}
         {hint && (
-          <button type="button" className="rl-convo-hint" onClick={onShowTerminal}>
+          <button type="button" className="rl-convo-hint" disabled={!onShowTerminal} onClick={onShowTerminal ?? undefined}>
             {hint}
           </button>
         )}

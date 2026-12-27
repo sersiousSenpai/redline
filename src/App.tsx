@@ -8665,7 +8665,7 @@ function App() {
                 // The flight pill's other half: go watch it. Reveal the dock, focus
                 // the tile the plan is running in, and glow it once so the
                 // eye lands on the right one of fourteen.
-                onRevealPending={() => {
+                onRevealPending={!terminalLive(frontDoorFlight?.terminalId) ? null : () => {
                   const p = frontDoorFlight;
                   if (!p) return;
                   setFrontDoorOpen(false);
@@ -8840,8 +8840,9 @@ function App() {
       (out[row] ??= []).push({ id: terminalId, title: terminalTitles.get(terminalId) || known?.label || fallback, status, ...(kept ? { kept } : {}), ...(ports ? { ports } : {}), ...(since ? { since } : {}) });
     };
     for (const [sessionId, terminalId] of sessionTerminals) {
-      if (rows.has(sessionId)) push(sessionId, terminalId, "claude");
-      else if (!liveTermIds || liveTermIds.includes(terminalId)) push("", terminalId, "claude");
+      // One that is gone, or whose shell ended, has no row: nothing to show.
+      if (liveTermIds && !terminalLive(terminalId)) listed.add(terminalId);
+      else push(rows.has(sessionId) ? sessionId : "", terminalId, "claude");
     }
     for (const [terminalId, owner] of Object.entries(wbOwners)) {
       if (liveTermIds && !liveTermIds.includes(terminalId)) continue;
@@ -9219,7 +9220,7 @@ function App() {
             onPlan={request => { void continueChatAsPlan(request); }} onRun={request => { void continueChatAsRun(request); }}
             receipt={chatReceipts[id] ?? null} onQueuePlan={queuedChatPlans.arm}
             queuedInstruction={queuedChatPlans.queued[id]?.instruction ?? null} onCancelQueuedPlan={() => queuedChatPlans.cancel(id)}
-            onShowTerminal={terminalId => { void showRawTerminal(terminalId); }}
+            onShowTerminal={terminalLive(chatReceipts[id]?.terminalId) ? terminalId => { void showRawTerminal(terminalId); } : undefined}
             onOpenPlan={sessionId => wb.dispatch({ type: "openInActive", pane: { kind: "plan", data: { sessionId, version: null } } })}
             onFix={applyReadinessFix} onDraft={markdown => { void openDrafterWithMarkdown(markdown, pane.id); }}
             seed={chatSeed?.companionId === id ? chatSeed.text : null}
@@ -9258,7 +9259,7 @@ function App() {
             ctx={ctx}
             facts={ownFacts}
             launches={flowLaunches}
-            liveTermIds={liveTermIds}
+            terminalLive={liveTermIds && terminalLive(agentTerm)}
             termState={ptyGone ? "exited" : derived ?? (kind === "needs-you" ? "needs-you" : kind === "working" ? "working" : null)}
             planOpen={shownPanes(wb.getState()).some(item => item.kind === "plan" && item.data.sessionId === agentSid)}
             talking={voiceDocked}
@@ -10177,7 +10178,7 @@ function App() {
               onQueuePlan={queuedChatPlans.arm}
               queuedInstruction={queuedChatPlans.queued[chatId]?.instruction ?? null}
               onCancelQueuedPlan={() => { queuedChatPlans.cancel(chatId); }}
-              onShowTerminal={id => { setFrontDoorOpen(false); void showRawTerminal(id); }}
+              onShowTerminal={terminalLive(chatReceipts[chatId]?.terminalId) ? id => { setFrontDoorOpen(false); void showRawTerminal(id); } : undefined}
               onOpenPlan={id => { tripDoor(); selectSessions(); setActiveId(id); selectSurface("document"); setViewedVersionNumber(null); void loadSession(id); }}
               onFix={applyReadinessFix}
                             onSelectChat={openChat}

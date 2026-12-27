@@ -41,7 +41,7 @@ describe("terminal attention wiring", () => {
     expect(show).toContain("terminalsRef.current?.hailTerminal(id)");
     expect(show).toContain("if (focus) terminalsRef.current?.focusTerminal(id)");
     // Every "show me that terminal" route goes this one way.
-    for (const route of ["onRevealPending={() => {", "const showRawTerminal = async (", "onSelectTerminal: (sessionId: string, terminalId: string) =>"]) {
+    for (const route of ["onRevealPending={", "const showRawTerminal = async (", "onSelectTerminal: (sessionId: string, terminalId: string) =>"]) {
       const at = app.indexOf(route);
       expect(at, route).toBeGreaterThan(-1);
       expect(app.slice(at, at + 400), route).toContain("showTerminal(");

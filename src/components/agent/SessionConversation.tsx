@@ -131,8 +131,9 @@ export interface SessionConversationProps {
   planOpen: boolean;
   /** "Open in panel →" / the inline card's "Open". */
   onOpenPlan: () => void;
-  /** "Answer in terminal", "Undelivered · Open Terminal". */
-  onShowTerminal: () => void;
+  /** "Answer in terminal", "Undelivered · Open Terminal". Null while there is
+   *  no live terminal: nothing in the conversation offers one then. */
+  onShowTerminal: (() => void) | null;
   // ── Optional, additive to the seam ──
   /** The session's folder: the stage composer's 📁 chip, and tool paths
    *  read relative to it. */
@@ -263,7 +264,7 @@ function SessionConversation(props: SessionConversationProps) {
   const terminalOnly = view.bound?.mirrored === false;
   const boundSession = view.bound?.sessionId ?? null;
   useEffect(() => {
-    if (!terminalOnly || !terminalId || !boundSession) return;
+    if (!terminalOnly || !terminalId || !boundSession || !onShowTerminal) return;
     const key = `${terminalId}:${boundSession}`;
     if (terminalShown.has(key)) return;
     terminalShown.add(key);
@@ -727,18 +728,28 @@ function SessionConversation(props: SessionConversationProps) {
           )}
           {failed && (
             <p className="rl-convo-note">
-              The conversation couldn't be read from here.{" "}
-              <button type="button" onClick={onShowTerminal}>
-                Open Terminal
-              </button>
+              The conversation couldn't be read from here.
+              {onShowTerminal && (
+                <>
+                  {" "}
+                  <button type="button" onClick={onShowTerminal}>
+                    Open Terminal
+                  </button>
+                </>
+              )}
             </p>
           )}
           {terminalOnly && (
             <p className="rl-convo-note">
-              This Codex session is shown in its terminal.{" "}
-              <button type="button" onClick={onShowTerminal}>
-                Open Terminal
-              </button>
+              This Codex session is shown in its terminal.
+              {onShowTerminal && (
+                <>
+                  {" "}
+                  <button type="button" onClick={onShowTerminal}>
+                    Open Terminal
+                  </button>
+                </>
+              )}
               {/* No composer here, so Talk rides the note: voice stays one
                   click away on every conversation. */}
               {props.onTalk && (
@@ -807,7 +818,7 @@ function SessionConversation(props: SessionConversationProps) {
       <JumpToLatest show={away} onJump={jump} {...(tail ? { label: `${harnessName} is waiting on you`, asking: true } : null)} />
       {!terminalOnly && (
         <div className="rl-convo-dock">
-          {startupMessage && <p className="rl-convo-readiness" role="status">{startupMessage} <button type="button" onClick={onShowTerminal}>Open CLI</button></p>}
+          {startupMessage && <p className="rl-convo-readiness" role="status">{startupMessage}{onShowTerminal && <> <button type="button" onClick={onShowTerminal}>Open CLI</button></>}</p>}
           <ActivityPanel
             key={`${view.bound?.sessionId ?? props.sessionId ?? terminalId}:${state.facts.activity?.value.epoch ?? state.facts.activityBoundary?.epoch ?? 0}`}
             sessionKey={`${view.bound?.sessionId ?? props.sessionId ?? terminalId}:${state.facts.activity?.value.epoch ?? state.facts.activityBoundary?.epoch ?? 0}`}
@@ -828,7 +839,7 @@ function SessionConversation(props: SessionConversationProps) {
           {readiness.message && (
             <p className="rl-convo-readiness" role="status">
               {readiness.message}
-              {readiness.terminalFix && (
+              {readiness.terminalFix && onShowTerminal && (
                 <>
                   {" "}
                   <button type="button" onClick={onShowTerminal}>
@@ -923,7 +934,7 @@ interface BlockProps {
   projectPath: string | null;
   plan: PlanContext;
   onOpenPlan: () => void;
-  onShowTerminal: () => void;
+  onShowTerminal: (() => void) | null;
 }
 
 /** Counts the turns that begin while this is open. A turn's id is its first
@@ -1151,7 +1162,7 @@ function sameProceed(prev: ProceedPrompt | null, next: ProceedPrompt | null): Pr
   return same ? prev : next;
 }
 
-function Bubble({ bubble, queued = false, onShowTerminal, onRetry }: { bubble: UserBubble; queued?: boolean; onShowTerminal: () => void; onRetry?: () => void }) {
+function Bubble({ bubble, queued = false, onShowTerminal, onRetry }: { bubble: UserBubble; queued?: boolean; onShowTerminal: (() => void) | null; onRetry?: () => void }) {
   const undelivered = bubble.delivery === "undelivered" && !queued;
   const { text, files } = splitFileContext(bubble.text);
   return (
@@ -1160,18 +1171,23 @@ function Bubble({ bubble, queued = false, onShowTerminal, onRetry }: { bubble: U
       {queued && <div className="rl-convo-bubble-note">Queued</div>}
       {undelivered && (
         <div className="rl-convo-bubble-note" role="alert">
-          Undelivered ·{" "}
+          Undelivered
           {onRetry && (
             <>
+              {" · "}
               <button type="button" onClick={onRetry}>
                 Retry
-              </button>{" "}
-              ·{" "}
+              </button>
             </>
           )}
-          <button type="button" onClick={onShowTerminal}>
-            Open Terminal
-          </button>
+          {onShowTerminal && (
+            <>
+              {" · "}
+              <button type="button" onClick={onShowTerminal}>
+                Open Terminal
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>
