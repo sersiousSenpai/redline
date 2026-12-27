@@ -4519,6 +4519,7 @@ function App() {
           sessionId: payload.sessionId,
           here,
           unchanged: payload.unchanged,
+          restored: payload.restored,
           surface: view.surface,
           plateMode: plateFace(view, view.activeId),
           viewedVersion: viewedVersionRef.current,
@@ -4593,7 +4594,7 @@ function App() {
         if (viewing) void loadSession(payload.sessionId);
         else mark();
         setArrivalGlow({ sessionId: payload.sessionId, nonce: Date.now() });
-        notice(arrivalMessage(title, revision), "Open");
+        notice(arrivalMessage(title, revision, payload.unchanged), "Open");
       }));
       if (
         payload.sessionId === activeId &&
