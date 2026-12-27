@@ -179,9 +179,9 @@ export function createController(deps: { readonly current: ControllerDeps }, io:
     },
     free: reattach.free,
     closed: reattach.closed,
-    archived(sessionId) {
+    archived(sessionId, onIt) {
       dispatch({ type: "cancel", sessionId });
-      return reattach.archived(sessionId);
+      return reattach.archived(sessionId, onIt);
     },
     choose: reattach.choose,
     detached(sessionId, reason) {

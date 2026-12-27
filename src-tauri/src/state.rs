@@ -175,6 +175,17 @@ pub enum DetachReason {
     Archived,
 }
 
+/// What Redline last told a plan's agent, for the turn it was told in: once that
+/// ends, or the user types a prompt of their own, the agent may be doing
+/// anything. In memory: after a restart Redline can't say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    /// To revise the plan, or answer about it.
+    Round,
+    /// To stand down: the plan was archived.
+    StandDown,
+}
+
 /// One hold: when it began, and how long the hook would wait (both ms). Wall
 /// clock on purpose. A CLI's own timer may or may not run while a Mac sleeps,
 /// and either way the wait it gives up on is at least this long.
@@ -1259,6 +1270,7 @@ pub struct SessionStore {
     /// The hold each `Held` session is in, and why each `Detached` one isn't.
     waits: Arc<Mutex<HashMap<SessionId, Wait>>>,
     detach_reasons: Arc<Mutex<HashMap<SessionId, DetachReason>>>,
+    told: Arc<Mutex<HashMap<SessionId, Told>>>,
     /// Materialized `Revision::sections`, keyed by (session id, version).
     ///
     /// The store's own revisions carry empty `sections`; this is where a
@@ -1317,6 +1329,7 @@ impl SessionStore {
             pending_restores: Arc::new(Mutex::new(HashSet::new())),
             waits: Arc::new(Mutex::new(HashMap::new())),
             detach_reasons: Arc::new(Mutex::new(reasons)),
+            told: Arc::new(Mutex::new(HashMap::new())),
             sections: Arc::new(Mutex::new(HashMap::new())),
             persist: Arc::new(Mutex::new(())),
         })
@@ -1444,6 +1457,20 @@ impl SessionStore {
         self.db.session_archived_at(session_id).ok().flatten()
     }
 
+    /// Redline told the plan's agent something (`Told`); `None` when what it was
+    /// told no longer says what it is doing.
+    pub fn tell(&self, session_id: &str, told: Option<Told>) {
+        let mut map = self.told.lock().unwrap();
+        match told {
+            Some(told) => map.insert(session_id.to_string(), told),
+            None => map.remove(session_id),
+        };
+    }
+
+    pub fn told(&self, session_id: &str) -> Option<Told> {
+        self.told.lock().unwrap().get(session_id).copied()
+    }
+
     /// A plan's hold began at `began` (unix ms), under a hook that waits
     /// `limit_secs`. Kept until something answers it or it ends unanswered.
     pub fn begin_wait(&self, session_id: &str, began: i64, limit_secs: u64) {
@@ -1459,6 +1486,7 @@ impl SessionStore {
     pub fn detach(&self, session_id: &str, otherwise: DetachReason) -> DetachReason {
         let now = now_millis();
         let wait = self.waits.lock().unwrap().remove(session_id);
+        self.tell(session_id, None);
         let already = {
             let map = self.inner.lock().unwrap();
             map.get(session_id).is_some_and(|s| s.attach_state == AttachState::Detached)

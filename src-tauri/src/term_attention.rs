@@ -179,6 +179,12 @@ fn text_field<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|s| !s.is_empty())
 }
 
+/// The session a hook fire says is done with the turn it was in: it stopped, or
+/// a new prompt began the next.
+fn turn_over(payload: &Value) -> Option<&str> {
+    matches!(text_field(payload, "hook_event_name")?, "Stop" | "UserPromptSubmit").then(|| text_field(payload, "session_id")).flatten()
+}
+
 /// What one Claude Code hook fire says about its terminal, given what that
 /// terminal last said. `None` leaves the terminal as it was.
 pub fn from_claude_hook(payload: &Value, current: Option<&Attention>) -> Option<Attention> {
@@ -428,6 +434,9 @@ pub(crate) async fn handle_event(
 ) -> Json<Value> {
     if let Some(terminal_id) = terminal_header(&headers) {
         observe_claude(&app_state.app_handle, &terminal_id, &payload);
+        if let Some(session_id) = turn_over(&payload) {
+            app_state.store.tell(session_id, None);
+        }
         let entrypoint = headers.get(ENTRYPOINT_HEADER).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty());
         crate::convo::observe_hook(&app_state.app_handle, &terminal_id, entrypoint, &payload);
     }
@@ -643,6 +652,15 @@ mod tests {
         assert_eq!(from_claude_hook(&prompt, Some(&Attention::YourTurn { excerpt: None })), Some(Attention::Working));
         assert_eq!(from_claude_hook(&json!({"hook_event_name": "PreToolUse"}), None), None);
         assert_eq!(from_claude_hook(&json!({}), None), None);
+    }
+
+    #[test]
+    fn a_turn_is_over_at_its_stop_and_at_the_next_prompt() {
+        let fire = |event: &str| json!({"hook_event_name": event, "session_id": "s"});
+        for (event, over) in [("Stop", Some("s")), ("UserPromptSubmit", Some("s")), ("SubagentStop", None), ("Notification", None)] {
+            assert_eq!(turn_over(&fire(event)), over, "{event}");
+        }
+        assert_eq!(turn_over(&json!({"hook_event_name": "Stop"})), None);
     }
 
     #[test]

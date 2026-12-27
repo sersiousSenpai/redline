@@ -19,9 +19,17 @@ describe("arrivalFocus", () => {
     expect(arrivalFocus(at({ surface: "browser" }))).toBe("flash");
   });
 
-  it("the same plan back unchanged moves nothing, wherever you are", () => {
+  it("the same plan back by Reattach moves nothing, wherever you are", () => {
     for (const over of [{ here: true }, { activeId: "B" }, { activeId: "A", plateMode: "plan" as const }, { writing: true }]) {
-      expect(arrivalFocus(at({ ...over, unchanged: true }))).toBe("none");
+      expect(arrivalFocus(at({ ...over, unchanged: true, restored: true }))).toBe("none");
+    }
+  });
+
+  it("the same plan sent again waits for you: a notice, unless it is on screen", () => {
+    expect(arrivalFocus(at({ activeId: "B", plateMode: "plan", unchanged: true }))).toBe("none");
+    for (const over of [{}, { here: true }, { activeId: "A", plateMode: "plan" as const }, { activeId: "B", plateMode: "file" as const },
+      { activeId: "B", plateMode: "plan" as const, surface: "browser" as const }]) {
+      expect(arrivalFocus(at({ ...over, unchanged: true }))).toBe("flash");
     }
   });
 
@@ -164,6 +172,8 @@ describe("writingNow", () => {
 describe("arrivalMessage", () => {
   it("names the plan and never says intercepted", () => {
     expect(arrivalMessage("Auth rewrite")).toBe("New plan · Auth rewrite");
+    // Sent again as it was: there is no new version to look for.
+    expect(arrivalMessage("Auth rewrite", true, true)).toBe("Waiting for you · Auth rewrite");
     expect(arrivalMessage(null)).toBe("New plan");
     expect(arrivalMessage("  ")).toBe("New plan");
   });

@@ -211,7 +211,7 @@ describe("the automatic one, end to end", () => {
     refuse();
     ctl.detached("s1", "lost");
     await settle();
-    void ctl.archived("s1");
+    void ctl.archived("s1", false);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(starts).toHaveLength(1);
   });

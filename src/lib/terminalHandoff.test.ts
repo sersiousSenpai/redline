@@ -96,6 +96,19 @@ describe("deliverToTerminal", () => {
     expect(fake.writes).toEqual(["hello\r"]);
   });
 
+  it("asks once more when the shell is ready, and writes nothing if the answer is no", async () => {
+    const fake = makeFake({});
+    const order: string[] = [];
+    const awaitOutput = fake.deps.awaitOutput;
+    fake.deps.awaitOutput = (...a) => (order.push("prompt"), awaitOutput(...a));
+    const r = await deliverToTerminal(fake.deps, "tab-1", [
+      { stage: "launch", data: "claude\r", awaitBefore: SHELL_PROMPT, ready: async () => (order.push("ready"), Promise.reject("taken")) },
+    ]);
+    expect(r).toEqual({ ok: false, stage: "launch", reason: "taken" });
+    expect(order).toEqual(["prompt", "ready"]);
+    expect(fake.writes).toEqual([]);
+  });
+
   it("surfaces a rejected write as a stage failure", async () => {
     const fake = makeFake({ failWriteMatching: /hello/ });
     const r = await deliverToTerminal(fake.deps, "tab-1", [

@@ -1027,9 +1027,17 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
 
     case "rekeySession": {
       const { from, to } = action;
+      const old = sessionIdOf(from);
+      if (from === to) return state;
+      // A plan back under a new id: its panes follow, open or closed, in every
+      // set. None of what a launch's plan opens for itself below is for it.
+      if (old) {
+        const sets = JSON.stringify(state.sets).split(`"sessionId":"${old}"`).join(`"sessionId":"${sessionIdOf(to)}"`).split(`"from":"${from}"`).join(`"from":"${to}"`);
+        state = { ...state, sets: JSON.parse(sets) as WorkbenchState["sets"] };
+      }
       const moving = setOf(state, from);
-      if (!moving || from === to) return state;
-      const sessionId = sessionIdOf(to);
+      if (!moving) return state;
+      const sessionId = old ? null : sessionIdOf(to);
       // The launch's panes learn their session: the agent's chat binds, and
       // the door that launched it — the first door in the strip, exactly
       // one — becomes the Plan tab in place. Any other door stays a door.

@@ -36,6 +36,8 @@ export interface HandoffStep {
   awaitTimeoutMs?: number;
   /** The settle used when `awaitBefore` times out. */
   fallbackSettleMs?: number;
+  /** Runs right before the write; a throw stops it there. */
+  ready?(): Promise<void>;
 }
 
 /** What the handoff needs from the world, injected. */
@@ -121,6 +123,7 @@ export async function deliverToTerminal(
       }
     }
     try {
+      await step.ready?.();
       await deps.writeChecked(id, step.data);
     } catch (e) {
       return { ok: false, stage: step.stage, reason: String(e) };

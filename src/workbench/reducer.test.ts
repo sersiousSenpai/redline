@@ -7,6 +7,7 @@ import {
   HOME_KEY,
   shownPaneIds,
   MAX_WALL_TILES,
+  activeSessionOf,
   activeTabOf,
   emptyWorkbench,
   isSessionKey,
@@ -222,6 +223,28 @@ describe("defaults are filled once per set", () => {
     expect(arrived.activeKey).toBe(HOME_KEY);
     // Its terminal gone, there is nothing left to wait for.
     expect(reduce(l, { type: "prune", liveSessions: [], livePtys: [] }).sets["launch:l1"]).toBeUndefined();
+  });
+
+  it("a plan back under a new id takes its open panes with it, wherever they are, and opens nothing", () => {
+    const old = (over: object = {}) => ({ kind: "plan" as const, data: { sessionId: "s1", version: null, ...over } });
+    let s = reduce(emptyWorkbench(), { type: "openInActive", pane: old() });
+    s = reduce(s, { type: "selectSession", key: "plan:s1", defaults: { agentTerminalId: "t5" } });
+    s = reduce(s, { type: "openTab", pane: door(1) });
+    const before = { home: kinds(s, HOME_KEY), own: kinds(s, "plan:s1") };
+    const next = reduce(s, { type: "rekeySession", from: "plan:s1", to: "plan:s2" });
+    expect(JSON.stringify(next)).not.toContain("s1");
+    expect(kinds(next, HOME_KEY)).toEqual(before.home);
+    expect(kinds(next, "plan:s2")).toEqual(before.own);
+    expect([next.activeKey, next.owners.t5]).toEqual(["plan:s2", "plan:s2"]);
+    expect(activeSessionOf(next)).toBe("s2");
+    // A tab only, with no set of its own.
+    const tab = reduce(home(door(1)), { type: "openInActive", pane: old() });
+    expect(activeSessionOf(reduce(tab, { type: "rekeySession", from: "plan:s1", to: "plan:s2" }))).toBe("s2");
+    // Closed, it stays closed, and ⌘⇧T brings back the plan that is there.
+    let closed = reduce(tab, { type: "closeTab", tabId: set(tab).activeTabId! });
+    closed = reduce(closed, { type: "rekeySession", from: "plan:s1", to: "plan:s2" });
+    expect(kinds(closed, HOME_KEY)).toEqual(["door"]);
+    expect(activeSessionOf(reduce(closed, { type: "reopenClosed" }))).toBe("s2");
   });
 
   it("the marker survives the launch becoming its plan", () => {

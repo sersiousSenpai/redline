@@ -71,7 +71,7 @@ export function useReattach(deps: ReattachDeps): WithReattach {
         void load().then((c) => c.detached(payload.sessionId, payload.reason)).catch(() => {});
       }),
     );
-    keep(listen<PlanReceivedEvent>("plan-received", ({ payload }) => ctl.current?.planReceived(payload.sessionId, payload.restored)));
+    keep(listen<PlanReceivedEvent>("plan-received", ({ payload }) => ctl.current?.planReceived(payload.previousSessionId ?? payload.sessionId, payload.restored)));
     keep(
       listen<{ id: string }>("pty-exit", (e) => {
         const { summaries, sessionTerminals } = ref.current;

@@ -17,6 +17,7 @@ struct Mac {
     terminals: HashMap<u32, String>,
     front: RefCell<HashMap<String, Front>>,
     asks_about_plan: bool,
+    works_behind: bool,
     lasts: Option<u32>,
     signalled: RefCell<Vec<u32>>,
     waits: Cell<u32>,
@@ -54,6 +55,7 @@ impl Machine for Mac {
     fn terminal_of(&self, pid: u32) -> Option<String> { self.terminals.get(&pid).cloned() }
     fn front(&self, terminal_id: &str) -> Front { self.front.borrow().get(terminal_id).cloned().unwrap_or(Front::Unknown) }
     fn asks_about_plan(&self, _: &str) -> bool { self.asks_about_plan }
+    fn works_behind(&self, _: &str, since: i64) -> bool { assert_eq!(since, START); self.works_behind }
     fn terminate(&self, pid: u32) { self.signalled.borrow_mut().push(pid); }
     fn wait(&self, _: Duration) {
         self.waits.set(self.waits.get() + 1);
@@ -107,6 +109,36 @@ fn a_working_cli_is_ended_only_when_the_user_said_so() {
         assert_eq!(mac.release(MayEnd::Working), free(Some("t1")), "{status}");
         assert_eq!(*mac.signalled.borrow(), [70]);
     }
+}
+
+/// The plan's own prompt says `waiting` over whatever still runs behind it.
+#[test]
+fn a_plans_prompt_with_background_work_behind_it_is_asked_about_first() {
+    let mut mac = Mac::with(70, PLAN, "waiting");
+    (mac.asks_about_plan, mac.works_behind) = (true, true);
+    assert_eq!(mac.release(MayEnd::Idle), Ok(Release::Busy));
+    assert!(mac.signalled.borrow().is_empty());
+    assert_eq!(mac.release(MayEnd::Working), free(Some("t1")));
+}
+
+#[test]
+fn background_work_runs_until_the_conversation_hears_it_ended() {
+    let at = "2026-12-26T07:20:00.000Z";
+    let shell = format!(r#"{{"type":"user","timestamp":"{at}","toolUseResult":{{"stdout":"","backgroundTaskId":"b1"}}}}"#);
+    let agent = format!(r#"{{"type":"user","timestamp":"{at}","toolUseResult":{{"isAsync":true,"status":"async_launched","agentId":"a1"}}}}"#);
+    let ended = |id: &str| format!(r#"{{"type":"queue-operation","operation":"enqueue","content":"<task-notification>\n<task-id>{id}</task-id>\n<status>completed</status>"}}"#);
+    let stopped = r#"{"type":"user","toolUseResult":{"message":"Successfully stopped task: b1","task_id":"b1"}}"#.to_string();
+    // A subagent that was waited for is no background work.
+    let waited = format!(r#"{{"type":"user","timestamp":"{at}","toolUseResult":{{"status":"completed","agentId":"a2"}}}}"#);
+    let runs = |rows: &[&String], since: i64| background_work(rows.iter().map(|r| r.as_str()).collect::<Vec<_>>().join("\n").as_bytes(), since);
+    assert!(runs(&[&shell], START));
+    assert!(runs(&[&agent], START));
+    assert!(!runs(&[&shell, &agent, &ended("b1"), &ended("a1")], START));
+    assert!(runs(&[&shell, &agent, &ended("b1")], START));
+    assert!(!runs(&[&shell, &stopped], START));
+    assert!(!runs(&[&waited], START));
+    assert!(!runs(&[&shell, &agent], START + 3600), "an earlier CLI's went with it");
+    assert!(!runs(&[], START));
 }
 
 #[test]
@@ -198,6 +230,7 @@ fn a_cli_that_exits_on_its_own_first_is_simply_free() {
         fn terminal_of(&self, pid: u32) -> Option<String> { self.0.terminal_of(pid) }
         fn front(&self, _: &str) -> Front { Front::Shell }
         fn asks_about_plan(&self, _: &str) -> bool { false }
+        fn works_behind(&self, _: &str, _: i64) -> bool { false }
         fn terminate(&self, pid: u32) { self.0.terminate(pid) }
         fn wait(&self, pause: Duration) { self.0.wait(pause) }
     }
@@ -223,6 +256,7 @@ fn a_terminal_that_went_with_its_cli_is_not_handed_back() {
         fn terminal_of(&self, pid: u32) -> Option<String> { self.0.terminal_of(pid) }
         fn front(&self, _: &str) -> Front { Front::Unknown }
         fn asks_about_plan(&self, s: &str) -> bool { self.0.asks_about_plan(s) }
+        fn works_behind(&self, s: &str, at: i64) -> bool { self.0.works_behind(s, at) }
         fn terminate(&self, pid: u32) { self.0.terminate(pid) }
         fn wait(&self, pause: Duration) { self.0.wait(pause) }
     }

@@ -40,6 +40,9 @@ installed `claude`, this measures the facts each later step stands on:
       prompt is up / after an Esc / after a further finished turn, and the
       same conversation is resumed in the same shell: is there one copy, one
       transcript, a clean terminal, and a plan held again?
+  BACKGROUND  (only with --only) What the CLI's own record says while a
+      background command or a background subagent runs: with its turn over,
+      and with a lapsed plan's approval prompt up (--planning: just those).
 
 Plus the transcripts the golden fixtures are cut from: a plan turn that is
 denied with feedback and then approved, compact, /clear, an interrupt, a
@@ -1061,6 +1064,65 @@ class Run:
         finally:
             tui.close()
 
+    # What a CLI says of itself while it works in the background ---------------
+
+    def background_watch(self, tui, pid, sid, prompt, done, seconds):
+        """One turn that leaves work running behind it: every change of the
+        CLI's own status until `done` has happened and settled, beside the
+        processes under it."""
+        path = pathlib.Path.home() / ".claude" / "sessions" / f"{pid}.json"
+        mark, tm, seen, t0 = self.daemon.mark(), self.transcripts.mark(), [], now()
+        tui.type(prompt)
+        end, settled = time.time() + seconds, None
+        while time.time() < end and (settled is None or time.time() < settled):
+            tui.pump(0.2)
+            try:
+                row = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+            under = [line.split(None, 2)[2][:90] for line in out.splitlines()
+                     if len(line.split(None, 2)) == 3 and line.split(None, 2)[1] == str(pid)]
+            state = {"status": row.get("status"), "stopped": any(event_is("Stop")(rec) for rec in self.daemon.since(mark)),
+                     "done": done.exists(), "under": sorted(under),
+                     "other": {k: v for k, v in row.items() if k not in (
+                         "pid", "sessionId", "cwd", "startedAt", "procStart", "updatedAt", "statusUpdatedAt", "status", "version")
+                         and not re.search("key|token|secret|socket", k, re.I)}}
+            if not seen or {k: v for k, v in seen[-1].items() if k != "t"} != state:
+                seen.append({"t": round(now() - t0, 1), **state})
+            if state["done"] and settled is None:
+                settled = time.time() + 12
+        folder = self.folder / sid
+        return {"seen": seen, "keys": sorted(row), "files": sorted(str(p.relative_to(self.folder)) for p in folder.rglob("*") if p.is_file()),
+                "tail": [json.dumps(l["row"])[:700] for l in self.transcripts.since(tm)]}
+
+    def session_background(self):
+        """Does `idle` mean idle, and `waiting` at a lapsed plan's own prompt? A
+        background shell command and a background subagent, each the first turn
+        of a session of its own: the CLI can open a dialog between turns, and
+        typing would answer it."""
+        r = self.results["BACKGROUND"] = {}
+        self.daemon.plan_policy = self.plan_hold(600, [])
+        self.daemon.ask_policy = lambda p: ("reply", {} if p.get("tool_name") == "ExitPlanMode" else perm_reply("allow"))
+        for what, planning in [(w, p) for p in (False, True) for w in ("shell", "agent") if not (self.args.planning and not p)]:
+            name = f"{what}-planning" if planning else what
+            done = self.proj / f"{name}.done"
+            work = f"sleep {60 if planning else 25}; touch {done}"
+            tui, start = self.tui(f"background-{name}", ["--allowedTools", "Bash", "Task", "Agent"]
+                                  + (["--permission-mode", "plan"] if planning else []), ask_timeout=30, plan_timeout=8)
+            try:
+                r[name] = self.background_watch(tui, tui.pid, start["payload"]["session_id"], (
+                    f"Use the Bash tool with run_in_background set to true to run exactly: {work} " if what == "shell" else
+                    "Use the Agent tool (general-purpose, run_in_background true) to start one subagent with this prompt: "
+                    f"'Run this in the foreground with the Bash tool: {work} . Then reply done.' ")
+                    + "- then do not wait for it or check on it: " + (
+                        "plan adding a file NOTES.md containing the single line hello, in two short steps, and present it with "
+                        "ExitPlanMode at once. (The background command is approved, even in plan mode.)" if planning else
+                        "reply with the single word started and end your turn."), done, 150)
+                r[f"{name}_screen"] = tui.snap(name)[-300:]
+            finally:
+                tui.close()
+
     def claudes(self, shell_pid):
         """The CLI processes under this rig's shell, and every process on the
         machine holding this project's settings files (a second copy)."""
@@ -1338,7 +1400,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--model", default="haiku")
     p.add_argument("--claude", default=shutil.which("claude") or "claude")
-    p.add_argument("--only", default="", help="comma-separated cases: S1,S2,S4,S5,S7,S8,S9,FIX,PLAN,FOLLOW,QUEUE,PLANDROP,EXPIRE,REATTACH-PROMPT,REATTACH-ESC,REATTACH-IDLE")
+    p.add_argument("--only", default="", help="comma-separated cases: S1,S2,S4,S5,S7,S8,S9,FIX,PLAN,FOLLOW,QUEUE,PLANDROP,EXPIRE,REATTACH-PROMPT,REATTACH-ESC,REATTACH-IDLE,BACKGROUND")
+    p.add_argument("--planning", action="store_true", help="BACKGROUND: only the two cases under a plan")
     p.add_argument("--keep", action="store_true", help="keep the temp dir and the CLI's transcripts")
     args = p.parse_args()
     run = Run(args)
@@ -1358,6 +1421,8 @@ def main():
             steps.append(("PLANDROP", run.session_plan_drop))
         if run.only is not None and "EXPIRE" in run.only:
             steps.append(("EXPIRE", run.session_expire))
+        if run.only is not None and "BACKGROUND" in run.only:
+            steps.append(("BACKGROUND", run.session_background))
         for how in ("prompt", "esc", "idle"):
             case = f"REATTACH-{how.upper()}"
             if run.only is not None and case in run.only:

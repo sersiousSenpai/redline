@@ -45,12 +45,15 @@ export interface ArrivalState {
   here?: boolean;
   /** The same plan again, held as the version it already is. */
   unchanged?: boolean;
+  /** …because it was reattached: nobody has to be told. */
+  restored?: boolean;
 }
 
 export function arrivalFocus(state: ArrivalState): ArrivalFocus {
-  if (state.unchanged) return "none";
-  if (state.ownDoorLaunch) return "handoff";
   const onPlate = state.surface === "document";
+  // Its agent waits on it again, so unless it is on screen it is news.
+  if (state.unchanged) return state.restored || (onPlate && state.plateMode === "plan" && state.activeId === state.sessionId) ? "none" : "flash";
+  if (state.ownDoorLaunch) return "handoff";
   if (onPlate && state.plateMode === "file") return "flash";
   // A new version of the plan already selected is the answer waited for: it
   // lands in place, even mid-sentence — the caret stays put either way —
@@ -118,7 +121,7 @@ export function writingNow(active: Element | null, typedAt: number, now: number)
 /** The arrival notice's copy. "Intercepted" described the mechanism, not the
  *  news — the news is that a plan is here, or a new version of the one you
  *  are reading. */
-export function arrivalMessage(title: string | null | undefined, revision = false): string {
-  const t = title?.trim(), news = revision ? "New version" : "New plan";
+export function arrivalMessage(title: string | null | undefined, revision = false, unchanged = false): string {
+  const t = title?.trim(), news = unchanged ? "Waiting for you" : revision ? "New version" : "New plan";
   return t ? `${news} · ${t}` : news;
 }

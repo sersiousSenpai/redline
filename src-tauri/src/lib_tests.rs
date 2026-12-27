@@ -1320,7 +1320,7 @@ fn approve_and_build_changes_nothing_when_nobody_is_listening() {
         let (tx, rx) = oneshot::channel();
         drop(rx);
         let tx = sender_taken.then_some(tx);
-        assert_eq!(deliver_approval(&store, tx, approval_response("Go."), &expected_modes, "s1"), None);
+        assert_eq!(deliver_approval(&store, tx, approval_response("Go."), &expected_modes, "s1", false), None);
         assert_nothing_approved(&store, &expected_modes);
         // What `nobody_listening` does next: detached, with a reason to show.
         assert_eq!(store.detach("s1", DetachReason::Lost), DetachReason::Lost);
@@ -1329,9 +1329,25 @@ fn approve_and_build_changes_nothing_when_nobody_is_listening() {
     // The same call with somebody there approves, once the answer is taken.
     let (store, _, _) = answered_round();
     let (tx, rx) = oneshot::channel();
-    assert_eq!(deliver_approval(&store, Some(tx), approval_response("Go."), &ExpectedModes::new(), "s1"), Some(1));
+    assert_eq!(deliver_approval(&store, Some(tx), approval_response("Go."), &ExpectedModes::new(), "s1", false), Some(1));
     assert!(rx.blocking_recv().unwrap().build_approval);
     assert_eq!(store.get("s1").unwrap().status, SessionStatus::Approved);
+}
+
+/// Codex has the build in its queue already, and starts it with or without the
+/// connection that was held: not approved, a second press would queue another.
+#[test]
+fn an_approval_whose_build_is_queued_is_recorded_though_nobody_is_listening() {
+    for sender_taken in [true, false] {
+        let (store, _, _) = answered_round();
+        store.detach("s1", DetachReason::Lost);
+        let (tx, rx) = oneshot::channel();
+        drop(rx);
+        let tx = sender_taken.then_some(tx);
+        assert_eq!(deliver_approval(&store, tx, approval_response("Go."), &ExpectedModes::new(), "s1", true), Some(1));
+        let session = store.get("s1").unwrap();
+        assert_eq!((session.status, session.attach_state), (SessionStatus::Approved, AttachState::Idle));
+    }
 }
 
 /// The same for Approve, build later.
@@ -1365,7 +1381,7 @@ fn archiving_a_held_plan_ends_the_wait_and_keeps_what_was_written() {
     store.set_attach_state("s1", AttachState::Held);
     let pending = PendingResponses::new();
     let (rx, _token) = pending.register("s1", None).unwrap();
-    archive_session_inner(&store, &pending, "s1", true).unwrap();
+    assert!(archive_session_inner(&store, &pending, "s1", true).unwrap(), "its agent was on it");
 
     let told = rx.blocking_recv().expect("the agent is let go").hook_specific_output;
     assert_eq!(told.permission_decision, "deny");
@@ -1376,13 +1392,58 @@ fn archiving_a_held_plan_ends_the_wait_and_keeps_what_was_written() {
     assert_eq!((row.attach_state, row.detach_reason), (AttachState::Detached, Some(DetachReason::Archived)));
     assert_eq!(with_status(&store, "resolved"), ["c-001".to_string()].into(), "the answer is still to read");
 
-    // Its agent, in a terminal Redline can't end, sends a version anyway.
-    store.upsert_plan("s1", "/tmp/d", "# Again\n".into(), vec![], false, false);
+    // Its agent, in a terminal Redline can't end, sends a version anyway:
+    // told to stand down, and nobody asked it for another.
+    let later = store.archived_at("s1").unwrap() + 1;
+    store.upsert_plan("s1", "/tmp/d", "# Again\n".into(), vec![], true, false);
+    unarchive_for_new_plan(&store, "s1", true, later);
     assert!(store.list().remove(0).archived_at.is_some());
+    // Put away once more, by a user who had brought it back: still told.
+    archive_session_inner(&store, &pending, "s1", true).unwrap();
+    assert_eq!(store.told("s1"), Some(Told::StandDown));
+    // Its turn is over, so someone asked it for the next: that is not the plan
+    // put away.
+    store.tell("s1", None);
+    let later = store.archived_at("s1").unwrap() + 1;
+    unarchive_for_new_plan(&store, "s1", false, later);
+    assert!(store.archived_at("s1").is_some(), "a version of it stays with it");
+    unarchive_for_new_plan(&store, "s1", true, later - 1);
+    assert!(store.archived_at("s1").is_some(), "already on its way in when it was put away");
+    unarchive_for_new_plan(&store, "s1", true, later);
+    assert!(store.archived_at("s1").is_none());
+    // No hook to say its turn ended: not taken for the same one for ever.
+    archive_session_inner(&store, &pending, "s1", true).unwrap();
+    store.tell("s1", Some(Told::StandDown));
+    unarchive_for_new_plan(&store, "s1", true, later + 3_600_000);
+    assert!(store.archived_at("s1").is_none());
 
     archive_session_inner(&store, &pending, "s1", false).unwrap();
     assert!(store.list().remove(0).archived_at.is_none());
     assert!(archive_session_inner(&store, &pending, "nope", true).is_err());
+}
+
+/// What archiving may end a working agent for: this plan, and nothing the user
+/// has it doing since.
+#[test]
+fn archiving_says_whether_the_agent_was_on_this_plan() {
+    let on_it = |set: &dyn Fn(&SessionStore, &PendingResponses)| {
+        let (store, submitted, answered) = answered_round();
+        let (tx, _rx) = oneshot::channel();
+        assert!(deliver_round(&store, tx, deny_response("revise"), "s1", SubmissionMode::Revise, &submitted, &answered));
+        store.set_attach_state("s1", AttachState::Idle);
+        let pending = PendingResponses::new();
+        set(&store, &pending);
+        archive_session_inner(&store, &pending, "s1", true).unwrap()
+    };
+    assert!(on_it(&|_, _| {}), "revising it");
+    // The wait lapsed, and the user told that Claude to go ahead.
+    assert!(!on_it(&|store, _| { store.detach("s1", DetachReason::Expired); }), "lapsed");
+    assert!(!on_it(&|store, _| store.tell("s1", None)), "the user has it doing something else");
+    // Held, but its connection ended a moment ago.
+    assert!(!on_it(&|store, pending| {
+        settle_inbound_plan_state(store, "s1");
+        drop(pending.register("s1", None).unwrap());
+    }), "nobody there to stand down");
 }
 
 #[test]
@@ -1391,7 +1452,7 @@ fn archiving_leaves_an_approved_plans_build_alone() {
     let md = "# Plan\n\nBody.\n";
     store.upsert_plan("s1", "/tmp/d", md.to_string(), reparse_sections(md), true, false);
     approve_by_hand(&store, "s1");
-    archive_session_inner(&store, &PendingResponses::new(), "s1", true).unwrap();
+    assert!(!archive_session_inner(&store, &PendingResponses::new(), "s1", true).unwrap());
     let row = store.list().remove(0);
     assert_eq!((row.attach_state, row.detach_reason), (AttachState::Idle, None));
 }
@@ -1414,6 +1475,33 @@ fn only_the_same_plan_sent_unasked_is_a_repeat() {
     assert!(repeat(md), "a mark not sent yet was not answered");
     store.mark_submitted("s1");
     assert!(!repeat(md));
+}
+
+/// Arming only says a plan is expected back. Copy command arms with no end, so
+/// the next plan can be weeks later and a real one: shown as the old one,
+/// approving it would build text nobody read.
+#[test]
+fn an_armed_session_still_shows_a_different_plan_as_a_new_version() {
+    let store = make_store();
+    let md = "# Plan\n\n## A\n\nSee [the notes](https://example.com/a).\n";
+    let (sections, stamped) = parser::parse_plan_with_sidecars(md);
+    store.upsert_plan("s1", "/tmp/d", stamped, sections, true, false);
+    let back = |arm: bool, marker: bool, body: &str| {
+        if arm {
+            // What the copied command and Reattach itself both do.
+            set_restore_armed(&store, "s1", true);
+        }
+        comes_back(&store, "s1", marker, &parser::parse_plan_with_sidecars(body).1)
+    };
+    assert!(!back(true, false, "# Something else\n\nDrop the table.\n"));
+    assert!(!store.take_restore("s1"), "spent on it all the same");
+    assert!(!back(true, false, &md.replace("example.com/a", "example.com/b")), "one link apart is a different plan");
+    assert!(!back(true, false, &format!("{REDLINE_RESTORE_PREFIX}:s1 -->\n\n# Then a plan follows\n")));
+    assert!(back(true, false, md), "the same plan");
+    assert!(back(true, true, &format!("{REDLINE_RESTORE_PREFIX}:s1 -->")), "the marker");
+    assert!(back(false, true, &format!("{REDLINE_RESTORE_PREFIX}:s1 -->")), "armed or not");
+    assert!(!back(false, false, md), "a repeat nobody armed is `resends_latest`'s to judge");
+    assert!(!comes_back(&store, "nobody", true, md));
 }
 
 #[test]

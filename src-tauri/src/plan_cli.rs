@@ -99,6 +99,9 @@ pub(crate) trait Machine {
     fn front(&self, terminal_id: &str) -> Front;
     /// The CLI's open question is this plan's own "Would you like to proceed?".
     fn asks_about_plan(&self, session_id: &str) -> bool;
+    /// Something it started in the background since `since` (unix seconds) is
+    /// still running.
+    fn works_behind(&self, session_id: &str, since: i64) -> bool;
     fn terminate(&self, pid: u32);
     fn wait(&self, pause: Duration);
 }
@@ -133,7 +136,10 @@ fn find(m: &impl Machine, session_id: &str, plan_terminal: Option<&str>, label: 
             return Found::Unsure(format!("{label} is answering something else in this conversation. Try again when it has finished."));
         }
         let Some(terminal_id) = m.terminal_of(r.pid) else { return Found::Elsewhere };
-        let waiting = r.status == "idle" || (r.status == "waiting" && m.asks_about_plan(session_id));
+        // `idle` is nothing running behind it either: that says `busy` for a
+        // subagent and `shell` for a command. The plan's own prompt hides both.
+        let waiting = r.status == "idle"
+            || (r.status == "waiting" && m.asks_about_plan(session_id) && !m.works_behind(session_id, started_at));
         here.push(Confirmed { pid: r.pid, started_at, terminal_id, working: !waiting });
     }
     match (here.pop(), here.is_empty()) {
@@ -266,6 +272,11 @@ impl Machine for Live<'_> {
             .and_then(|path| crate::term_attention::read_tail(&path))
             .is_some_and(|tail| last_tool(&tail).as_deref() == Some("ExitPlanMode"))
     }
+    fn works_behind(&self, session_id: &str, since: i64) -> bool {
+        crate::claude_proc::find_transcript(session_id)
+            .and_then(|path| std::fs::File::open(path).ok())
+            .is_none_or(|file| background_work(std::io::BufReader::new(file), since))
+    }
     fn terminate(&self, pid: u32) {
         end_process(pid);
     }
@@ -317,6 +328,38 @@ fn last_tool(tail: &str) -> Option<String> {
             .find(|block| block["type"] == "tool_use")
             .and_then(|block| block["name"].as_str().map(str::to_string))
     })
+}
+
+/// Whether a transcript has a background command or subagent that began since
+/// `since` (unix seconds) and hasn't been heard to end. The whole file, line by
+/// line: one can have started any number of turns ago.
+fn background_work(transcript: impl std::io::BufRead, since: i64) -> bool {
+    let mut running = std::collections::HashSet::new();
+    for line in transcript.split(b'\n').map_while(Result::ok) {
+        let line = String::from_utf8_lossy(&line);
+        // Its end, told to the conversation in whatever row carries it.
+        for id in line.split("<task-id>").skip(1).filter_map(|rest| rest.split_once("</task-id>")) {
+            running.remove(id.0);
+        }
+        if !["backgroundTaskId", "isAsync", "task_id"].iter().any(|key| line.contains(key)) {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        let result = &row["toolUseResult"];
+        // Stopped by the agent.
+        if let Some(id) = result["task_id"].as_str() {
+            running.remove(id);
+        }
+        // An earlier CLI's ended with it.
+        let began = row["timestamp"].as_str().and_then(crate::transcript::iso_millis);
+        if began.is_some_and(|at| at < since * 1000) {
+            continue;
+        }
+        if let Some(id) = result["backgroundTaskId"].as_str().or_else(|| result["agentId"].as_str().filter(|_| result["isAsync"] == true)) {
+            running.insert(id.to_string());
+        }
+    }
+    !running.is_empty()
 }
 
 /// Get a plan's conversation free for a resume (`MayEnd` says how far to go).

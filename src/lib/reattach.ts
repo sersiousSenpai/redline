@@ -71,7 +71,8 @@ export interface ReattachIo {
   openTerminal(cwd: string | null): Promise<string | null>;
   /** This terminal is the plan's conversation from now on. */
   bind(sessionId: string, terminalId: string): void;
-  type(sessionId: string, terminalId: string, data: string, freshShell: boolean): Promise<HandoffResult>;
+  /** `ready` runs once its shell is, right before the write; a throw stops it. */
+  type(sessionId: string, terminalId: string, data: string, freshShell: boolean, ready: () => Promise<void>): Promise<HandoffResult>;
   clipboard(text: string): Promise<void>;
   /** Re-read the summaries. */
   refresh(): void;
@@ -109,8 +110,8 @@ export interface Reattach {
   free(sessionId: string): Promise<{ ok: true; terminalId: string | null } | { ok: false; why: string }>;
   /** The reviewer closed the plan's tab. */
   closed(sessionId: string): Promise<void>;
-  /** …or archived the plan. */
-  archived(sessionId: string): Promise<void>;
+  /** …or archived the plan. `onIt`: its agent was held on it, or revising it. */
+  archived(sessionId: string, onIt: boolean): Promise<void>;
   choose(sessionId: string, harness: RestoreHarness): void;
   choices(): ReadonlyMap<string, RestoreHarness>;
   decide(s: Pick<SessionSummary, "sessionId" | "backend">): HarnessDecision;
@@ -247,13 +248,29 @@ export function createReattach(io: ReattachIo, changed: (prev: RestoreAttempts, 
       terminalId ??= io.terminalOf(sessionId);
       if (terminalId && !(await io.usable(terminalId).catch(() => false))) terminalId = null;
       const fresh = !terminalId;
+      const before = io.terminalOf(sessionId);
       terminalId ??= await io.openTerminal(projectPath);
       if (!terminalId) return fail("Redline couldn't open a terminal.");
       if (!mine()) return "started";
       io.bind(sessionId, terminalId);
       dispatch({ type: "dispatched", sessionId, run: id, terminalId, history: prep.history });
       const command = buildResumeCommand(sessionId, new Date(), prep.cwd, undone, prep.primed, { backend: harness, ...bins, model: s.model, effort: s.effort });
-      const typed = await io.type(sessionId, terminalId, `${fresh ? "" : CLEAR_LINE}${command}\r`, fresh);
+      // Someone can have resumed it since it was looked at: a new shell takes
+      // seconds to start. Its own rc files are not looked at for a CLI.
+      let found: Release = { state: "free", terminalId };
+      const typed = await io.type(sessionId, terminalId, `${fresh ? "" : CLEAR_LINE}${command}\r`, fresh, async () => {
+        found = await io.release(sessionId, fresh ? null : terminalId, harness, "nothing").catch((e): Release => ({ state: "unsure", why: reason(e) }));
+        if (found.state !== "free") throw found.state;
+      });
+      found = found as Release;
+      if (found.state !== "free") {
+        if (before) io.bind(sessionId, before);
+        if (fresh) io.closeTerminal(terminalId);
+        if (!auto && found.state !== "held") return fail(refusal(found, who) ?? `${who} has this plan's conversation open again. Try again.`);
+        dispatch({ type: "drop", sessionId });
+        io.refresh();
+        return "alive";
+      }
       if (!typed.ok) return fail(`Redline couldn't type into its terminal: ${typed.reason}`);
       watch(sessionId, id, terminalId, who);
       return "started";
@@ -324,17 +341,19 @@ export function createReattach(io: ReattachIo, changed: (prev: RestoreAttempts, 
     if (leftover()) io.closeTerminal(terminalId!);
   }
 
-  /** Archiving ends the agent as well, told to stand down a moment ago. An
-   *  approved plan's may be building, and is let be. */
-  async function archived(sessionId: string) {
+  /** Archiving ends the agent as well, told to stand down a moment ago, or
+   *  resumed by Redline and not back yet. One that wasn't on the plan may be
+   *  building it, the wait lapsed and the reviewer's word given in its own
+   *  terminal: it ends only if idle. An approved plan's is let be. */
+  async function archived(sessionId: string, onIt: boolean) {
     const s = io.find(sessionId);
     if (!s || s.status !== "in_review") return;
-    const coming = isReattaching(attempts, sessionId);
+    const coming = attempts[sessionId]?.phase === "waiting";
     dispatch({ type: "drop", sessionId });
     const { harness } = decide(s);
     const who = harnessShortLabel(harness);
     const terminalId = io.terminalOf(sessionId);
-    const end = () => io.release(sessionId, terminalId, harness, "working").catch((e): Release => ({ state: "unsure", why: reason(e) }));
+    const end = () => io.release(sessionId, terminalId, harness, onIt || coming ? "working" : "idle").catch((e): Release => ({ state: "unsure", why: reason(e) }));
     let found = await end();
     if (coming && found.state !== "free") {
       // Archived mid-reattach: a CLI that is only just starting isn't sure yet.
@@ -342,7 +361,7 @@ export function createReattach(io: ReattachIo, changed: (prev: RestoreAttempts, 
       found = await end();
     }
     if (found.state === "elsewhere") io.toast({ message: `Archived. ${who} is still open in another terminal app.`, ms: 8000 });
-    else if (found.state !== "free") io.toast({ message: `Archived. ${who} may still be open in its terminal, so Redline left it alone.`, ms: 8000 });
+    else if (found.state !== "free") io.toast({ message: `Archived. ${who} ${found.state === "busy" ? "is still working" : "may still be open"} in its terminal, so Redline left it alone.`, ms: 8000 });
     else if (terminalId && (await io.usable(terminalId).catch(() => false))) io.closeTerminal(terminalId);
   }
 

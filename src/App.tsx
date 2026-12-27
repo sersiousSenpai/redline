@@ -4212,13 +4212,13 @@ function App() {
   }
   async function archiveSession(id: string, archived: boolean) {
     try {
-      await invoke("archive_session", { sessionId: id, archived });
+      const onIt = await invoke<boolean>("archive_session", { sessionId: id, archived });
       await refreshSummaries();
       // Archived, it leaves the strip it was a tab of (D29); its own set
       // goes the way it always went. Its wait is over, so its terminal ends.
       if (archived) {
         byRedline("it was archived", () => wb.dispatch({ type: "dropSessionPanes", sessionIds: [id] }));
-        void reattachRef.current?.((c) => c.archived(id));
+        void reattachRef.current?.((c) => c.archived(id, onIt));
       }
       if (archived && id === activeId && wb.getState().activeKey === planKey(id)) { setActiveId(null); setSession(null); }
     } catch (error) { setToast(String(error), 6000); }
@@ -4429,6 +4429,10 @@ function App() {
         next.delete(payload.sessionId);
         return next;
       });
+      // Back under a new id: its open panes move first, or the refresh finds
+      // them on a session that is gone.
+      const previous = payload.previousSessionId;
+      if (previous) byRedline("its plan arrived", () => wb.dispatch({ type: "rekeySession", from: planKey(previous), to: planKey(payload.sessionId) }));
       void refreshSummaries().then((list) => byRedline("its plan arrived", () => {
         // Where a plan lands is one rule (`arrivalFocus`): it comes on screen
         // for someone still where they launched it, in place for someone
@@ -4515,6 +4519,7 @@ function App() {
           sessionId: payload.sessionId,
           here,
           unchanged: payload.unchanged,
+          restored: payload.restored,
           surface: view.surface,
           plateMode: plateFace(view, view.activeId),
           viewedVersion: viewedVersionRef.current,
@@ -4589,7 +4594,7 @@ function App() {
         if (viewing) void loadSession(payload.sessionId);
         else mark();
         setArrivalGlow({ sessionId: payload.sessionId, nonce: Date.now() });
-        notice(arrivalMessage(title, revision), "Open");
+        notice(arrivalMessage(title, revision, payload.unchanged), "Open");
       }));
       if (
         payload.sessionId === activeId &&
