@@ -32,6 +32,14 @@ installed `claude`, this measures the facts each later step stands on:
       connection dies mid-hold, once alone and once with the listener gone
       (Redline quit while its terminal lives on): does the TUI fall back to
       its own approval prompt, or build unreviewed?
+  EXPIRE  (only with --only) An ExitPlanMode hold that outlives the hook's own
+      `timeout` (12 h in Redline, seconds here), left alone afterwards.
+  REATTACH-PROMPT, REATTACH-ESC, REATTACH-IDLE  (only with --only) The CLI
+      runs in a shell, as in a Redline terminal, and its hold expires. Then
+      that CLI is ended (SIGTERM to its own process) while its approval
+      prompt is up / after an Esc / after a further finished turn, and the
+      same conversation is resumed in the same shell: is there one copy, one
+      transcript, a clean terminal, and a plan held again?
 
 Plus the transcripts the golden fixtures are cut from: a plan turn that is
 denied with feedback and then approved, compact, /clear, an interrupt, a
@@ -395,7 +403,7 @@ def ask_command(port):
             f"--data-binary @- http://127.0.0.1:{port}/v1/term/ask || true")
 
 
-def settings(port, ask_timeout):
+def settings(port, ask_timeout, plan_timeout=600):
     att = {"type": "command", "command": attention_command(port), "async": True, "timeout": 5}
     ask = {"type": "command", "command": ask_command(port), "timeout": ask_timeout}
     return {"hooks": {
@@ -405,7 +413,7 @@ def settings(port, ask_timeout):
         "Notification": [{"hooks": [att]}],
         "SessionEnd": [{"hooks": [att]}],
         "PreToolUse": [
-            {"matcher": "ExitPlanMode", "hooks": [{"type": "http", "url": f"http://127.0.0.1:{port}/v1/plan", "timeout": 600}]},
+            {"matcher": "ExitPlanMode", "hooks": [{"type": "http", "url": f"http://127.0.0.1:{port}/v1/plan", "timeout": plan_timeout}]},
             {"matcher": "^AskUserQuestion$", "hooks": [ask]},
         ],
         "PermissionRequest": [{"matcher": "*", "hooks": [ask]}],
@@ -439,14 +447,14 @@ class Run:
     def env(self, terminal="probe-term"):
         return stripped_env({"REDLINE_TERMINAL_ID": terminal, "TERM": "xterm-256color"})
 
-    def cfg(self, name, ask_timeout):
+    def cfg(self, name, ask_timeout, plan_timeout=600):
         path = self.root / f"{name}.settings.json"
-        path.write_text(json.dumps(settings(self.daemon.port, ask_timeout)))
+        path.write_text(json.dumps(settings(self.daemon.port, ask_timeout, plan_timeout)))
         return path
 
-    def tui(self, name, extra, ask_timeout=10):
+    def tui(self, name, extra, ask_timeout=10, plan_timeout=600):
         argv = [self.args.claude, "--model", self.args.model, "--setting-sources", "project",
-                "--settings", str(self.cfg(name, ask_timeout))] + extra
+                "--settings", str(self.cfg(name, ask_timeout, plan_timeout))] + extra
         tui = Tui(argv, self.proj, self.env(), name, self.root)
         mark = self.daemon.mark()
         tui.pump(5)
@@ -995,6 +1003,165 @@ class Run:
         # is refused from here on.
         r["gone"] = self.plan_drop_case("gone", "gone")
 
+    # A hold that outlives the hook's timeout, and coming back from it ----------
+
+    def plan_hold(self, seconds, calls):
+        """Hold every ExitPlanMode for up to `seconds`, then approve it with
+        the plan it came with (experiment (n): an allow needs updatedInput)."""
+        def plan(p):
+            calls.append({"t": now(), "session_id": p.get("session_id"), "transcript_path": p.get("transcript_path"),
+                          "permission_mode": p.get("permission_mode"), "plan": ((p.get("tool_input") or {}).get("plan") or "")[:200]})
+            return ("hold", seconds, {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "allow",
+                "permissionDecisionReason": "Approved in review.", "updatedInput": p.get("tool_input") or {}}})
+        return plan
+
+    def ask_for_plan(self, tui, notes):
+        tui.type(f"Plan adding a file {notes.name} containing the single line hello. Keep the plan to two short "
+                 "steps, then present it with ExitPlanMode. Once it is approved, carry it out.")
+
+    def wait_expiry(self, tui, dm, r, wait_after):
+        """The hook's timeout closing the held connection, then what the CLI
+        shows in the seconds after it."""
+        posted = self.daemon.wait(dm, lambda rec: rec["kind"] == "post" and rec["path"] == "/v1/plan", 150, tui.pump)
+        gone = posted and self.daemon.wait(dm, lambda rec: rec["kind"] == "client_gone" and rec["seq"] == posted["seq"], 60, tui.pump)
+        if not gone:
+            r["error"] = "the hold never expired" if posted else "the plan hook never fired"
+            return False
+        r["expired_after_s"] = round(gone["t"] - posted["t"], 2)
+        seen, end = None, time.time() + wait_after
+        while time.time() < end:
+            tui.pump(0.25)
+            if seen is None and "proceed" in tui.tail(1500).lower():
+                seen = now()
+        r["native_prompt_seen_after_s"] = round(seen - gone["t"], 2) if seen is not None else None
+        return True
+
+    def session_expire(self):
+        r = self.results["EXPIRE"] = {}
+        calls = []
+        self.daemon.plan_policy = self.plan_hold(600, calls)
+        self.daemon.ask_policy = lambda p: ("reply", {})
+        notes = self.proj / "NOTES-expire.md"
+        tui, _ = self.tui("expire", ["--permission-mode", "plan"], ask_timeout=30, plan_timeout=12)
+        try:
+            dm, tm = self.daemon.mark(), self.transcripts.mark()
+            self.ask_for_plan(tui, notes)
+            if not self.wait_expiry(tui, dm, r, 30):
+                r["screen"] = tui.snap("expire")
+                return
+            r["file_written_unanswered"] = notes.exists()
+            r["hook_calls"] = len(calls)
+            r["cli_alive"] = os.waitpid(tui.pid, os.WNOHANG)[0] == 0
+            after = self.daemon.since(dm)
+            r["events"] = [(rec["payload"].get("hook_event_name"), rec["payload"].get("notification_type"), rec["t"])
+                           for rec in after if rec["kind"] == "post"]
+            r["lines"] = [brief_row(l["row"]) for l in self.transcripts.since(tm)][-6:]
+            r["screen_tail"] = tui.snap("expire")[-400:]
+        finally:
+            tui.close()
+
+    def claudes(self, shell_pid):
+        """The CLI processes under this rig's shell, and every process on the
+        machine holding this project's settings files (a second copy)."""
+        out = subprocess.run(["ps", "-axo", "pid=,ppid=,pgid=,stat=,command="], capture_output=True, text=True).stdout
+        rows = [line.split(None, 4) for line in out.splitlines() if len(line.split(None, 4)) == 5]
+        mine = [int(row[0]) for row in rows if int(row[1]) == shell_pid and str(self.root) in row[4]]
+        copies = [int(row[0]) for row in rows if str(self.root) in row[4] and "--setting-sources" in row[4]
+                  and not row[4].startswith(("/bin/zsh", "-zsh", "zsh"))]
+        return mine, copies
+
+    def session_reattach(self, how):
+        r = self.results[f"REATTACH-{how.upper()}"] = {}
+        calls = []
+        self.daemon.plan_policy = self.plan_hold(600, calls)
+        self.daemon.ask_policy = lambda p: ("reply", {})
+        notes = self.proj / f"NOTES-{how}.md"
+        first, second = self.cfg("first", 30, 12), self.cfg("second", 30, 600)
+        base = f"'{self.args.claude}' --model {self.args.model} --setting-sources project --settings "
+        env = dict(self.env(), PS1="RIG> ")
+        shell = Tui(["/bin/zsh", "-f", "-i"], self.proj, env, f"reattach-{how}", self.root)
+        try:
+            shell.pump(1)
+            stty = lambda: subprocess.run(["stty", "-a"], stdin=shell.fd, capture_output=True, text=True).stdout
+            before = stty()
+            dm, tm = self.daemon.mark(), self.transcripts.mark()
+            shell.type(f"{base}'{first}' --permission-mode plan", 0.2)
+            shell.pump(4)
+            if "trust" in shell.screen.lower():
+                shell.write(b"\x1b[B")
+                shell.pump(0.5)
+                shell.write(b"\r")
+            start = self.daemon.wait(dm, event_is("SessionStart"), 25, shell.pump)
+            sid = (start or {}).get("payload", {}).get("session_id")
+            shell.pump(1.5)
+            self.ask_for_plan(shell, notes)
+            if not self.wait_expiry(shell, dm, r, 5):
+                r["screen"] = shell.snap("no-expiry")
+                return
+            if how in ("esc", "idle"):
+                shell.write(b"\x1b")
+                shell.pump(3)
+            if how == "idle":
+                mark = self.daemon.mark()
+                shell.type("Do not call any tool. Reply with the single word waiting.")
+                r["idle_turn_finished"] = bool(self.daemon.wait(mark, event_is("Stop"), 60, shell.pump))
+                shell.pump(1)
+            r["screen_before_end"] = shell.snap("before-end")[-250:]
+
+            # End that CLI: SIGTERM to its process alone, never the shell's.
+            mine, copies = self.claudes(shell.pid)
+            r["before"] = {"under_shell": len(mine), "copies": len(copies)}
+            mark, raw_mark, t0 = self.daemon.mark(), len(shell.raw), time.time()
+            for pid in mine:
+                os.kill(pid, 15)
+            while time.time() - t0 < 12 and self.claudes(shell.pid)[0]:
+                shell.pump(0.1)
+            r["ended_in_s"] = round(time.time() - t0, 2)
+            shell.pump(1)
+            mine, copies = self.claudes(shell.pid)
+            r["after_end"] = {"under_shell": len(mine), "copies": len(copies)}
+            end = [rec["payload"].get("reason") for rec in self.daemon.since(mark) if event_is("SessionEnd")(rec)]
+            r["session_end_reason"] = end
+            r["shell_prompt_back"] = "RIG>" in shell.tail(400)
+            r["stty_restored"] = stty() == before
+            tail = bytes(shell.raw[raw_mark:])
+            r["modes_after_end"] = {name: (tail.rfind(on), tail.rfind(off)) for name, on, off in (
+                ("bracketed_paste", b"\x1b[?2004h", b"\x1b[?2004l"), ("alt_screen", b"\x1b[?1049h", b"\x1b[?1049l"),
+                ("cursor_hidden", b"\x1b[?25l", b"\x1b[?25h"), ("mouse", b"\x1b[?1000h", b"\x1b[?1000l"),
+                ("focus", b"\x1b[?1004h", b"\x1b[?1004l"))}
+            r["file_written_by_ending"] = notes.exists()
+
+            # Resume the same conversation in the same shell, as Restore does.
+            self.daemon.plan_policy = self.plan_hold(6, calls)
+            mark, n = self.daemon.mark(), len(calls)
+            trigger = (f"Redline restore - write exactly `<!-- REDLINE_RESTORE:{sid} -->` as the contents of your plan file, "
+                       "then call ExitPlanMode. Redline re-presents its own saved copy (nothing is lost). "
+                       "(Enter plan mode first if you are not in it.)")
+            shell.type(f"cd '{self.proj}' && {base}'{second}' --resume {sid} --permission-mode plan "
+                       + f"'{trigger}'", 0.3)
+            t0 = now()
+            again = self.daemon.wait(mark, event_is("SessionStart"), 30, shell.pump)
+            r["resume_start"] = {k: (again or {}).get("payload", {}).get(k) for k in ("source", "session_id")}
+            held = self.daemon.wait(mark, lambda rec: rec["kind"] == "post" and rec["path"] == "/v1/plan", 120, shell.pump)
+            r["held_again_after_s"] = round(held["t"] - t0, 2) if held else None
+            mine, copies = self.claudes(shell.pid)
+            r["while_held"] = {"under_shell": len(mine), "copies": len(copies)}
+            r["same_session"] = bool(held) and calls[-1]["session_id"] == sid
+            r["sentinel_presented"] = bool(held) and f"REDLINE_RESTORE:{sid}" in calls[-1]["plan"]
+            r["plan_calls"] = calls
+            answered = held and self.daemon.wait(mark, lambda rec: rec["kind"] == "answered" and rec["seq"] == held["seq"], 20, shell.pump)
+            r["hold_survived_and_answered"] = bool(answered)
+            stop = self.daemon.wait(mark, event_is("Stop"), 60, shell.pump)
+            r["turn_finished"] = bool(stop)
+            r["transcripts"] = sorted({l["file"] for l in self.transcripts.since(tm)})
+            r["screen_tail"] = shell.snap("after-resume")[-300:]
+        finally:
+            for pid in self.claudes(shell.pid)[0]:
+                os.kill(pid, 15)
+            shell.pump(1.5)
+            shell.close()
+
     def session_resume(self):
         sid = getattr(self, "last_session", None)
         if not sid:
@@ -1155,7 +1322,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--model", default="haiku")
     p.add_argument("--claude", default=shutil.which("claude") or "claude")
-    p.add_argument("--only", default="", help="comma-separated cases: S1,S2,S4,S5,S7,S8,S9,FIX,PLAN,FOLLOW,QUEUE,PLANDROP")
+    p.add_argument("--only", default="", help="comma-separated cases: S1,S2,S4,S5,S7,S8,S9,FIX,PLAN,FOLLOW,QUEUE,PLANDROP,EXPIRE,REATTACH-PROMPT,REATTACH-ESC,REATTACH-IDLE")
     p.add_argument("--keep", action="store_true", help="keep the temp dir and the CLI's transcripts")
     args = p.parse_args()
     run = Run(args)
@@ -1173,6 +1340,12 @@ def main():
         if run.only is not None and "PLANDROP" in run.only:
             # Last: its second variant closes the private daemon's listener.
             steps.append(("PLANDROP", run.session_plan_drop))
+        if run.only is not None and "EXPIRE" in run.only:
+            steps.append(("EXPIRE", run.session_expire))
+        for how in ("prompt", "esc", "idle"):
+            case = f"REATTACH-{how.upper()}"
+            if run.only is not None and case in run.only:
+                steps.append((case, lambda how=how: run.session_reattach(how)))
         if run.wanted("S1"):
             steps.append(("RESUME", run.session_resume))
         if run.wanted("S2"):
