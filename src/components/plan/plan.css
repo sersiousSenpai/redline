@@ -160,6 +160,7 @@
 }
 .rl-plan-foot-line {
   display: inline-flex;
+  max-width: 100%;
   align-items: center;
   gap: 8px;
   min-width: 0;

@@ -2604,15 +2604,6 @@ html[data-rl-tile-drag] * {
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 14px;
 }
-/* The Localhost dashboard's card grid. `auto-fill` rather than `auto-fit` on
-   purpose: auto-fit collapses empty tracks, so two servers would stretch into
-   two enormous half-window cards. auto-fill keeps the column rhythm and lets
-   the row simply end. */
-.rl-server-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 14px;
-}
 .rl-shortcut-group-title {
   font-size: 11px;
   font-weight: 600;
@@ -3375,9 +3366,6 @@ html[data-rl-tile-drag] * {
 .rl-topbar-btn:hover, .rl-topbar-btn[aria-expanded="true"] { background: var(--color-fill-2); color: var(--color-ink-2, var(--color-ink)); }
 .rl-topbar-btn:focus-visible, .rl-topbar-field:focus-visible, .rl-topbar-needs:focus-visible { outline: none; box-shadow: inset 0 0 0 1px var(--color-focus-rim); }
 .rl-topbar-title { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 0 1 auto; }
-.rl-topbar-name { font-weight: 600; color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; }
-.rl-topbar-dot { flex: none; color: var(--color-ink-5, var(--color-ink-muted)); }
-.rl-topbar-project { flex: none; color: var(--color-ink-4, var(--color-ink-muted)); font-size: 12px; }
 .rl-topbar-centre { flex: 1; display: flex; justify-content: center; min-width: 0; }
 .rl-topbar-field { display: flex; align-items: center; gap: 8px; width: min(420px, 100%); min-width: 0; height: 26px; box-sizing: border-box; padding: 0 10px; border: 1px solid var(--color-rule-strong, var(--color-rule)); border-radius: 7px; background: var(--color-paper); color: var(--color-ink-5, var(--color-ink-muted)); font: inherit; font-size: 12px; text-align: left; cursor: text; }
 .rl-topbar-field:hover { border-color: color-mix(in srgb, var(--color-ink) 28%, var(--color-rule)); }
@@ -5112,7 +5100,8 @@ html[data-rl-resizing] [data-rl-pane] {
 .rl-toast {
   position: fixed;
   right: 16px;
-  bottom: 16px;
+  /* Over a pane's footer, never on its Approve & build. */
+  bottom: 76px;
   z-index: 56;
   display: flex;
   align-items: center;

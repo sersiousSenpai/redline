@@ -616,7 +616,7 @@ const selectStageFit = (s: WorkbenchState) => {
  *  minimums in it is refused; one that fits folds what it must. */
 const stageRoom = () => window.innerWidth - SIDEBAR_EDGE_W - RAIL_EDGE_W - 2 * DIVIDER_W;
 /** The quiet hint a refused split or merge leaves. */
-const NO_ROOM_HINT = "No room for another pane here — widen the window";
+const NO_ROOM_HINT = { message: "No room for another pane here — widen the window", tone: "info" } as const;
 const newDoorPaneId = () => `door-${Date.now().toString(36)}-${(doorCounter++).toString(36)}`;
 
 interface ComposingState {

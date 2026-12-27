@@ -744,9 +744,6 @@ const handlers: Record<string, Handler> = {
   plan_origin_chat: () => null,
 
   // The page chat of a browser tab, and the browser's missions: nothing said.
-  get_browse_thread: () => [],
-  browse_thread_harness: () => ({ backend: null, model: null, effort: null }),
-  browse_turn_status: () => ({ streaming: false, startedAt: null, partial: null, seq: 0, queued: [] }),
   mission_turn_status: () => ({ streaming: false, startedAt: null, partial: null, seq: 0, queued: [] }),
   // No task list yet, and no webview to picture.
   browse_list_get: () => null,

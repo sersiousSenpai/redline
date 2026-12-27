@@ -250,33 +250,7 @@
 .rl-convo-inline-marks { flex: none; color: var(--color-ink-4); }
 .rl-convo-inline-open { flex: none; color: var(--color-mode-plan-fg); }
 
-/* ── The working row (4b): spinner, what it is doing, a faint timer, Stop ── */
-.rl-convo-working {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  font-size: 13px;
-  color: var(--color-ink-3);
-}
-.rl-convo-working-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rl-convo-spinner {
-  color: var(--color-mode-plan-fg);
-}
-.rl-convo-needs {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin: 0 3px;
-  border-radius: 50%;
-  background: var(--color-mode-redline-fg);
-}
-.rl-convo-working[data-kind="needs-you"] .rl-convo-working-label { color: var(--color-mode-redline-fg); }
-.rl-convo-elapsed {
-  flex: none;
-  color: var(--color-ink-5);
-  font-variant-numeric: tabular-nums;
-}
+/* ── Stop, beside a running turn ── */
 .rl-convo-stop {
   flex: none;
   /* A 24px target around 13px words, without moving them. */
@@ -638,7 +612,6 @@ button.rl-convo-chip:hover,
 .rl-ask-other input::placeholder { color: var(--color-ink-4); opacity: 1; }
 
 @media (prefers-reduced-motion: reduce) {
-  .rl-convo-spinner { animation: none; }
   .rl-convo-summary-caret { transition: none; }
 }
 
@@ -796,7 +769,6 @@ button.rl-convo-chip:hover,
 .rl-work-drawer-held { color: var(--color-warning); }
 .rl-work-drawer-agent { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 .rl-work-drawer-agent code { font-family: var(--font-mono); font-size: 11.5px; color: var(--color-ink-3); }
-.rl-work-drawer-spin { color: var(--color-info); }
 .rl-work-drawer-row {
   display: flex;
   align-items: center;

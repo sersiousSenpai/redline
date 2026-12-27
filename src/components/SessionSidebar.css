@@ -98,13 +98,6 @@
   text-align: left;
 }
 .rl-sb-part-head > .rl-cmb-enter { margin-left: auto; }
-/* Chats' header folds the list: the whole row is the target. */
-.rl-sb-part-toggle { cursor: pointer; }
-.rl-sb-part-toggle:hover { background: var(--color-fill-1); color: var(--color-ink-3); }
-.rl-sb-part-toggle:focus-visible { outline: 2px solid var(--color-focus-rim); outline-offset: -2px; }
-.rl-sb-part-toggle > svg { flex: none; margin-left: auto; color: var(--color-ink-5); }
-.rl-sb-part-count { color: var(--color-ink-5); font-variant-numeric: tabular-nums; }
-.rl-sb-part-working { display: inline-flex; align-items: center; color: var(--color-mode-plan-fg); }
 
 /* A project's header: its folder and name (the fold target, the row's
    width), its servers' chip, then its "+". 28px, the rows' own 13px. */
