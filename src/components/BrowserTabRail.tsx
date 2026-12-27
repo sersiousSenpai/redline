@@ -72,7 +72,7 @@ export default function BrowserTabRail(props: Props) {
   const rail = useRef<HTMLElement>(null), drag = useRef<{ x: number; width: number } | null>(null), closedButton = useRef<HTMLButtonElement>(null);
   const [failedFavicons, setFailedFavicons] = useState<Record<string, boolean>>({});
   const [closedOpen, setClosedOpen] = useState(false);
-  const top = props.placement === "top", list = useRef<HTMLDivElement>(null), shownTab = useRef("");
+  const top = props.placement === "top", list = useRef<HTMLDivElement>(null), shownTab = useRef(""), shownFolded = useRef(0);
   const [width, setWidth] = useState(storedWidth);
   const endDrag = () => { if (drag.current) { drag.current = null; endResizeSession(); } };
   useEffect(() => () => endDrag(), []);
@@ -99,11 +99,16 @@ export default function BrowserTabRail(props: Props) {
   const revealRef = useRef(reveal); revealRef.current = reveal;
   const folded = props.organized ? props.groups.filter(group => group.collapsed).length : -1;
   useLayoutEffect(() => {
-    if (!top) { shownTab.current = ""; return; }
-    const shown = `${props.activeId} ${folded} ${props.owner}`;
-    if (shown === shownTab.current) edges();
+    if (!top) {
+      // Moved here from the top: a new list, scrolled to its start.
+      if (shownTab.current) tabNodes.current.get(props.activeId)?.scrollIntoView?.({ block: "nearest" });
+      shownTab.current = ""; return;
+    }
+    const shown = `${props.activeId} ${props.owner}`;
+    // A group opened stays where you opened it.
+    if (shown === shownTab.current && (folded === shownFolded.current || folded >= 0 && folded < shownFolded.current)) edges();
     else reveal(shownTab.current && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "smooth" : "auto");
-    shownTab.current = shown;
+    shownTab.current = shown; shownFolded.current = folded;
   }, [top, props.activeId, folded, props.owner, props.tabs.length]);
   useLayoutEffect(() => {
     if (!top || !list.current) return;
@@ -168,9 +173,12 @@ export default function BrowserTabRail(props: Props) {
       const id = ids[event.key === "Home" ? 0 : event.key === "End" ? ids.length - 1 : (i + (event.key === forward ? 1 : ids.length - 1)) % ids.length];
       if (id) { props.onSelect(id); tabNodes.current.get(id)?.focus({ preventScroll: top }); }
     }}>{ordered}</div>;
-  if (top) return <aside className="rb-tab-strip" aria-label="Browser tabs" onPointerLeave={() => list.current?.style.removeProperty("--rb-tab-w")}>
+  // The menu sits beside the row, not in it: React would count a pointer over
+  // the menu as still in the row, and the held widths would never let go.
+  if (top) return <><aside className="rb-tab-strip" aria-label="Browser tabs" onPointerLeave={() => list.current?.style.removeProperty("--rb-tab-w")}>
     {tablist}{newTab}
     <button ref={closedButton} type="button" className="rb-icon-button" aria-label="Tabs menu" title="Organize, groups and recently closed" aria-haspopup="menu" aria-expanded={closedOpen} onClick={() => setClosedOpen(open => !open)}>{props.organizing ? <Spinner/> : <ChevronDown size={16}/>}</button>
+    </aside>
     {closedOpen && <BrowserPopover anchor={closedButton} title="Tabs menu" onClose={() => setClosedOpen(false)}>
       <BrowserMenuItem selected={!props.organized} onClick={() => props.onMode(false)}>In order</BrowserMenuItem>
       <BrowserMenuItem selected={props.organized} onClick={() => props.onMode(true)}>Organized</BrowserMenuItem>
@@ -182,7 +190,7 @@ export default function BrowserTabRail(props: Props) {
       <div className="rb-menu-rule"/><div className="rb-menu-heading">{closed.length ? "Recently closed" : "Nothing closed yet"}</div>
       {closedItems}
     </BrowserPopover>}
-  </aside>;
+  </>;
   return <aside ref={rail} className="rb-tab-rail" data-collapsed={collapsed || undefined} aria-label="Browser tabs" style={{ "--browser-rail-width": `${width}px` } as CSSProperties}>
     <div className="rb-rail-heading">
       <button type="button" className="rb-icon-button" aria-label={collapsed ? "Show tab titles" : "Hide tab titles"} title={collapsed ? "Show tab titles" : "Hide tab titles"} onClick={() => resize(collapsed ? RAIL_TITLES : RAIL_ICON_WIDTH)}>{collapsed ? <ChevronsRight size={16}/> : <ChevronsLeft size={16}/>}</button>

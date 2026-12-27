@@ -172,6 +172,7 @@
    the shared Spinner in the icon's corner; a suspended page is muted. */
 .rb-tab-status { position:absolute; top:2px; right:2px; color:var(--color-info); background:var(--color-canvas,var(--color-bg)); border-radius:50%; }
 .rb-tab-rail:not([data-collapsed]) .rb-tab-status { position:static; flex:none; background:none; }
+.rb-tab-rail:not([data-collapsed]) .rb-needs-dot { background:var(--color-warning); }
 .rb-tab[data-status="suspended"] > img, .rb-tab[data-status="suspended"] > svg { opacity:.45; }
 .rb-rail-foot { flex:none; display:flex; justify-content:center; padding:4px 6px 6px; }
 .rb-tab-rail:not([data-collapsed]) .rb-rail-foot { justify-content:flex-start; }

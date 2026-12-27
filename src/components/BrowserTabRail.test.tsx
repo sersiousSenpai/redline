@@ -191,6 +191,13 @@ describe("on top", () => {
       top({ activeId: "tab-2" }); expect(scrollTo).toHaveBeenCalledTimes(1); expect(scrollTo.mock.calls[0][0].left).toBe(364 + 28 - 200);
       scrollTo.mockClear(); top({ activeId: "tab-2", tabs: [tabs[0], tabs[2]] }); expect(scrollTo).not.toHaveBeenCalled();
       width = 150; act(() => observers.forEach(resized => resized())); expect(scrollTo).toHaveBeenCalled();
+      // A group you open stays where you opened it; one you fold, or another order, shows the selected tab.
+      const groups = (collapsed: boolean) => [{ id: "a", name: "Docs", browseIds: ["page-0", "page-1"], collapsed }, { id: "b", name: "News", browseIds: ["page-2"] }];
+      const at = (overrides: object) => { scrollTo.mockClear(); top({ activeId: "tab-2", ...overrides }); return scrollTo.mock.calls.length; };
+      expect(at({ organized: true, groups: groups(true) })).toBe(1);
+      expect(at({ organized: true, groups: groups(false) })).toBe(0);
+      expect(at({ organized: true, groups: groups(true) })).toBe(1);
+      expect(at({})).toBe(1);
     } finally { vi.restoreAllMocks(); delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo; }
   });
   it("holds the tabs at their width while the pointer closes them, and lets go when it leaves", () => {
@@ -200,5 +207,17 @@ describe("on top", () => {
     close(1); expect(held()).toBe("0px");
     act(() => { host.querySelector(".rb-tab-strip")!.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, relatedTarget: document.body })); });
     expect(held()).toBe("");
+    // Over the open menu the pointer has left the row, though the menu came from it.
+    close(1); openMenu();
+    act(() => { host.querySelector(".rb-tab-strip")!.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, relatedTarget: document.querySelector(".rb-popover-cover") })); });
+    expect(held()).toBe("");
+  });
+  it("moved back to the left, the rail opens at the selected tab; one that was always there doesn't scroll", () => {
+    const into = vi.fn(); Object.defineProperty(HTMLElement.prototype, "scrollIntoView", { configurable: true, value: into });
+    try {
+      mount({ activeId: "tab-2" }); mount({ activeId: "tab-1" }); expect(into).not.toHaveBeenCalled();
+      top({ activeId: "tab-2" }); mount({ activeId: "tab-2" });
+      expect(into).toHaveBeenCalledOnce(); expect((into.mock.contexts[0] as HTMLElement).dataset.tabId).toBe("tab-2");
+    } finally { delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView; }
   });
 });
