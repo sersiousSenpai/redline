@@ -543,6 +543,19 @@ describe("seeds", () => {
     expect(host.querySelector("[data-browser-chat-composer] .rb-chip")).toBeNull();
   });
 
+  it("moves the files a search brings into its own folder before its agent is asked", async () => {
+    const seeded = tabChat({ browseId: "with-file" });
+    const seed = (owner: string) => `Find this chair\n\nContext:\n- /data/attachments/${owner}/chair.png`;
+    const before = invokeMock.getMockImplementation()!;
+    invokeMock.mockImplementation(async (cmd?: string) => cmd === "adopt_attachments" ? seed("browse-with-file") : before(cmd));
+    await show({ conversation: seeded });
+    await show({ conversation: seeded, seed: { text: seed("home"), nonce: 9, source: { kind: "plan-search" } } });
+    await frame();
+    expect(invokeMock).toHaveBeenCalledWith("adopt_attachments", { owner: "browse-with-file", text: seed("home") });
+    expect(turn.send).toHaveBeenLastCalledWith(seed("browse-with-file"));
+    invokeMock.mockImplementation(before);
+  });
+
   it("puts a picked element in a chip with the caret after it, merging below what was typed", async () => {
     const seeded = tabChat({ browseId: "picked" });
     await show({ conversation: seeded });

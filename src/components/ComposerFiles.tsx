@@ -19,7 +19,7 @@ export function ComposerFiles({ handle, files, onChange, onError, ...options }: 
   onError: (why: string) => void;
   area: RefObject<HTMLElement | null>;
   keeper: FileKeeper;
-  send: () => void;
+  send: (how?: string) => void;
   enabled: boolean;
   onHover?: (over: boolean) => void;
 }) {

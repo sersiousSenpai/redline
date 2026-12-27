@@ -1226,6 +1226,16 @@ describe("closing pages for good", () => {
     expect(called("browser_pause")).toEqual(expect.arrayContaining(["browser-t-two"]));
   });
 
+  it("a session deleted out of sight leaves the page you are watching playing", async () => {
+    mocks.load.mockResolvedValue({ tabs: [tabs[0], { ...tabs[1], owner: "plan:s1" }], revision: 1, layout: null });
+    const workbench = workbenchWith("home", "plan:s1");
+    await mount({ workbench, surfaceActive: true });
+    await act(async () => workbench.dispatch({ type: "prune", liveSessions: [], livePtys: [] }));
+    await settle();
+    expect(pages()).toEqual(["one"]);
+    expect(called("browser_pause")).toEqual([]);
+  });
+
   it("switching away, or a Browser tab that only moves, closes and pauses nothing", async () => {
     const workbench = workbenchWith("home");
     await mount({ workbench, surfaceActive: true });
