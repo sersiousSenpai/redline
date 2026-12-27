@@ -54,6 +54,8 @@ afterEach(async () => {
 });
 const room = (id: string) => <div key={id} data-side={id}><ChatRoom companionId={id} cwd={null} onSelectChat={() => {}} onDeleted={() => {}} onClose={() => {}}/></div>;
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 2)); });
+/** The code that keeps a file loads with the first one, however busy the machine is. */
+const kept = (paths: string[], id = "c1") => vi.waitFor(() => expect(held(id)).toEqual(paths));
 const render = async (...ids: string[]) => { await act(async () => root.render(<>{ids.map(room)}</>)); await settle(); };
 const drag = (type: string, over: () => Element[], paths?: string[]) => {
   document.elementsFromPoint = () => over();
@@ -81,6 +83,7 @@ describe("files in a chat", () => {
     expect(roomOf("c1").dataset.fileDropRoom).toBe("Drop to add to this chat");
     expect(roomOf("c2").classList.contains("is-drop-target")).toBe(false);
     await drag("drop", thread, [SHOT]);
+    await kept(["/data/chat-c1/Screenshot 1.png"]);
     await settle();
     expect(roomOf("c1").classList.contains("is-drop-target")).toBe(false);
     expect(calls.find((c) => c.cmd === "import_attachment")?.args).toEqual({ sessionId: "chat-c1", srcPath: SHOT });
@@ -171,7 +174,8 @@ describe("files in a chat", () => {
     await settle();
     expect(turn.send).not.toHaveBeenCalled();
     expect(box().value).toBe("Make it look like this");
-    expect(side("c1").textContent).toContain("16 MB");
+    // The notice's own code loads with the first one.
+    await vi.waitFor(() => expect(side("c1").textContent).toContain("16 MB"));
   });
 
   it("⌥⏎ straight after ⌘V still steers the reply that is running", async () => {
