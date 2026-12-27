@@ -30,6 +30,7 @@ import {
   type WorkbenchState,
 } from "./model";
 import { DOOR_MIN_W } from "../lib/paneLayout";
+import { selectedDrawerWall } from "./drawer";
 import { DEFAULT_DOOR_DRAFT_KEY, MIN_SPLIT_SHARE, clampWeights, doorDraftKey, geometricNeighbour, neighbourPane, reduce, type PaneRect } from "./reducer";
 
 const door = (n = 1): PaneInit => ({ kind: "door", data: { draftKey: `d${n}` } });
@@ -405,6 +406,27 @@ describe("closing a tab goes to its neighbour", () => {
     s = reduce(s, { type: "selectTab", tabId: "t3" });
     s = close(s, "t3");
     expect(set(s).recent).not.toContain("t3");
+  });
+
+  it("⌘⇧T after the plan was opened again from the sidebar goes to that tab, not a second one", () => {
+    let s = reduce(home(file("/a")), { type: "selectSession", key: "plan:s1" });
+    s = close(s, set(s).order[0]);
+    s = reduce(reduce(s, { type: "selectSession", key: "plan:s1" }), { type: "ensureDefaults", key: "plan:s1" });
+    const again = set(s, "plan:s1").order;
+    expect(again).toHaveLength(1);
+    s = reduce(reduce(s, { type: "selectSession", key: HOME_KEY }), { type: "reopenClosed" });
+    expect(s.activeKey).toBe("plan:s1");
+    expect(set(s, "plan:s1").order).toEqual(again);
+    expect(set(s, HOME_KEY).closed).toEqual([]);
+  });
+
+  it("a launch's only Agent tab moved to the drawer leaves Home on screen with that drawer on it", () => {
+    let s = reduce(home(file("/a")), { type: "openTab", key: "launch:t1", tabId: "at", paneId: "ap", pane: { kind: "chat", data: { source: "agent", terminalId: "t1", sessionId: null } } });
+    s = reduce({ ...s, owners: { t1: "launch:t1" } }, { type: "selectSession", key: "launch:t1" });
+    s = reduce(s, { type: "demoteAgent", paneId: "ap" });
+    expect(s.activeKey).toBe(HOME_KEY);
+    expect(s.drawer?.open).toBe(true);
+    expect(selectedDrawerWall(s)?.data.tiles).toEqual(["t1"]);
   });
 
   it("⌘⇧T puts a tab back where it sat, and the only tab of a plan's set back in that set", () => {

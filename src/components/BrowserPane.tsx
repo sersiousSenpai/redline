@@ -50,6 +50,7 @@ import {
 import { cartKey, sameTabUrl } from "../lib/browseList";
 import { agentSearchTurn, rememberClosed, searchAddress, type ClosedPage } from "../lib/browserNewTab";
 import { pagesLeaving, useBrowserPanes } from "../lib/browserClose";
+import { HOME_KEY } from "../workbench/model";
 import type { WorkbenchStore } from "../workbench/store";
 import type { PageSound } from "./BrowserTabRail";
 import { liveStepLabel } from "../lib/browserChat/transcript";
@@ -2047,10 +2048,10 @@ function BrowserPaneBase({
 
   // A Browser tab closed. Its pages close with it; a mission's or a mosaic's
   // are its saved list, so those only unload and load again when next shown.
-  // A page that stays open, another session's, is paused: only a page whose
-  // Browser tab is open may be heard.
-  const leavePagesRef = useRef<(leaving: readonly Tab[], last: boolean) => void>(() => {});
-  leavePagesRef.current = (leaving, last) => {
+  // A page that stays open but was tiled in the tab that closed is paused.
+  // Any other plays on: a tab closed out of sight silences only its own.
+  const leavePagesRef = useRef<(leaving: readonly Tab[], last: boolean, hidden: readonly string[]) => void>(() => {});
+  leavePagesRef.current = (leaving, last, hidden) => {
     if (workspaceKeyRef.current === "regular") closePages(leaving);
     else {
       nativeEpochRef.current++;
@@ -2061,24 +2062,39 @@ function BrowserPaneBase({
         forgetNative(tab.id, false);
       }
     }
-    // The rest: pages that stay, and those of a workspace left earlier, whose
-    // views live on behind this one. An agent keeps the page it is acting on.
+    if (!last) {
+      for (const tab of tabsRef.current) if (hidden.includes(tab.id) && !leaving.includes(tab)) pauseWebview(tab.label);
+      return;
+    }
+    // The last one also takes the views of a workspace left earlier, which
+    // live on behind this one. An agent keeps the page it is acting on.
     void Webview.getAll().then((views) => {
       for (const { label } of views) {
         if (!label.startsWith("browser-t-")) continue;
-        if (last && !pageActions.acting.has(label)) closeWebview(label); else pauseWebview(label);
+        if (pageActions.acting.has(label)) pauseWebview(label); else closeWebview(label);
       }
     }).catch(() => {});
   };
   const browserPanes = useBrowserPanes(workbench);
   const seenPanesRef = useRef<string | null>(null);
+  /** The Browser tab last on screen and its pages, as of the last commit. */
+  const lastShownRef = useRef<{ owner: string; tiles: readonly string[] }>({ owner: HOME_KEY, tiles: [] });
   useEffect(() => {
     // Until the saved pages are back there is nothing to close.
     if (browserPanes === null || !workspaceRestored) return;
     const leaving = pagesLeaving(tabsRef.current, seenPanesRef.current, browserPanes);
     seenPanesRef.current = browserPanes;
-    if (leaving) leavePagesRef.current(leaving, !browserPanes);
+    if (!leaving) return;
+    // What the closed tab was showing, and the one now in front of you isn't.
+    const { owner, tiles } = lastShownRef.current;
+    const closed = !browserPanes.split("\n").some((line) => line.startsWith(`${owner}\t`));
+    const front = visibleRef.current && (ownerKeyRef.current ?? HOME_KEY) !== owner ? tileIdsRef.current : [];
+    leavePagesRef.current(leaving, !browserPanes, closed ? tiles.filter((id) => !front.includes(id)) : []);
   }, [browserPanes, workspaceRestored]);
+  // After the effect above, which asks what was on screen before this change.
+  useEffect(() => {
+    if (visibleRef.current) lastShownRef.current = { owner: ownerKeyRef.current ?? HOME_KEY, tiles: tileIdsRef.current };
+  });
 
   // --- Mission tab-workspace swap -----------------------------------------
   // Each mission owns a tab set; "regular browsing" is its own bucket
