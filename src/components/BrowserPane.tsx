@@ -50,8 +50,9 @@ import {
 import { cartKey, sameTabUrl } from "../lib/browseList";
 import { agentSearchTurn, rememberClosed, searchAddress, type ClosedPage } from "../lib/browserNewTab";
 import { pagesLeaving, useBrowserPanes } from "../lib/browserClose";
+import { HOME_KEY } from "../workbench/model";
 import type { WorkbenchStore } from "../workbench/store";
-import type { PageSound } from "./BrowserTabRail";
+import type { PageSound, TabPlacement } from "./BrowserTabRail";
 import { liveStepLabel } from "../lib/browserChat/transcript";
 import { Spinner } from "./Spinner";
 import {
@@ -393,6 +394,8 @@ function BrowserPaneBase({
   const [stageWidth, setStageWidth] = useState(window.innerWidth);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
+  /** Where the tabs are: a browsing preference, the same in every workspace. */
+  const [tabsAt, setTabsAt] = usePersistedState<TabPlacement>("redline.browser.tabsAt", "left");
   const [reloading, setReloading] = useState<Set<string>>(() => new Set());
   const reloadingRef = useRef(reloading); reloadingRef.current = reloading;
   const switchTiming = useRef<{ id: string; at: number } | null>(null);
@@ -1931,7 +1934,7 @@ function BrowserPaneBase({
     if (e.button !== 0 || (e.target as HTMLElement).closest("button")) return;
     tabDragCleanupRef.current?.();
     tabDragCleanupRef.current = startTabPointerDrag(e.nativeEvent, e.currentTarget as HTMLElement, {
-      axis: "y",
+      axis: tabsAt === "top" ? "x" : "y",
       onDragging: setTabDragging,
       onDrop: (overId, tileIndex) => flushSync(() => {
         suppressTabClickRef.current = true;
@@ -2047,10 +2050,10 @@ function BrowserPaneBase({
 
   // A Browser tab closed. Its pages close with it; a mission's or a mosaic's
   // are its saved list, so those only unload and load again when next shown.
-  // A page that stays open, another session's, is paused: only a page whose
-  // Browser tab is open may be heard.
-  const leavePagesRef = useRef<(leaving: readonly Tab[], last: boolean) => void>(() => {});
-  leavePagesRef.current = (leaving, last) => {
+  // A page that stays open but was tiled in the tab that closed is paused.
+  // Any other plays on: a tab closed out of sight silences only its own.
+  const leavePagesRef = useRef<(leaving: readonly Tab[], last: boolean, hidden: readonly string[]) => void>(() => {});
+  leavePagesRef.current = (leaving, last, hidden) => {
     if (workspaceKeyRef.current === "regular") closePages(leaving);
     else {
       nativeEpochRef.current++;
@@ -2061,24 +2064,39 @@ function BrowserPaneBase({
         forgetNative(tab.id, false);
       }
     }
-    // The rest: pages that stay, and those of a workspace left earlier, whose
-    // views live on behind this one. An agent keeps the page it is acting on.
+    if (!last) {
+      for (const tab of tabsRef.current) if (hidden.includes(tab.id) && !leaving.includes(tab)) pauseWebview(tab.label);
+      return;
+    }
+    // The last one also takes the views of a workspace left earlier, which
+    // live on behind this one. An agent keeps the page it is acting on.
     void Webview.getAll().then((views) => {
       for (const { label } of views) {
         if (!label.startsWith("browser-t-")) continue;
-        if (last && !pageActions.acting.has(label)) closeWebview(label); else pauseWebview(label);
+        if (pageActions.acting.has(label)) pauseWebview(label); else closeWebview(label);
       }
     }).catch(() => {});
   };
   const browserPanes = useBrowserPanes(workbench);
   const seenPanesRef = useRef<string | null>(null);
+  /** The Browser tab last on screen and its pages, as of the last commit. */
+  const lastShownRef = useRef<{ owner: string; tiles: readonly string[] }>({ owner: HOME_KEY, tiles: [] });
   useEffect(() => {
     // Until the saved pages are back there is nothing to close.
     if (browserPanes === null || !workspaceRestored) return;
     const leaving = pagesLeaving(tabsRef.current, seenPanesRef.current, browserPanes);
     seenPanesRef.current = browserPanes;
-    if (leaving) leavePagesRef.current(leaving, !browserPanes);
+    if (!leaving) return;
+    // What the closed tab was showing, and the one now in front of you isn't.
+    const { owner, tiles } = lastShownRef.current;
+    const closed = !browserPanes.split("\n").some((line) => line.startsWith(`${owner}\t`));
+    const front = visibleRef.current && (ownerKeyRef.current ?? HOME_KEY) !== owner ? tileIdsRef.current : [];
+    leavePagesRef.current(leaving, !browserPanes, closed ? tiles.filter((id) => !front.includes(id)) : []);
   }, [browserPanes, workspaceRestored]);
+  // After the effect above, which asks what was on screen before this change.
+  useEffect(() => {
+    if (visibleRef.current) lastShownRef.current = { owner: ownerKeyRef.current ?? HOME_KEY, tiles: tileIdsRef.current };
+  });
 
   // --- Mission tab-workspace swap -----------------------------------------
   // Each mission owns a tab set; "regular browsing" is its own bucket
@@ -2763,8 +2781,8 @@ function BrowserPaneBase({
   } : null);
 
   return (
-    <div className="rb-workspace">
-      {!browserFullscreen && <Suspense fallback={null}><BrowserTabRail tabs={tabs} owner={ownerKey} activeId={activeId} acting={actingTabs} loading={loadingTabs} suspended={suspendedTabs} failed={pageErrors} sounds={sounds} onMute={mutePage} closed={closedPages} onReopen={reopenClosed} onSelect={selectTab} onCloseTab={closeTab} onNewTab={() => openTab(NEWTAB)} onTabDrag={startTabDrag} onResize={scheduleSync} tileBadges={tileBadges(visibleBrowseIds)} hoveredTileTab={hoveredTileTab} onHoverTile={setHoveredTileTab}
+    <div className="rb-workspace" data-tabs={tabsAt}>
+      {!browserFullscreen && <Suspense fallback={null}><BrowserTabRail placement={tabsAt} tabs={tabs} owner={ownerKey} activeId={activeId} acting={actingTabs} loading={loadingTabs} suspended={suspendedTabs} failed={pageErrors} sounds={sounds} onMute={mutePage} closed={closedPages} onReopen={reopenClosed} onSelect={selectTab} onCloseTab={closeTab} onNewTab={() => openTab(NEWTAB)} onTabDrag={startTabDrag} onResize={scheduleSync} tileBadges={tileBadges(visibleBrowseIds)} hoveredTileTab={hoveredTileTab} onHoverTile={setHoveredTileTab}
         groups={groups} organized={organized} organizing={organizing} onMode={value => setOrganizedByWorkspace(prev => ({ ...prev, [workspaceKey]: value }))} onOrganize={() => void organizeTabs()} onToggleGroup={id => setGroups(groups.map(group => group.id === id ? { ...group, collapsed: !group.collapsed } : group))}/></Suspense>}
       <div className="rb-workspace-pages">
       {!browserFullscreen && <BrowserChrome devServerPorts={devServerPorts} tabs={tabs} activeId={activeId} address={addr} onAddress={setAddr}
@@ -2925,7 +2943,7 @@ function BrowserPaneBase({
         onChoose={(preset, count) => updateTileLayout({ ...tileLayout, grid: undefined, preset, maximized: null, tiles: arrangementTiles(tileLayout, tabs.map(tab => tab.browseId), activeBrowseId!, count) })}
         onSaveDefault={() => setLayouts((prev) => ({ ...prev, default: { ...tileLayout, grid: undefined, tiles: [], maximized: null, focused: null } }))}/>}
       {bookmarksOpen && <BrowserBookmarksDialog bookmarks={bookmarks} title={tabs.find((tab) => tab.id === activeId)?.title ?? activeUrl} url={activeUrl} onSave={saveBookmarkFor} onRemove={removeBookmark} onOpen={(url) => openTab(url)} onClose={() => setBookmarksOpen(false)}/>}
-      {preferencesOpen && <BrowserPreferencesDialog selectionActions={selectionActions} onSelectionActions={setSelectionActions} onClose={() => setPreferencesOpen(false)}/>}
+      {preferencesOpen && <BrowserPreferencesDialog tabsAt={tabsAt} onTabsAt={setTabsAt} selectionActions={selectionActions} onSelectionActions={setSelectionActions} onClose={() => setPreferencesOpen(false)}/>}
       {missionMenuOpen && <MissionMenu missions={mission.missions} activeId={mission.activeMission?.missionId ?? null}
         onStartNew={() => { setMissionMenuOpen(false); setMissionDialogOpen(true); }}
         onResume={(id) => { setMissionMenuOpen(false); void switchToMission(id).then(() => setChatHere({ open: true, pill: "mission" })).catch((error) => setWorkspaceError(String(error))); }}

@@ -95,7 +95,9 @@ export function SessionComposer(props: SessionComposerProps) {
     add,
     send: () => submit(),
   });
-  useEffect(() => { setAttachments([]); }, [props.sessionId, terminalId]);
+  // A launch gets its session's id when its plan arrives, in the same terminal:
+  // what was added while it planned stays.
+  useEffect(() => { setAttachments([]); }, [terminalId]);
   const fieldRef = useRef<HTMLTextAreaElement>(null);
   const [hint, setHint] = useState<string | null>(null);
   const stage = layout === "stage";

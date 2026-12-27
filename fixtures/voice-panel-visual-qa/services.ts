@@ -1,5 +1,5 @@
 // Synthetic service boundary only: a scripted voice backend. The panel, the
-// pill and their audio modules are imported intact.
+// rail and their audio modules are imported intact.
 type Handler = (event: { payload: unknown }) => void;
 const noop = () => {};
 const handlers = new Map<string, Set<Handler>>();

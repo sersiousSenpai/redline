@@ -2,11 +2,11 @@
 // Real App interactions; only provider arrival is simulated by the fixture.
 export const CHAIN_SCENES = ["draft-plan-chain", "split-two-plans"];
 const active = ".rl-wb-tab-body:not([data-hidden])";
-export function chainDrives(drafter, selectPlan) {
+export function chainDrives(drafter, selectPlan, controlsSeated) {
   return {
     "draft-plan-chain": [
       ...drafter.flatMap(step => step.do === "viewport" && step.width ? [step,
-        { do: "waitFor", expr: "(() => { const b=document.querySelector('.rl-fd-island .rl-composer-chip[aria-label=Destination]'); return !!b && b.getBoundingClientRect().width>0; })()", timeout: 8000, why: "wait for the Front Door portal to settle after resize" },
+        { do: "waitFor", expr: "(() => { const b=document.querySelector('.rl-fd-island .rl-composer-chip[aria-label=Mode]'); return !!b && b.getBoundingClientRect().width>0; })()", timeout: 8000, why: "wait for the Front Door portal to settle after resize" },
       ] : [step]),
       { do: "eval", expr: `window.__qaOriginTab = document.querySelector('${active}').dataset.wbTab; window.__qaOriginTabCount = document.querySelectorAll('.rl-wb-strip [role=tab]').length`, why: "remember the draft's actual tab identity" },
       { do: "click", css: ["button[title='Plan this (⌘⇧⏎)']"], why: "launch the drafted brief through the real App callback" },
@@ -23,6 +23,7 @@ export function chainDrives(drafter, selectPlan) {
       { do: "eval", expr: `window.__qaOriginTab=document.querySelector('${active}').dataset.wbTab`, why: "remember the first plan tab" },
       { do: "eval", expr: `(() => { const row=[...document.querySelectorAll('.rl-sb .rl-session-row')].find(r=>r.textContent.includes('Din backend: Hono + Fly')); const target=document.querySelector('${active} [data-pane-kind=plan]'); if(!row||!target) throw Error('missing plan drag endpoint'); const dataTransfer=new DataTransfer(); row.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer})); const r=target.getBoundingClientRect(); const init={bubbles:true,cancelable:true,dataTransfer,clientX:r.right-16,clientY:r.top+r.height/2}; target.dispatchEvent(new DragEvent('dragover',init)); target.dispatchEvent(new DragEvent('drop',init)); row.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer})); })()`, why: "drag the second sidebar plan onto the first pane's right edge using the actual native-drop handlers" },
       { do: "waitFor", expr: `(() => { const body=document.querySelector('${active}'); return body?.dataset.wbTab===window.__qaOriginTab && body.querySelectorAll('[data-pane-kind=plan]').length===2 && !!body.querySelector('.rl-split-divider') && body.textContent.includes('Din roadmap: next steps') && body.textContent.includes('Din backend: Hono + Fly'); })()`, timeout: 10000, why: "both distinct plans occupy a generic split in the original tab" },
+      { do: "waitFor", expr: controlsSeated(true), timeout: 5000, why: "the outline and the zoom pill sit over the focused plan's text" },
     ],
   };
 }

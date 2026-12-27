@@ -900,6 +900,9 @@ export function reduce(state: WorkbenchState, action: WorkbenchAction): Workbenc
     if (docked && previous?.activeTabId && current?.tabs[previous.activeTabId]) next = { ...next, activeKey: state.activeKey, sets: { ...next.sets, [state.activeKey]: { ...current, activeTabId: previous.activeTabId } } };
     if (wall && docked) next = { ...next, drawer: { open: true, maximized: next.drawer?.maximized ?? false, height: next.drawer?.height ?? 280, paneId: wall.id, scope: drawerScope(next) } };
   }
+  // The launch's last tab went to the drawer and left Home on screen: the
+  // drawer it opened is Home's now.
+  if (action.type === "demoteAgent" && next !== state && next.drawer?.open) next = { ...next, drawer: { ...next.drawer, scope: drawerScope(next) } };
   if (action.type === "openSurface" && action.kind === "terminals") {
     next = { ...next, drawer: { open: true, height: next.drawer?.height ?? 280, maximized: next.drawer?.maximized ?? false, scope: drawerScope(next) } };
   }
@@ -1143,6 +1146,14 @@ function reduceAction(state: WorkbenchState, action: WorkbenchAction): Workbench
       const { from, ...own } = raw;
       const origin = from && from !== key ? state.sets[from] : null;
       if (from && origin) {
+        // Its plan came back from the sidebar meanwhile: that tab, not a twin.
+        const plan = own.panes.length === 1 && own.panes[0].kind === "plan" ? own.panes[0].data.sessionId : null;
+        const open = plan && Object.values(origin.panes).find((pane) => pane.kind === "plan" && pane.data.sessionId === plan);
+        const holder = open && tabHolding(origin, open.id);
+        if (holder) {
+          const sets = { ...state.sets, [key]: { ...set, closed: set.closed.slice(0, -1) }, [from]: { ...origin, activeTabId: holder.id } };
+          return { ...state, activeKey: from, mru: mruFront(state.mru, from), sets };
+        }
         const sets = { ...state.sets, [key]: { ...set, closed: set.closed.slice(0, -1) }, [from]: { ...origin, closed: closedPush(origin.closed, own) } };
         return reduceAction({ ...state, activeKey: from, mru: mruFront(state.mru, from), sets }, { type: "reopenClosed", key: from });
       }

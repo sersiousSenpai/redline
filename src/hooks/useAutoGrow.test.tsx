@@ -30,3 +30,23 @@ it("holds the box around it while it shrinks to be measured, so the thread above
   expect(box.style.minHeight).toBe("");
   await act(async () => root.unmount()); host.remove();
 });
+it("measures again when its width changes: a box mounted in a column still opening is not left tall", async () => {
+  let resized = () => {};
+  const real = globalThis.ResizeObserver;
+  globalThis.ResizeObserver = class { constructor(cb: () => void) { resized = cb; } observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  let width = 4;
+  const proto = HTMLTextAreaElement.prototype;
+  Object.defineProperty(proto, "offsetWidth", { configurable: true, get: () => width });
+  Object.defineProperty(proto, "scrollHeight", { configurable: true, get: () => (width < 100 ? 420 : 22) });
+  function Test() { const ref = useAutoGrow(""); return <textarea ref={ref} value="" readOnly />; }
+  await act(async () => root.render(<Test />));
+  const field = host.querySelector("textarea")!;
+  expect(field.style.height).toBe("420px");
+  width = 300; resized();
+  expect(field.style.height).toBe("22px");
+  await act(async () => root.unmount()); host.remove();
+  delete (proto as unknown as Record<string, unknown>).offsetWidth; delete (proto as unknown as Record<string, unknown>).scrollHeight;
+  globalThis.ResizeObserver = real;
+});

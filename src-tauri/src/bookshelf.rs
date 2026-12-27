@@ -390,6 +390,7 @@ pub fn bookshelf_delete_folder(
         .map_err(|e| e.to_string())?;
     for draft_id in deleted {
         remove_source_dir(&app, &draft_id);
+        crate::fsbrowse::delete_attachments(&app, &crate::fork::draft_attachment_owner(&draft_id));
     }
     Ok(())
 }

@@ -1,7 +1,6 @@
 .rb-workspace { display:flex; flex:1 1 0%; flex-direction:column; position:relative; min-width:0; min-height:0; height:100%; overflow:hidden; background:var(--color-paper); color:var(--color-ink); }
 .rb-chrome { flex:none; min-width:0; background:var(--color-paper); border-bottom:1px solid var(--color-rule); }
-.rb-tabs { display:flex; flex:0 1 auto; min-width:0; height:100%; gap:3px; overflow-x:auto; }
-.rb-tab { display:flex; align-items:center; gap:8px; flex:0 1 200px; min-width:110px; max-width:224px; border-radius:7px 7px 0 0; padding:0 9px; color:var(--color-ink-muted); border:1px solid transparent; border-bottom:0; cursor:default; user-select:none; touch-action:none; font-size:12px; transform:translateX(var(--tab-drag-x,0px)); }
+.rb-tab { display:flex; align-items:center; gap:8px; color:var(--color-ink-muted); cursor:default; user-select:none; touch-action:none; font-size:12px; }
 .rb-tabs-dragging .rb-tab:not([data-dragging]) { transition:transform 140ms cubic-bezier(.2,.8,.2,1); }
 @media(prefers-reduced-motion:reduce) { .rb-tabs-dragging .rb-tab { transition:none; } }
 .rb-tab[aria-selected="true"] { background:var(--color-paper); border-color:var(--color-rule); color:var(--color-ink); }
@@ -49,6 +48,8 @@
 .rb-menu-icon { display:flex; flex:none; color:var(--color-ink-muted); }
 .rb-menu-label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .rb-menu-item kbd { flex:none; font:inherit; font-size:11px; color:var(--color-ink-muted); }
+.rb-menu-heading { padding:6px 10px 4px; color:var(--color-ink-muted); font-size:11px; }
+.rb-menu-item[aria-expanded="false"] .rb-menu-icon { transform:rotate(-90deg); }
 .rb-menu-rule { height:1px; margin:5px 7px; background:var(--color-rule); }
 .rb-dialog-cover { position:fixed; inset:0; z-index:66; display:flex; align-items:center; justify-content:center; padding:48px 24px; background:var(--color-overlay); color:var(--color-ink); }
 .rb-dialog { display:flex; flex-direction:column; max-width:100%; max-height:calc(100dvh - 96px); min-height:0; overflow:hidden; border:1px solid var(--color-rule); border-radius:10px; background:var(--color-bg-elevated); box-shadow:0 18px 60px #0005; outline:none; }
@@ -89,7 +90,8 @@
 .rb-provider-seg { display:flex; margin:2px 7px 6px; border:1px solid var(--color-rule); border-radius:6px; overflow:hidden; }
 .rb-provider-seg button { flex:1; padding:5px 8px; border:0; background:transparent; color:var(--color-ink-muted); font:inherit; font-size:12px; cursor:pointer; }
 .rb-provider-seg button+button { border-left:1px solid var(--color-rule); }
-.rb-provider-seg button[aria-checked="true"] { background:var(--color-anchor-bg); color:var(--color-ink); font-weight:600; }
+.rb-setting .rb-provider-seg { flex:none; margin:0; }
+.rb-provider-seg button:is([aria-checked="true"],[aria-pressed="true"]) { background:var(--color-anchor-bg); color:var(--color-ink); font-weight:600; }
 .rb-provider-seg button:disabled { opacity:.45; cursor:default; }
 /* Inside: the segment's `overflow:hidden` would clip an outset ring. */
 .rb-provider-seg button:focus-visible { outline:2px solid var(--color-info); outline-offset:-2px; }
@@ -170,6 +172,7 @@
    the shared Spinner in the icon's corner; a suspended page is muted. */
 .rb-tab-status { position:absolute; top:2px; right:2px; color:var(--color-info); background:var(--color-canvas,var(--color-bg)); border-radius:50%; }
 .rb-tab-rail:not([data-collapsed]) .rb-tab-status { position:static; flex:none; background:none; }
+.rb-tab-rail:not([data-collapsed]) .rb-needs-dot { background:var(--color-warning); }
 .rb-tab[data-status="suspended"] > img, .rb-tab[data-status="suspended"] > svg { opacity:.45; }
 .rb-rail-foot { flex:none; display:flex; justify-content:center; padding:4px 6px 6px; }
 .rb-tab-rail:not([data-collapsed]) .rb-rail-foot { justify-content:flex-start; }
@@ -205,3 +208,37 @@
 .rb-agent-status .rb-agent-status-note { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; color:var(--color-ink-quiet); }
 .rb-agent-status button { flex:none; padding:0; border:0; background:none; color:var(--color-info-text); font:inherit; cursor:pointer; }
 .rb-owner-title { cursor: default; }
+
+/* Tabs on top: the same tabs laid across the pane, above the address bar.
+   The selected one is the address bar's paper and covers the line between
+   them, which is the row's own background so nothing here clips it. */
+.rb-workspace[data-tabs="top"] { flex-direction:column; }
+/* The pane's grip hangs from the address bar, now a row lower. */
+.rl-wb-pane:has(.rb-workspace[data-tabs="top"])>.rl-pane-grip { top:68px; }
+.rb-tab-strip { display:flex; align-items:center; gap:4px; flex:none; height:36px; min-width:0; box-sizing:border-box; padding:0 6px; background:var(--color-canvas,var(--color-bg-elevated)); box-shadow:inset 0 -1px var(--color-rule); user-select:none; }
+.rb-tab-strip>.rb-icon-button { align-self:flex-end; margin-bottom:2px; }
+.rb-tab-strip>:last-child { margin-left:auto; }
+.rb-tab-strip .rb-tabs { position:relative; display:flex; align-items:flex-end; flex:0 1 auto; min-width:0; height:100%; gap:2px; overflow-x:auto; overflow-y:hidden; }
+.rb-tab-strip .rb-tabs { --before:0px; --after:0px; mask-image:linear-gradient(90deg,#0000,#000 var(--before),#000 calc(100% - var(--after)),#0000); }
+.rb-tab-strip .rb-tabs[data-more-before] { --before:min(24px,8%); }
+.rb-tab-strip .rb-tabs[data-more-after] { --after:min(24px,8%); }
+.rb-tab-strip section { display:contents; }
+.rb-tab-strip .rb-tab { position:relative; gap:6px; flex:0 1 auto; width:var(--rb-tab-w,200px); min-width:120px; height:30px; box-sizing:border-box; padding:0 5px 0 9px; border:1px solid transparent; border-bottom:0; border-radius:8px 8px 0 0; container-type:inline-size; transform:translateX(var(--tab-drag-x,0px)); }
+.rb-tab-strip .rb-tab[aria-selected=true] { border-color:var(--color-rule); }
+.rb-tab-strip :focus-visible { outline-offset:-2px; }
+/* A hairline between two tabs at rest. */
+.rb-tab-strip .rb-tab[aria-selected=false]:not(:hover,:last-child,:has(+ :is(:hover,[aria-selected=true])))::after { content:""; position:absolute; right:-2px; width:1px; height:14px; background:var(--color-rule); }
+/* The speaker leads the title, so a ✕ appearing never slides under it. */
+.rb-tab-strip :is(.rb-tab-title,.rb-tile-badge,.rb-tab-close) { order:1; }
+.rb-tab-strip .rb-tab-sound,.rb-tab-strip .rb-tab-close { width:18px; height:18px; }
+.rb-tab-strip .rb-tab-sound { margin:0 -2px; }
+@container (max-width:150px) { [aria-selected=false]:not(:hover,:focus-within)>.rb-tab-close { display:none; } }
+/* A page loading shows it where its icon goes; the agent's work is a mark
+   of its own beside the icon. */
+.rb-tab-strip .rl-spinner.rb-tab-status { position:static; flex:none; background:none; }
+.rb-tab-strip .rb-tab[data-status=working]:not([data-agent-acting])>:is(img,svg) { display:none; }
+.rb-tab-strip .rb-tab:not([data-agent-acting])>.rl-spinner { margin:0 3px; }
+.rb-tab-strip .rb-needs-dot { position:absolute; left:20px; top:7px; }
+.rb-tab-strip .rb-rail-rule { width:2px; height:16px; margin:7px 4px; border-radius:1px; background:var(--color-rule-strong); }
+.rb-tab-strip .rb-group-title { flex:none; width:auto; height:24px; margin-bottom:3px; padding:0 8px 0 5px; border:1px solid var(--color-rule); border-radius:12px; white-space:nowrap; }
+.rb-tab-strip .rb-group-title:hover { background:var(--color-fill-2,var(--color-anchor-bg)); color:var(--color-ink); }

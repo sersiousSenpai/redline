@@ -1,6 +1,5 @@
 import { useEffect } from "react";
 import { createRoot } from "react-dom/client";
-import { TerminalShelf, type ShelfChip } from "../../src/components/TerminalShelf";
 import { TerminalTileHeader, type TerminalIdentity } from "../../src/components/TerminalTileHeader";
 import type { TileActions } from "../../src/components/TerminalTileMenu";
 import type { TermState } from "../../src/lib/termState";
@@ -10,8 +9,7 @@ import "../../src/styles.css";
 
 // One wall in every state the plan names: a blocked agent (amber, pulsing,
 // framed), a finished turn (blue), a working agent (spinner), a dev server
-// (green, port), a held plan (intercept red) and a pinned idle shell — over a
-// shelf holding the same states, and the footer's "need you" chip.
+// (green, port), a held plan (intercept red) and a pinned idle shell.
 const noop = () => {};
 const actions: TileActions = {
   onPick: noop, onCloseTerminal: noop, onNewHere: noop, onNewHome: noop, onNewRepo: noop,
@@ -29,13 +27,6 @@ const tiles: Tile[] = [
   { id: "e", label: "redline 3", state: "held", text: "Terminal wall: state-aware tiles", held: true },
   { id: "f", label: "zsh 1", state: "idle", text: null, pinned: true },
 ];
-const chips: ShelfChip[] = [
-  { id: "s1", label: "api 1", state: "needs-you", text: "Claude needs your permission", port: null, fresh: false },
-  { id: "s2", label: "docs 1", state: "your-turn", text: "Done — the README now covers the shelf.", port: null, fresh: false },
-  { id: "s3", label: "redline 4", state: "running", text: "cargo test", port: null, fresh: false },
-  { id: "s4", label: "web 2", state: "serving", text: null, port: 3000, fresh: true },
-  { id: "s5", label: "zsh 2", state: "exited", text: null, port: null, fresh: false },
-];
 
 function Fixture() {
   useEffect(() => {
@@ -46,7 +37,6 @@ function Fixture() {
   return (
     <div style={{ height: "100vh", display: "flex", flexDirection: "column", background: "var(--color-paper)" }}>
       <div className="rl-qa-dock" style={{ height: 420, display: "flex", flexDirection: "column", borderTop: "1px solid var(--color-rule)" }}>
-        <TerminalShelf chips={chips} onPlace={noop} onDragStart={noop} />
         <div style={{ position: "relative", flex: 1 }}>
           {tiles.map((t, i) => (
             <div key={t.id} className="rl-tile-wrap" data-term-state={t.state} data-qa-tile={t.id}

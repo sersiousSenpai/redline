@@ -2230,10 +2230,10 @@ impl SessionStore {
         ids
     }
 
-    /// Roll back a failed `submit_review`: restore the listed comments from
-    /// Submitted back to Draft so the reviewer can re-run the plan and resubmit.
-    /// (A reopened-then-submitted comment also returns to Draft — its content is
-    /// preserved and it stays editable, which is all the rollback needs.)
+    /// Roll back a failed `submit_review`: restore the listed comments to what
+    /// they were, so the reviewer can re-run the plan and resubmit. One with an
+    /// answer was Reopened: as a Draft, the next Send would leave out that it
+    /// was, and the answer it turned down.
     pub fn unmark_submitted(&self, session_id: &str, ids: &[String]) {
         let (mut map, _turn) = self.lock_to_write();
         let Some(session) = map.get_mut(session_id) else {
@@ -2242,7 +2242,7 @@ impl SessionStore {
         for revision in session.revisions.iter_mut() {
             for comment in revision.comments.iter_mut() {
                 if matches!(comment.status, CommentStatus::Submitted) && ids.contains(&comment.id) {
-                    comment.status = CommentStatus::Draft;
+                    comment.status = if comment.resolution.is_some() { CommentStatus::Reopened } else { CommentStatus::Draft };
                     if let Err(e) = self.db.update_comment(session_id, comment) {
                         tracing::error!(error = %e, "failed to persist submit rollback");
                     }
