@@ -35,7 +35,7 @@ Browse several pages together, discuss one page or the whole workspace, and pin 
 3. **Ask or Revise.** Ask requests answers without changing the plan; Revise sends the markup into the next revision.
 4. **Resolve and approve.** Accept resolutions or reopen them with a follow-up. Continue into implementation when the plan is ready.
 
-The **discussion sidecar** keeps questions, feedback, and agent responses beside the plan. **Action items** collect resolutions waiting for Accept or Reopen; a follow-up discussion can become a plan change. The **terminal drawer** stays in view while a plan is intercepted, with a red status strip on the terminal that is waiting for your review.
+The **discussion sidecar** keeps questions, feedback, and agent responses beside the plan. Each version starts with one line for the comments it answered, which opens in place; sending changes or approving accepts every answer you didn't reopen. A follow-up discussion can become a plan change. The **terminal drawer** stays in view while a plan is intercepted, with a red status strip on the terminal that is waiting for your review.
 
 Voice adds dictation, a plan discussion agent, and read-aloud. PTY terminals and the file explorer keep the repository within reach.
 

@@ -15,8 +15,6 @@
 //! - **Plan modified during Ask**: Claude revised when only asked.
 //! - **Resolution block issue**: the revision's resolutions didn't parse or
 //!   didn't match the comments sent.
-//! - **Comments live on an earlier version** (the clean slate): the pointer
-//!   to them.
 //!
 //! Each is ONE 28 px strip on the redlining amber (the mode tokens, so every
 //! theme holds its contrast): a status mark in the one vocabulary (the amber
@@ -76,17 +74,13 @@ export interface PlanNoticesProps {
     /** Stop the automatic resume (the reviewer is taking over). */
     onStopAuto?: () => void;
   } | null;
-  /** The latest version is a clean slate and these comments live on an
-   *  earlier one: its number, or null. */
-  prior: number | null;
-  onViewPrior: (version: number) => void;
   /** Show the session's terminal (the restore runs in it), when it has one. */
   onShowTerminal: (() => void) | null;
 }
 
 /** Whether there is anything to show — the stage draws no empty strip. */
 export function hasNotices(p: PlanNoticesProps): boolean {
-  return p.askModeViolation || !!p.warning || !!p.detached || p.prior !== null;
+  return p.askModeViolation || !!p.warning || !!p.detached;
 }
 
 export function PlanNotices(p: PlanNoticesProps) {
@@ -118,13 +112,6 @@ export function PlanNotices(p: PlanNoticesProps) {
           ].filter(Boolean).join("\n")}
           onDismiss={p.onDismissWarning}
         />
-      )}
-      {p.prior !== null && (
-        <Notice quiet title={`Comments and resolutions from v${p.prior} live on that version.`}>
-          <button type="button" className="rl-plan-notice-btn" onClick={() => p.onViewPrior(p.prior!)}>
-            Review them
-          </button>
-        </Notice>
       )}
     </div>
   );

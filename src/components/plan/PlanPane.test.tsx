@@ -8,7 +8,7 @@ import type { ReviewSession } from "../../types";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: () => Promise.resolve(() => {}) }));
-import PlanPane, { priorWithComments, type PlanPaneProps } from "./PlanPane";
+import PlanPane, { type PlanPaneProps } from "./PlanPane";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root, host: HTMLDivElement;
@@ -28,7 +28,6 @@ function props(over: Partial<PlanPaneProps> = {}): PlanPaneProps {
     sessionId: "s1",
     session,
     latestVersion: 2,
-    comments: [],
     viewing: null,
     contents: { open: false, onToggle: vi.fn() },
     footer: {
@@ -51,7 +50,6 @@ function props(over: Partial<PlanPaneProps> = {}): PlanPaneProps {
       warning: null,
       onDismissWarning: vi.fn(),
       detached: null,
-      onViewPrior: vi.fn(),
     },
     planMenu: { onExport: vi.fn(), onExportDocx: vi.fn(), onSaveObsidian: vi.fn(), onShare: vi.fn(), onInvite: null, onMove: vi.fn() },
     onShowTerminal: vi.fn(),
@@ -88,11 +86,17 @@ describe("PlanPane", () => {
     expect(foot.textContent).toContain("Send marks to Claude");
   });
 
-  it("points at the earlier version that holds last round's comments, as a notice", async () => {
-    await render(props());
-    expect(q(".rl-plan-notice, [data-plan-notices]")?.textContent ?? host.textContent).toContain("v1");
-    expect(priorWithComments(session, 2)).toBe(1);
-    expect(priorWithComments(session, 1)).toBe(null);
+  it("reads its tally off the session: marks from an earlier version, and answers an approval would accept", async () => {
+    const withV1 = (comments: object[]) => ({ ...session, revisions: [{ ...session.revisions[0], comments }, session.revisions[1]] }) as unknown as ReviewSession;
+    const answered = (id: string) => ({ id, type: "feedback", status: "resolved", body: "x", resolution: { body: "Done.", appearedInVersion: 2, acceptedAt: null } });
+    await render(props({ session: withV1([answered("c1"), answered("c2")]) }));
+    expect(q(".rl-plan-foot-status")!.textContent).toBe("Claude answered 2 comments. Approving accepts them.");
+    expect(q(".rl-plan-notices")).toBeNull();
+    await render(props({ session: withV1([answered("c1"), { id: "c2", type: "feedback", status: "reopened", body: "x" }]) }));
+    expect(q(".rl-plan-foot-status")!.textContent).toContain("1 mark to send · 1 feedback");
+    // The same on v1: a Send carries it whichever version is on screen.
+    await render(props({ session: withV1([answered("c1"), { id: "c2", type: "feedback", status: "reopened", body: "x" }]), viewing: { viewing: 1, latest: 2, onGoToLatest: vi.fn() } }));
+    expect(q(".rl-plan-foot-status")!.textContent).toContain("1 mark to send · 1 feedback");
   });
 
   it("the version pill shows while an older version is on screen, and Go to latest is its one action", async () => {

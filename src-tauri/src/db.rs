@@ -777,7 +777,7 @@ impl Database {
     /// Bump it and add a step to `MIGRATIONS` in the same diff; never edit a
     /// step that has shipped. Higher stamps are verified without migrations
     /// or restamping; only an unusable forward schema is refused.
-    const SCHEMA_VERSION: i64 = 10;
+    const SCHEMA_VERSION: i64 = 11;
 
     /// The schema version this build writes, for callers outside `db`.
     ///
@@ -802,6 +802,7 @@ impl Database {
             (8, Self::migrate_v8),
             (9, Self::migrate_v9),
             (10, Self::migrate_v10),
+            (11, Self::migrate_v11),
         ];
 
     /// Bring the database to `SCHEMA_VERSION`, or return an error.
@@ -827,7 +828,7 @@ impl Database {
         let current: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
 
         if current == Self::SCHEMA_VERSION {
-            Self::migrate_v10(conn)?;
+            Self::migrate_v11(conn)?;
             // Another migration lineage has used this same integer before.
             // Never let a matching stamp hide missing history-read columns.
             Self::verify_schema(conn)?;
@@ -854,7 +855,7 @@ impl Database {
             // and carry on. Only a forward stamp whose schema is genuinely
             // missing something we need is refused.
             //
-            // Except what v5–v9 add, which is applied first: nullable columns
+            // Except what v5–v11 add, which is applied first: nullable columns
             // and new tables this build owns, all idempotent. A foreign
             // lineage has never heard of them, and refusing over them would
             // brick a database that is otherwise perfectly usable.
@@ -862,7 +863,7 @@ impl Database {
             Self::migrate_v6(conn)?;
             Self::migrate_v8(conn)?;
             Self::migrate_v9(conn)?;
-            Self::migrate_v10(conn)?;
+            Self::migrate_v11(conn)?;
             Self::verify_schema(conn).map_err(|_| {
                 rusqlite::Error::SqliteFailure(
                     rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_ERROR),
@@ -979,7 +980,7 @@ impl Database {
             ),
         ];
         // Columns later steps add, keyed by the version that adds them.
-        const REQUIRED_SINCE: &[(i64, &str, &[&str])] = &[(5, "comments", &["research"]), (6, "companion_sessions", &["project_path"]), (6, "companion_messages", &["meta"]), (6, "change_narrations", &["repo", "fingerprint", "story", "created_at"]), (6, "commit_narrations", &["repo", "sha", "story", "created_at"]), (6, "git_workspaces", &["id", "repo", "path", "branch", "title", "base_sha", "created_at", "state"]), (7, "thread_messages", &["mode"]), (8, "browse_threads", &["backend", "model", "effort", "codex_thread_id", "codex_usage"]), (8, "browse_messages", &["backend"]), (9, "browse_messages", &["target_browse_id"]), (10, "sessions", &["archived_at", "title_override"]), (10, "companion_sessions", &["archived_at"])];
+        const REQUIRED_SINCE: &[(i64, &str, &[&str])] = &[(5, "comments", &["research"]), (6, "companion_sessions", &["project_path"]), (6, "companion_messages", &["meta"]), (6, "change_narrations", &["repo", "fingerprint", "story", "created_at"]), (6, "commit_narrations", &["repo", "sha", "story", "created_at"]), (6, "git_workspaces", &["id", "repo", "path", "branch", "title", "base_sha", "created_at", "state"]), (7, "thread_messages", &["mode"]), (8, "browse_threads", &["backend", "model", "effort", "codex_thread_id", "codex_usage"]), (8, "browse_messages", &["backend"]), (9, "browse_messages", &["target_browse_id"]), (10, "sessions", &["archived_at", "title_override"]), (10, "companion_sessions", &["archived_at"]), (11, "comments", &["resolution_in_place"])];
         let later = REQUIRED_SINCE
             .iter()
             .filter(|(since, ..)| *since <= version)
@@ -1222,6 +1223,22 @@ impl Database {
                     conn.execute(&format!("ALTER TABLE {table} ADD COLUMN {name} {kind}"), [])?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// v10 → v11: `comments.resolution_in_place`, set on an answer that came
+    /// back without a new version (a round of questions). 0 on every earlier
+    /// row, which reads as "came with a version", as before. Idempotent, so it
+    /// is also safe on the forward-stamp path. v10 runs again first: a v10
+    /// stamp can be on a partial v10, which its own stamp used to repair.
+    fn migrate_v11(conn: &Connection) -> rusqlite::Result<()> {
+        Self::migrate_v10(conn)?;
+        let mut stmt = conn.prepare("PRAGMA table_info(comments)")?;
+        let columns = stmt.query_map([], |r| r.get::<_, String>(1))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        // No table at all is a foreign schema; `verify_schema` names it.
+        if !columns.is_empty() && !columns.iter().any(|name| name == "resolution_in_place") {
+            conn.execute("ALTER TABLE comments ADD COLUMN resolution_in_place INTEGER NOT NULL DEFAULT 0", [])?;
         }
         Ok(())
     }
@@ -5164,7 +5181,8 @@ impl Database {
     /// answered; `withdrawn` is gone.
     ///
     /// This deliberately does NOT key off `resolution_accepted_at`. That column
-    /// is written only by an explicit reviewer Accept (`accept_resolution`), so
+    /// is written only when a reviewer accepts (`accept_resolution`, or with the
+    /// round they send or the plan they approve), and long wasn't, so
     /// counting `IS NULL` scored every answered-but-never-formally-accepted
     /// comment as friction — which is most of them, and it drowned every
     /// downstream ranking (Librarian, Shipwright, `build_digest`) in noise.
@@ -5312,8 +5330,9 @@ impl Database {
                 sel_char_start, sel_char_end, sel_quoted_text,
                 sel_sub_block_id, reopen_note, reopen_history, actionable,
                 author, agent_state, reviewer,
-                external_created_at, share_request_id, attachments, research
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
+                external_created_at, share_request_id, attachments, research,
+                resolution_in_place
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)",
             params![
                 comment.id,
                 session_id,
@@ -5345,6 +5364,7 @@ impl Database {
                 comment.share_request_id,
                 attachments_to_json(&comment.attachments),
                 research_to_json(comment.research.as_ref()),
+                comment.resolution.as_ref().is_some_and(|r| r.in_place),
             ],
         )?;
         Self::touch_session(&tx, session_id, comment.created_at);
@@ -5402,7 +5422,8 @@ impl Database {
                 external_created_at = ?21,
                 share_request_id = ?22,
                 attachments = ?23,
-                research = ?26
+                research = ?26,
+                resolution_in_place = ?27
              WHERE session_id = ?24 AND id = ?25",
             params![
                 comment.scope.map(|s| s.as_str()),
@@ -5431,6 +5452,7 @@ impl Database {
                 session_id,
                 comment.id,
                 research_to_json(comment.research.as_ref()),
+                comment.resolution.as_ref().is_some_and(|r| r.in_place),
             ],
         )?;
         Ok(())
@@ -7607,7 +7629,8 @@ impl Database {
                     sel_char_start, sel_char_end, sel_quoted_text,
                     sel_sub_block_id, reopen_note, reopen_history, actionable,
                     author, agent_state, reviewer,
-                    external_created_at, share_request_id, attachments, research
+                    external_created_at, share_request_id, attachments, research,
+                    resolution_in_place
              FROM comments",
             "ORDER BY session_id, version_number, created_at",
         ))?;
@@ -7637,6 +7660,7 @@ impl Database {
                     body: b,
                     appeared_in_version: v,
                     accepted_at: res_accepted,
+                    in_place: row.get(30)?,
                 }),
                 _ => None,
             };

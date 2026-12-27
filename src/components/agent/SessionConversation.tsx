@@ -160,7 +160,8 @@ export interface SessionConversationProps {
     kind: "chat" | "plan" | "redline" | "build";
     /** Claude is waiting on this plan's review. */
     held: boolean;
-    /** Claude's answers waiting on your accept or reopen. */
+    /** What waits on you in its review: answers to accept or reopen, and
+     *  suggested edits to keep or reject. */
     toReview: number;
     /** A run's own count, when there is one: "step 3 of 11". */
     step?: string | null;

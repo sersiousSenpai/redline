@@ -27,8 +27,6 @@ const none: PlanNoticesProps = {
   warning: null,
   onDismissWarning: vi.fn(),
   detached: null,
-  prior: null,
-  onViewPrior: vi.fn(),
   onShowTerminal: null,
 };
 const detached = (over: Partial<NonNullable<PlanNoticesProps["detached"]>> = {}): NonNullable<PlanNoticesProps["detached"]> => ({
@@ -114,8 +112,8 @@ describe("PlanNotices: classic's plan-pane notices in flow", () => {
     expect(d.onRestore).toHaveBeenCalledTimes(1);
   });
 
-  it("the ask-mode and resolution notices dismiss; the clean slate points at its version", async () => {
-    const p = { ...none, askModeViolation: true, warning: { parseError: "bad json", unmatchedIds: ["c-9"], unresolvedSubmittedIds: [] }, prior: 2 };
+  it("the ask-mode and resolution notices dismiss", async () => {
+    const p = { ...none, askModeViolation: true, warning: { parseError: "bad json", unmatchedIds: ["c-9"], unresolvedSubmittedIds: [] } };
     await render(p);
     expect(host.textContent).toContain("Plan modified during Ask");
     expect(host.textContent).toContain("could not be parsed: bad json");
@@ -123,28 +121,35 @@ describe("PlanNotices: classic's plan-pane notices in flow", () => {
     expect(host.textContent).toContain("unknown comments: c-9");
     await press("Dismiss: Plan modified during Ask");
     await press("Dismiss: Resolution block issue");
-    await press("Review them");
     expect(p.onDismissAskMode).toHaveBeenCalled();
     expect(p.onDismissWarning).toHaveBeenCalled();
-    expect(p.onViewPrior).toHaveBeenCalledWith(2);
   });
 });
 
 describe("footerTally: what classic's footer read off the comments", () => {
   const c = (id: string, over: Partial<Comment>): Comment => ({ id, type: "feedback", anchorId: "A", body: "x", createdAt: 1, status: "draft", ...over });
+  const tally = (listed: Comment[], waiting = false, answered: Comment[] = []) => {
+    const placed = (rows: Comment[]) => rows.map((comment) => ({ comment, version: 1 }));
+    return footerTally({ listed: placed(listed), answered: placed(answered) }, waiting);
+  };
   it("counts what the next Send carries, by kind", () => {
-    const t = footerTally([c("1", {}), c("2", { type: "question" }), c("3", { type: "edit" }), c("4", { status: "accepted" })], false);
+    const t = tally([c("1", {}), c("2", { type: "question" }), c("3", { type: "edit" }), c("4", { status: "accepted" })]);
     expect(t).toMatchObject({ marks: 3, askOnly: false, tally: "3 marks to send · 1 edit · 1 feedback · 1 question", allHandled: false });
   });
   it("a batch of plain questions only asks", () => {
-    expect(footerTally([c("1", { type: "question" }), c("2", { type: "question" })], false)).toMatchObject({ askOnly: true, tally: "2 marks to send · 2 questions" });
-    expect(footerTally([c("1", { type: "question", actionable: true })], false).askOnly).toBe(false);
+    expect(tally([c("1", { type: "question" }), c("2", { type: "question" })])).toMatchObject({ askOnly: true, tally: "2 marks to send · 2 questions" });
+    expect(tally([c("1", { type: "question", actionable: true })]).askOnly).toBe(false);
   });
   it("every resolution handled: nothing pending or awaiting a verdict, something settled, nothing in flight", () => {
-    expect(footerTally([c("1", { status: "accepted" })], false).allHandled).toBe(true);
-    expect(footerTally([c("1", { status: "accepted" }), c("2", { status: "resolved" })], false).allHandled).toBe(false);
-    expect(footerTally([c("1", { status: "accepted" })], true).allHandled).toBe(false);
-    expect(footerTally([], false).allHandled).toBe(false);
+    expect(tally([c("1", { status: "accepted" })]).allHandled).toBe(true);
+    expect(tally([c("1", { status: "accepted" }), c("2", { status: "resolved" })]).allHandled).toBe(false);
+    expect(tally([c("1", { status: "accepted" })], true).allHandled).toBe(false);
+    expect(tally([]).allHandled).toBe(false);
+  });
+  it("answers folded into the version's line don't hold it up: approving accepts them", () => {
+    const answered = [c("1", { status: "resolved" }), c("2", { status: "accepted" })];
+    expect(tally([], false, answered)).toMatchObject({ allHandled: true, toAccept: 1 });
+    expect(tally([c("3", {})], false, answered)).toMatchObject({ allHandled: false, marks: 1 });
   });
 });
 
@@ -199,7 +204,7 @@ describe("PlanNotices: every notice is one 28 px strip (D41)", () => {
     ["failed", { ...none, detached: detached({ failure: "claude exited", auto: { phase: "stopped", attempts: 3 } }) }],
     ["auto, running", { ...none, detached: detached({ restoring: true, status: "…", auto: { phase: "resuming", attempt: 2, of: 3 } }) }],
     ["auto, scheduled", { ...none, detached: detached({ failure: "x", auto: { phase: "scheduled", attempt: 3, of: 3, inSeconds: 30 } }) }],
-    ["ask, warning, prior", { ...none, askModeViolation: true, warning: { parseError: "bad", unmatchedIds: ["c-1"], unresolvedSubmittedIds: ["c-2"] }, prior: 2 }],
+    ["ask, warning", { ...none, askModeViolation: true, warning: { parseError: "bad", unmatchedIds: ["c-1"], unresolvedSubmittedIds: ["c-2"] } }],
   ];
   it.each(states)("%s: a mark, one text element, actions and ×, nothing else", async (_name, p) => {
     await render(p);

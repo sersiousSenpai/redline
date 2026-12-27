@@ -64,10 +64,10 @@ export function ScopedPlan({ sessionId, version, active, body, chrome, onAction 
     deleteComment: bound ? body.deleteComment : async commentId => { await invoke("delete_comment", { sessionId, commentId }); void reload(); },
   };
   const localChrome: Omit<PlanPaneProps, "children"> = bound ? chrome : {
-    ...chrome, sessionId, session, latestVersion: latest?.versionNumber ?? null, comments: thread.flatMap(r => r.comments),
+    ...chrome, sessionId, session, latestVersion: latest?.versionNumber ?? null,
     viewing: historical && selected && latest ? { viewing: selected.versionNumber, latest: latest.versionNumber, receivedAt: selected.receivedAt, onGoToLatest: () => setViewed(null) } : null,
     contents: { open: false, onToggle: null },
-    notices: { askModeViolation: false, onDismissAskMode: () => {}, warning: null, onDismissWarning: () => setError(null), detached: null, onViewPrior: setViewed },
+    notices: { askModeViolation: false, onDismissAskMode: () => {}, warning: null, onDismissWarning: () => setError(null), detached: null },
     footer: { author: session?.backend === "codex" ? "Codex" : "Claude", canApprove: !!session, canSubmit: !!session, waiting: false, waitingAsk: false,
       onSubmit: () => onAction("submit"), onApprove: () => onAction("approve"), onApproveLater: () => onAction("later"),
       approval: session?.status === "approved" ? { version: latest?.versionNumber ?? 1, runState: null, building: false } : null,

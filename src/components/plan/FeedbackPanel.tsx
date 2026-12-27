@@ -5,15 +5,19 @@ import { useAutoGrow } from "../../hooks/useAutoGrow";
 //! The plan's **Feedback** tab (board 5a), beside the plan in split and in
 //! full: the plan's comments read as threads — your note, Claude's reply
 //! behind a rule, then ✓ Accept · Reopen … 💬 Discuss — with human anchors
-//! ("§4 · step 4") in place of the positional ids, in four piles
+//! ("§4 · step 4") in place of the positional ids, in piles
 //! (lib/feedbackThreads `reviewGroups`):
 //!
-//! - **Waiting on you**: Claude's answers to accept or reopen, across the
-//!   current thread's versions (classic's Action Items, as the cards
-//!   themselves), and agents' suggestions;
+//! - **Waiting on you**: Claude's answers to accept or reopen, and agents'
+//!   suggestions;
 //! - **Your marks**, which ride the next Send;
+//! - **Searches**, which don't;
 //! - **With Claude**;
 //! - **Resolved**, collapsed to two lines after the first three.
+//!
+//! Each version starts empty but for one line, "v2 answered 3 comments ·
+//! Review": the comments the version came back with answers to, which open
+//! in place. What is listed and what folds is lib/reviewScope's.
 //!
 //! Three pieces, because the stage owns where they sit:
 //!
@@ -37,6 +41,7 @@ import "./feedback.css";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowUp, Check, ChevronRight, MessageCircle, Mic, RotateCcw } from "lucide-react";
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -58,10 +63,12 @@ import { agentLabelFor } from "../../lib/backendChoice";
 import { useDictationComposer } from "../../lib/dictationComposer";
 import { buildDraftCommentUpdate } from "../../lib/draftCommentUpdate";
 import {
+  answeredRounds,
   commentTarget,
   isSettled,
   isUndecidedSuggestion,
   isVoiceNote,
+  marksElsewhere,
   markType,
   noteText,
   RESOLVED_PREVIEW,
@@ -71,6 +78,8 @@ import {
 } from "../../lib/feedbackThreads";
 import { shortModel } from "../../lib/modelInfo";
 import { researchStatus } from "../../lib/planSearch";
+import { reviewScope } from "../../lib/reviewScope";
+import { computeRevisionDisplay } from "../../lib/revisionVersions";
 import type { Comment, NewCommentRequest, ReviewSession, UpdateCommentRequest } from "../../types";
 
 /** The comment actions a thread offers. By default each is the Tauri command
@@ -109,8 +118,8 @@ export interface FeedbackPanelProps {
   actions?: Partial<FeedbackActions>;
   /** A research comment's "View result →" (App's `viewResearch`). */
   onViewResearch?: (comment: Comment) => void;
-  /** Put another version on screen: a thread from an earlier round, jumped
-   *  to, is read where it was written. */
+  /** Put another version on screen: a thread made on an earlier one can be
+   *  read where it was written ("Made on v1 · Show"). */
   onOpenVersion?: (version: number) => void;
   /** A mark the composer just sent (saved + discuss): its thread starts once.
    *  And a voice note just made: its thread opens once. */
@@ -125,7 +134,8 @@ export interface FeedbackPanelProps {
   renderCard?: (placed: Placed, current: boolean) => ReactNode;
   /** Above the piles: the host's composer, notices and action chips. */
   lead?: ReactNode;
-  /** In place of the panel's own empty line when nothing is marked. */
+  /** In place of the panel's own empty line when nothing is marked, and no
+   *  version answered anything. */
   empty?: ReactNode;
 }
 
@@ -175,9 +185,21 @@ export default function FeedbackPanel({
     () => new Map(session.revisions.map((r) => [r.versionNumber, createAnchorDisplay(r.sections ?? [])])),
     [session.revisions],
   );
-  const groups = useMemo(() => reviewGroups(session, viewingVersion), [session, viewingVersion]);
+  const scope = useMemo(() => reviewScope(session, viewingVersion), [session, viewingVersion]);
+  const groups = useMemo(() => reviewGroups(scope), [scope]);
+  const rounds = useMemo(() => answeredRounds(session, scope.answered), [session, scope]);
+  const versions = useMemo(() => computeRevisionDisplay(session.revisions), [session.revisions]);
+  const versionLabel = (v: number) => versions.get(v)?.displayVersion ?? v;
+  const elsewhere = useMemo(() => marksElsewhere(session, viewingVersion), [session, viewingVersion]);
+  const latest = session.revisions[session.revisions.length - 1]?.versionNumber ?? viewingVersion;
   const settled = groups.settled;
-  const open = [...groups.waiting, ...groups.marks, ...groups.withAgent];
+  const open = [...groups.waiting, ...groups.marks, ...groups.searches, ...groups.withAgent];
+  // The answered line starts folded on every version; what was opened is
+  // remembered against the one it was opened on.
+  const foldKey = `${session.sessionId}@${latest}`;
+  const [fold, setFold] = useState<{ key: string; earlier: boolean } | null>(null);
+  const foldOpen = fold?.key === foldKey;
+  const earlierOpen = foldOpen && fold.earlier;
   // The stage's handlers where it gives them; an absent one keeps the command.
   const act = useMemo<FeedbackActions>(
     () => ({
@@ -188,26 +210,44 @@ export default function FeedbackPanel({
   );
   const [showAll, setShowAll] = useState(false);
   // A highlight clicked in the plan whose thread sits behind "N more
-  // resolved" brings the rest out, so the thread it names is on screen.
+  // resolved", or in the answered line, brings it out, so the thread it names
+  // is on screen.
   useEffect(() => {
     if (!focusedCommentId) return;
     const at = settled.findIndex((p) => p.comment.id === focusedCommentId);
     if (at >= RESOLVED_PREVIEW) setShowAll(true);
-  }, [focusedCommentId, settled]);
+    const round = rounds.findIndex((r) => r.rows.some((p) => p.comment.id === focusedCommentId));
+    if (round >= 0) setFold((f) => ({ key: foldKey, earlier: round > 0 || (f?.key === foldKey && f.earlier) }));
+  }, [focusedCommentId, settled, rounds, foldKey]);
   const listRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!focusedCommentId) return;
+  const reveal = (id: string) => {
     const cards = listRef.current?.querySelectorAll<HTMLElement>("[data-comment-id]") ?? [];
-    [...cards].find((el) => el.dataset.commentId === focusedCommentId)?.scrollIntoView?.({ block: "nearest" });
-  }, [focusedCommentId, showAll]);
+    [...cards].find((el) => el.dataset.commentId === id)?.scrollIntoView?.({ block: "nearest" });
+  };
+  useLayoutEffect(() => {
+    if (focusedCommentId) reveal(focusedCommentId);
+  }, [focusedCommentId, showAll, foldOpen, earlierOpen]);
+  // Reopened from the answered line, a thread is one of your marks again: it
+  // comes into view there, as the one you're on.
+  const folded = useRef({ session: "", ids: new Set<string>() });
+  const [reopened, setReopened] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    const was = folded.current;
+    folded.current = { session: session.sessionId, ids: new Set(scope.answered.map((p) => p.comment.id)) };
+    const back = was.session === session.sessionId ? groups.marks.find((p) => was.ids.has(p.comment.id))?.comment.id : null;
+    if (!back) return;
+    setReopened(back);
+    reveal(back);
+  }, [session.sessionId, scope, groups]);
 
-  // The thread you're on: the one focused from the plan, else the first that
-  // still needs something — the board's one card with the focus rim.
+  // The thread you're on: the one focused from the plan or just reopened,
+  // else the first that still needs something — the board's one card with the
+  // focus rim.
   const current =
-    focusedCommentId && open.some((p) => p.comment.id === focusedCommentId) ? focusedCommentId : open[0]?.comment.id ?? null;
+    [focusedCommentId, reopened].find((id) => id && open.some((p) => p.comment.id === id)) ?? open[0]?.comment.id ?? null;
   const shown = showAll ? settled : settled.slice(0, RESOLVED_PREVIEW);
   const more = settled.length - shown.length;
-  // A thread from an earlier round is read where it was written: that
+  // A thread made on an earlier version, read where it was written: that
   // version comes on screen first, then its comment is found there.
   const jump = useCallback(
     (c: Comment, version: number) => {
@@ -220,6 +260,11 @@ export default function FeedbackPanel({
   const card = (p: Placed, isCurrent: boolean) => renderCard ? (
     <div key={p.comment.id} data-comment-id={p.comment.id} className="rl-fb-hosted" data-current={isCurrent ? "" : undefined}>
       {renderCard(p, isCurrent)}
+      {onOpenVersion && versionLabel(p.version) !== versionLabel(viewingVersion) && (
+        <button type="button" className="rl-fb-more" onClick={() => jump(p.comment, p.version)}>
+          Made on v{versionLabel(p.version)} · Show
+        </button>
+      )}
     </div>
   ) : (
     <FeedbackCard
@@ -252,18 +297,64 @@ export default function FeedbackPanel({
         {rows.map((p) => card(p, p.comment.id === current))}
       </section>
     );
+  const [newest, ...earlier] = rounds;
+  const earlierCount = earlier.reduce((n, r) => n + r.rows.length, 0);
 
   return (
     <div className="rl-fb-panel" data-feedback-panel>
       <div ref={listRef} className="rl-fb-list rl-thin-scroll-y">
         {lead}
-        {open.length === 0 && settled.length === 0 && (empty !== undefined ? empty : (
+        {newest && (
+          <section className="rl-fb-pile" aria-label="Answered">
+            <button
+              type="button"
+              className="rl-fb-answered"
+              aria-expanded={foldOpen}
+              onClick={() => setFold(foldOpen ? null : { key: foldKey, earlier: false })}
+            >
+              v{newest.version} answered {newest.rows.length} comment{newest.rows.length === 1 ? "" : "s"} · <b>{foldOpen ? "Hide" : "Review"}</b>
+            </button>
+            {foldOpen && (
+              <>
+                {session.status === "in_review" && scope.answered.some((p) => p.comment.status === "resolved") && (
+                  <p className="rl-fb-hint">Sending changes or approving accepts these. Reopen any that still need work.</p>
+                )}
+                {newest.rows.map((p) => card(p, false))}
+                {earlierCount > 0 && (
+                  <button type="button" className="rl-fb-more" aria-expanded={earlierOpen} onClick={() => setFold({ key: foldKey, earlier: !earlierOpen })}>
+                    {earlierOpen ? "Hide earlier answers" : `${earlierCount} answered earlier`}
+                  </button>
+                )}
+                {earlierOpen && earlier.map((r) => (
+                  <Fragment key={r.version}>
+                    <h3 className="rl-fb-pile-label">
+                      Answered in v{r.version} <span>{r.rows.length}</span>
+                    </h3>
+                    {r.rows.map((p) => card(p, false))}
+                  </Fragment>
+                ))}
+              </>
+            )}
+          </section>
+        )}
+        {elsewhere > 0 && (
+          <button type="button" className="rl-fb-more" disabled={!onOpenVersion} onClick={() => onOpenVersion?.(latest)}>
+            {elsewhere} more mark{elsewhere === 1 ? "" : "s"} ride{elsewhere === 1 ? "s" : ""} your next Send · Show
+          </button>
+        )}
+        {!newest && open.length === 0 && settled.length === 0 && (empty !== undefined ? empty : (
           <p className="rl-fb-empty">
             Nothing marked yet. Select text in the plan to mark it (an edit, feedback, or a question), or type feedback below.
           </p>
         ))}
-        {pile("Waiting on you", `Accept ${agent}'s answer, or reopen it`, groups.waiting)}
+        {pile(
+          "Waiting on you",
+          // An undecided suggestion goes with the next Send, as a draft edit does.
+          groups.waiting.some((p) => isUndecidedSuggestion(p.comment)) ? "Edits ride your next Send" : `Accept ${agent}'s answer, or reopen it`,
+          groups.waiting,
+        )}
         {pile("Your marks", "Ride your next Send", groups.marks)}
+        {pile("Searches", "Not sent with your marks", groups.searches)}
         {pile(`With ${agent}`, null, groups.withAgent)}
         {settled.length > 0 && (
           <section className="rl-fb-pile" aria-label="Resolved">
@@ -672,11 +763,11 @@ export type PanelTab = "chat" | "feedback";
 export interface FeedbackTabsProps {
   tab: PanelTab;
   onTab: (tab: PanelTab) => void;
-  /** Threads the review reads (`feedbackSummary(...).count`). */
+  /** Threads listed. */
   count: number;
-  /** Every thread has its answer (`feedbackSummary(...).allResolved`). */
+  /** Every thread has its answer. */
   allResolved: boolean;
-  /** Decisions waiting on you (`feedbackSummary(...).waiting`): the header's
+  /** Decisions waiting on you (lib/reviewScope `waitsOnYou`): the header's
    *  amber "N to review" in place of "All resolved". */
   waiting?: number;
 }

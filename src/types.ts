@@ -77,6 +77,9 @@ export interface Resolution {
   body: string;
   appearedInVersion: number;
   acceptedAt: number | null;
+  /** Answered on the version it was asked from, with no new version: a round
+   *  of questions. Absent for an answer that came with a version. */
+  inPlace?: boolean;
 }
 
 /** One archived reopen round — the prior resolution and the note that drove it,

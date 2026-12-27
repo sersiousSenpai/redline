@@ -2011,3 +2011,230 @@ fn embedded_build_approval_enters_permission_request_for_auto_mode() {
         assert!(response.hook_specific_output.updated_input.is_none());
     }
 }
+
+// ── What a Send carries, and what it and an approval accept ────────────────
+
+/// One case of `src/lib/__fixtures__/reviewRounds.json`, as a store read back
+/// off disk. The same file is what `src/lib/reviewScope.test.ts` lists, so the
+/// Discussion tab and these two methods are held to one answer.
+fn review_case(case: &Value) -> SessionStore {
+    let store = make_store();
+    for rev in case["revisions"].as_array().unwrap() {
+        let md = "# Plan\n\nBody.\n";
+        let flag = |name: &str| rev[name].as_bool().unwrap_or(false);
+        store.upsert_plan("s1", "/tmp/d", md.into(), reparse_sections(md), flag("threadStart"), flag("restored"));
+    }
+    let text = |c: &Value, name: &str| c[name].as_str().map(str::to_string);
+    for (i, c) in case["comments"].as_array().unwrap().iter().enumerate() {
+        let kind = state::CommentKind::from_str(c["type"].as_str().unwrap_or("feedback")).unwrap();
+        let comment = Comment {
+            id: text(c, "id").unwrap(),
+            kind,
+            scope: None,
+            anchor_id: "A".into(),
+            block_id: None,
+            body: "note".into(),
+            edit: matches!(kind, state::CommentKind::Edit)
+                .then(|| state::EditPayload { original: "a".into(), revised: "b".into() }),
+            structural: None,
+            created_at: i as i64,
+            status: state::CommentStatus::from_str(c["status"].as_str().unwrap()).unwrap(),
+            resolution: c["answeredIn"].as_u64().map(|v| state::Resolution {
+                body: "Done.".into(),
+                appeared_in_version: v as u32,
+                accepted_at: (c["status"] == "accepted").then_some(1),
+                in_place: c["inPlace"].as_bool().unwrap_or(false),
+            }),
+            selection: None,
+            reopen_note: None,
+            reopen_history: Vec::new(),
+            actionable: c["actionable"].as_bool().unwrap_or(false),
+            author: text(c, "author"),
+            agent_state: text(c, "agentState"),
+            reviewer: None,
+            external_created_at: None,
+            share_request_id: None,
+            attachments: Vec::new(),
+            research: c["research"].as_bool().unwrap_or(false).then(|| state::ResearchLink {
+                query: "q".into(),
+                browse_id: "b-1".into(),
+                url: None,
+                answer_hash: None,
+                answer_excerpt: None,
+            }),
+        };
+        store.database().insert_comment("s1", c["version"].as_u64().unwrap() as u32, &comment).unwrap();
+    }
+    SessionStore::new(store.database())
+}
+
+fn review_cases() -> Vec<Value> {
+    serde_json::from_str(include_str!("../../src/lib/__fixtures__/reviewRounds.json")).unwrap()
+}
+
+fn case_ids(case: &Value, list: &str) -> std::collections::BTreeSet<String> {
+    case[list].as_array().unwrap().iter().map(|id| id.as_str().unwrap().to_string()).collect()
+}
+
+fn with_status(store: &SessionStore, status: &str) -> std::collections::BTreeSet<String> {
+    store.get("s1").unwrap().revisions.iter().flat_map(|r| &r.comments)
+        .filter(|c| c.status.as_str() == status).map(|c| c.id.clone()).collect()
+}
+
+#[test]
+fn a_send_carries_exactly_the_marks_the_discussion_tab_lists_as_riding_it() {
+    for case in review_cases() {
+        let name = case["name"].as_str().unwrap();
+        let store = review_case(&case);
+        let (sections, comments, markdown) = store.drafts_and_reopens_for_payload("s1").unwrap();
+        let carried: std::collections::BTreeSet<String> = comments.iter().map(|c| c.id.clone()).collect();
+        assert_eq!(carried, case_ids(&case, "sends"), "{name}");
+        // Not only gathered: every one is in the text the agent is given.
+        let payload = feedback::serialize_payload(SubmissionMode::Revise, &sections, &comments, &markdown);
+        for id in &carried {
+            assert!(payload.contains(&format!("\"{id}\":")), "{name}: {id} is not in the payload");
+        }
+        assert_eq!(store.list()[0].pending_count as usize, carried.len(), "{name}: the sidebar's count");
+        assert_eq!(store.mark_submitted("s1").len(), carried.len(), "{name}");
+    }
+}
+
+#[test]
+fn accepting_all_takes_every_answer_on_the_latest_version_and_nothing_else() {
+    for case in review_cases() {
+        let name = case["name"].as_str().unwrap();
+        let store = review_case(&case);
+        let already = with_status(&store, "accepted");
+        let expected = case_ids(&case, "accepts");
+        assert_eq!(store.answered_ids("s1").into_iter().collect::<std::collections::BTreeSet<_>>(), expected, "{name}");
+        assert_eq!(store.accept_all_answered("s1", None), expected.len(), "{name}");
+        // One decision each in the ledger, as a single Accept records.
+        let recorded = store.database().event_counts_by_kind().unwrap().into_iter()
+            .find(|(kind, _)| kind == "resolution").map_or(0, |(_, n)| n);
+        assert_eq!(recorded as usize, expected.len(), "{name}: ledger rows");
+        let accepted: std::collections::BTreeSet<String> = already.union(&expected).cloned().collect();
+        assert_eq!(with_status(&store, "accepted"), accepted, "{name}");
+        // On disk too, stamped as one Accept stamps it.
+        let reloaded = SessionStore::new(store.database());
+        assert_eq!(with_status(&reloaded, "accepted"), accepted, "{name}: after a restart");
+        for c in reloaded.get("s1").unwrap().revisions.iter().flat_map(|r| &r.comments) {
+            let stamped = c.resolution.as_ref().is_some_and(|r| r.accepted_at.is_some());
+            assert_eq!(stamped, accepted.contains(&c.id), "{name}: {}", c.id);
+        }
+        // Nothing the Send carries was settled, and a second pass finds nothing.
+        assert_eq!(store.drafts_and_reopens_for_payload("s1").unwrap().1.len(), case_ids(&case, "sends").len(), "{name}");
+        assert_eq!(store.accept_all_answered("s1", None), 0, "{name}");
+    }
+}
+
+/// v1's round came back as v2: `c-1` and `c-2` answered. Then the reviewer
+/// reopens `c-2`, and Sends.
+fn answered_round() -> (SessionStore, Vec<String>, Vec<String>) {
+    let store = make_store();
+    let md = "# Plan\n\nBody.\n";
+    store.upsert_plan("s1", "/tmp/d", md.into(), reparse_sections(md), true, false);
+    for _ in 0..2 {
+        store.add_comment("s1", serde_json::from_value(json!({ "type": "feedback", "anchorId": "A", "body": "note" })).unwrap()).unwrap();
+    }
+    store.mark_submitted("s1");
+    let answers = |v: &str| HashMap::from([("c-001".to_string(), v.to_string()), ("c-002".to_string(), v.to_string())]);
+    store.attach_resolutions("s1", &answers("Done."), 2);
+    store.upsert_plan("s1", "/tmp/d", "# Plan\n\nBody two.\n".into(), reparse_sections("# Plan\n\nBody two.\n"), false, false);
+    assert!(store.reopen_resolution("s1", "c-002", Some("Still off."), false));
+    let answered = store.answered_ids("s1");
+    let submitted = store.mark_submitted("s1");
+    assert_eq!((answered.as_slice(), submitted.as_slice()), (["c-001".to_string()].as_slice(), ["c-002".to_string()].as_slice()));
+    (store, submitted, answered)
+}
+
+#[test]
+fn a_delivered_round_accepts_the_answers_it_did_not_reopen() {
+    let (store, submitted, answered) = answered_round();
+    let (tx, _rx) = oneshot::channel();
+    assert!(deliver_round(&store, tx, deny_response("revise"), "s1", SubmissionMode::Revise, &submitted, &answered));
+    assert_eq!(with_status(&store, "accepted"), ["c-001".to_string()].into());
+    // The one it reopened keeps its old answer, but it is with Claude again.
+    assert_eq!(with_status(&store, "submitted"), ["c-002".to_string()].into());
+}
+
+#[test]
+fn a_round_nobody_took_accepts_nothing_and_gives_its_marks_back() {
+    let (store, submitted, answered) = answered_round();
+    let (tx, rx) = oneshot::channel();
+    drop(rx);
+    assert!(!deliver_round(&store, tx, deny_response("revise"), "s1", SubmissionMode::Revise, &submitted, &answered));
+    assert_eq!(with_status(&store, "resolved"), ["c-001".to_string()].into());
+    assert!(with_status(&store, "accepted").is_empty());
+    assert_eq!(with_status(&store, "draft"), ["c-002".to_string()].into());
+}
+
+#[test]
+fn a_round_of_questions_accepts_nothing() {
+    let (store, submitted, answered) = answered_round();
+    let (tx, _rx) = oneshot::channel();
+    assert!(deliver_round(&store, tx, deny_response("ask"), "s1", SubmissionMode::Ask, &submitted, &answered));
+    assert_eq!(with_status(&store, "resolved"), ["c-001".to_string()].into());
+}
+
+#[test]
+fn an_answer_that_lands_while_a_round_is_delivered_is_left_to_read() {
+    let (store, submitted, answered) = answered_round();
+    // The answer to the reopened comment beats the accept to the store.
+    store.attach_resolutions("s1", &HashMap::from([("c-002".to_string(), "Better.".to_string())]), 3);
+    let (tx, _rx) = oneshot::channel();
+    assert!(deliver_round(&store, tx, deny_response("revise"), "s1", SubmissionMode::Revise, &submitted, &answered));
+    assert_eq!(with_status(&store, "accepted"), ["c-001".to_string()].into());
+    assert_eq!(with_status(&store, "resolved"), ["c-002".to_string()].into());
+}
+
+#[test]
+fn an_answer_that_comes_back_without_a_new_version_says_so_and_keeps_saying_it() {
+    let (store, _, _) = answered_round();
+    store.attach_resolutions("s1", &HashMap::from([("c-002".to_string(), "Because.".to_string())]), 2);
+    let in_place = |store: &SessionStore| -> Vec<bool> {
+        store.get("s1").unwrap().revisions.iter().flat_map(|r| &r.comments).map(|c| c.resolution.as_ref().unwrap().in_place).collect()
+    };
+    assert_eq!(in_place(&store), [false, true], "c-001 came with v2; c-002 was asked from it");
+    assert_eq!(in_place(&SessionStore::new(store.database())), [false, true]);
+}
+
+#[test]
+fn an_approval_by_hand_accepts_every_answer_and_an_automatic_one_accepts_none() {
+    // Approve & build and the state set by hand share `approve_by_hand`.
+    let (store, _, _) = answered_round();
+    assert_eq!(approve_by_hand(&store, "s1"), 1);
+    assert_eq!(with_status(&store, "accepted"), ["c-001".to_string()].into());
+
+    for state in ["approved", "completed"] {
+        let (store, _, _) = answered_round();
+        assert_eq!(set_plan_state_inner(&store, &PendingResponses::new(), "s1", state), Ok(1), "{state}");
+        assert_eq!(with_status(&store, "accepted"), ["c-001".to_string()].into(), "{state}");
+        assert_eq!(set_plan_state_inner(&store, &PendingResponses::new(), "s1", "in_review"), Ok(0));
+        assert_eq!(with_status(&store, "accepted"), ["c-001".to_string()].into(), "undoing it un-accepts nothing");
+    }
+
+    let (store, _, _) = answered_round();
+    let pending = PendingResponses::new();
+    let (_rx, _token) = pending.register("s1", None).unwrap();
+    assert_eq!(approve_plan_later_inner(&store, &pending, &ExpectedModes::new(), "s1"), Ok(1));
+    assert_eq!(with_status(&store, "accepted"), ["c-001".to_string()].into());
+
+    // The Ambient window running out sets the status and nothing else.
+    let (store, _, _) = answered_round();
+    store.set_status("s1", SessionStatus::Approved);
+    assert!(with_status(&store, "accepted").is_empty());
+}
+
+/// Every place `lib.rs` approves a plan: the one a person's approvals share,
+/// and the Ambient window's. A new one has to choose.
+#[test]
+fn only_the_ambient_window_approves_without_accepting() {
+    let source = include_str!("lib.rs");
+    let sites: Vec<&str> = source
+        .split("\nfn ")
+        .flat_map(|f| f.matches("SessionStatus::Approved);").map(move |_| f.split(['(', '<']).next().unwrap()))
+        .collect();
+    assert_eq!(sites.len(), 2, "{sites:?}");
+    assert!(sites.contains(&"approve_by_hand"), "{sites:?}");
+    assert_eq!(source.matches("auto-approving\");\n                        app_state.store.set_status(&session_id, SessionStatus::Approved);").count(), 1);
+}

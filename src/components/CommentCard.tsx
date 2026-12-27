@@ -2,6 +2,7 @@
 // Copyright 2026 Yusuf Al-Bazian
 import { feedbackDraftKey, useFeedbackDraft } from "../hooks/useFeedbackDraft";
 import { researchStatus } from "../lib/planSearch";
+import { isUndecidedSuggestion } from "../lib/reviewScope";
 import { memo, useEffect, useRef, useState } from "react";
 import type { Comment, CommentStatus, UpdateCommentRequest } from "../types";
 import { buildDraftCommentUpdate } from "../lib/draftCommentUpdate";
@@ -132,11 +133,7 @@ export const CommentCard = memo(function CommentCard({
   // M4: an agent-authored suggestion. While draft + undecided it shows
   // Accept/Reject; once accepted in place it carries the settled chip (the
   // comment stays draft and rides the next submit as a normal edit).
-  const agentUndecided =
-    !!comment.author &&
-    comment.type === "edit" &&
-    comment.status === "draft" &&
-    !comment.agentState;
+  const agentUndecided = isUndecidedSuggestion(comment);
   // A promoted question reads as a change request: relabel + recolor so it's
   // visibly a plan driver, not an answer-only question.
   const isPromoted = comment.type === "question" && !!comment.actionable;
@@ -657,6 +654,48 @@ export const CommentCard = memo(function CommentCard({
         <AttachmentChips attachments={comment.attachments} />
       )}
 
+      {/* M4: in-place resolution of an undecided agent suggestion. It has no
+          answer yet, so these stand outside the resolution block below. */}
+      {!collapsed && agentUndecided && (
+        <div className="mt-2 flex items-center gap-2 flex-wrap">
+          {onAcceptSuggestion && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onAcceptSuggestion(comment);
+              }}
+              title="Keep this suggestion — the text settles in place"
+              className="rounded px-2 py-0.5 font-medium"
+              style={{
+                background: "var(--color-success)",
+                color: "var(--color-on-accent)",
+                fontSize: "11px",
+              }}
+            >
+              Accept suggestion
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete(comment.id);
+            }}
+            title="Reject this suggestion — the block reverts in place"
+            className="rounded px-2 py-0.5 font-medium"
+            style={{
+              background: "var(--color-bg-elevated)",
+              border: "1px solid var(--color-rule)",
+              color: "var(--color-ink)",
+              fontSize: "11px",
+            }}
+          >
+            Reject
+          </button>
+        </div>
+      )}
+
       {/* A draft's attached Discuss-thread rider is flagged inside the
           Discussion section itself (CommentThread) — the rider IS that
           transcript, so rendering its body here would duplicate the thread
@@ -831,44 +870,6 @@ export const CommentCard = memo(function CommentCard({
           {/* Action buttons (hidden while a composer is open). */}
           {!reopenOpen && !promoteOpen && (
             <div className="mt-2 flex items-center gap-2 flex-wrap">
-              {/* M4: in-place resolution of an undecided agent suggestion. */}
-              {agentUndecided && onAcceptSuggestion && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onAcceptSuggestion(comment);
-                  }}
-                  title="Keep this suggestion — the text settles in place"
-                  className="rounded px-2 py-0.5 font-medium"
-                  style={{
-                    background: "var(--color-success)",
-                    color: "var(--color-on-accent)",
-                    fontSize: "11px",
-                  }}
-                >
-                  Accept suggestion
-                </button>
-              )}
-              {agentUndecided && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDelete(comment.id);
-                  }}
-                  title="Reject this suggestion — the block reverts in place"
-                  className="rounded px-2 py-0.5 font-medium"
-                  style={{
-                    background: "var(--color-bg-elevated)",
-                    border: "1px solid var(--color-rule)",
-                    color: "var(--color-ink)",
-                    fontSize: "11px",
-                  }}
-                >
-                  Reject
-                </button>
-              )}
               {comment.status === "resolved" && (
                 <button
                   type="button"

@@ -145,7 +145,7 @@ describe("a failed restore stays actionable", () => {
     // …and a way out that doesn't need Redline's terminal at all.
     expect(branch).toContain("onCopy={d.onCopyResume}");
     // App wires the notice to the real restore and its failure.
-    const bundle = app.slice(app.indexOf("const planNotices = {"), app.indexOf("onViewPrior: setViewedVersionNumber,"));
+    const bundle = app.slice(app.indexOf("const planNotices = {"), app.indexOf("onDismiss: () => setDetachDismissed(true),"));
     expect(bundle).toContain("failure: restoreFailure?.error ?? null,");
     expect(bundle).toContain("onRestore: restorePlanSession,");
     expect(bundle).toContain("onCopyResume: copyRestoreCommand,");

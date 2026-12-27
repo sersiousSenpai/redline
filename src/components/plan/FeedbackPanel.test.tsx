@@ -18,6 +18,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 import { boardComments, boardSession } from "./__fixtures__/feedbackBoard";
+import { reviewRounds } from "../../lib/__fixtures__/reviewRounds";
 import type { Comment, ReviewSession } from "../../types";
 import FeedbackPanel, { FeedbackComposer, FeedbackTabs, sessionModelLabel } from "./FeedbackPanel";
 
@@ -128,11 +129,20 @@ describe("board 5a's threads", () => {
     expect(cards()).toHaveLength(4);
   });
 
-  it("on the latest version, last round's answer still waits on you, named by its version", async () => {
+  it("the latest version is empty but for one line, which opens in place", async () => {
     await render(panel({ viewingVersion: 4 }));
-    const waiting = host.querySelector('[aria-label="Waiting on you"]')!;
-    expect(waiting.querySelector('[data-comment-id="c-001"]')).not.toBeNull();
+    expect(cards()).toHaveLength(0);
+    expect(text()).not.toContain("Nothing marked yet");
+    const line = () => host.querySelector<HTMLButtonElement>(".rl-fb-answered")!;
+    expect(line().textContent).toBe("v2 answered 16 comments · Review");
+    await act(async () => line().click());
+    expect(line().textContent).toBe("v2 answered 16 comments · Hide");
+    expect(cards()).toHaveLength(16);
     expect(card("c-001").querySelector(".rl-fb-elsewhere")!.textContent).toBe("v1");
+    // This plan is approved: nothing more is about to accept them.
+    expect(text()).not.toContain("Sending changes or approving accepts these.");
+    await act(async () => line().click());
+    expect(cards()).toHaveLength(0);
   });
 
   it("with nothing marked anywhere, it says how to begin", async () => {
@@ -341,8 +351,93 @@ describe("the model chip off the session", () => {
   });
 });
 
+describe("a round's answers, folded and reopened", () => {
+  const line = () => host.querySelector<HTMLButtonElement>(".rl-fb-answered")!;
+  const pile = (label: string) => [...host.querySelectorAll<HTMLElement>(`[aria-label="${label}"] [data-comment-id]`)].map((el) => el.dataset.commentId);
+  const { session } = reviewRounds[0];
+  const renderCard = (p: { comment: Comment }) => createElement("p", null, `card ${p.comment.id}`);
+  const v2 = (over: Partial<Parameters<typeof FeedbackPanel>[0]> = {}) => panel({ session, viewingVersion: 2, composer: null, onOpenVersion: () => {}, renderCard, ...over });
+
+  it.each(reviewRounds)("$name: every mark the next Send carries is on screen before anything is opened", async ({ session, sends, waiting }) => {
+    await render(v2({ session, viewingVersion: session.revisions.length }));
+    const shown = cards().map((c) => c.dataset.commentId);
+    expect(sends.filter((id) => !shown.includes(id))).toEqual([]);
+    // Under a pile that says it goes: your marks, and undecided suggestions.
+    const undecided = pile("Waiting on you").filter((id) => sends.includes(id!));
+    expect([...pile("Your marks"), ...undecided].sort()).toEqual([...sends].sort());
+    expect(pile("Waiting on you").sort()).toEqual([...waiting].sort());
+    if (undecided.length > 0) expect(text()).toContain("Edits ride your next Send");
+  });
+
+  it("an answer reopened from the line comes into view among your marks, and the line stays open", async () => {
+    const into = vi.fn();
+    Element.prototype.scrollIntoView = into;
+    await render(v2());
+    await act(async () => line().click());
+    const reopened = { ...session, revisions: session.revisions.map((r) => ({ ...r, comments: r.comments.map((c) => (c.id === "c-2" ? { ...c, status: "reopened" as const } : c)) })) };
+    into.mockClear();
+    expect(text()).toContain("Sending changes or approving accepts these. Reopen any that still need work.");
+    await render(v2({ session: reopened }));
+    expect(pile("Your marks")).toEqual(["c-2"]);
+    expect(into.mock.contexts.map((el) => (el as HTMLElement).dataset.commentId)).toEqual(["c-2"]);
+    expect(card("c-2").dataset.current).toBe("");
+    expect(line().textContent).toBe("v2 answered 2 comments · Hide");
+    delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
+
+  it("the last answer reopened takes the line with it, and the next version starts folded", async () => {
+    const only = { ...session, revisions: session.revisions.map((r) => ({ ...r, comments: r.comments.slice(0, 1) })) };
+    await render(v2({ session: only }));
+    await act(async () => line().click());
+    await render(v2({ session: { ...only, revisions: only.revisions.map((r) => ({ ...r, comments: r.comments.map((c) => ({ ...c, status: "reopened" as const })) })) } }));
+    expect(line()).toBeNull();
+    expect(pile("Your marks")).toEqual(["c-1"]);
+    await render(v2({ session: { ...only, revisions: [...only.revisions, { ...only.revisions[1], versionNumber: 3 }] }, viewingVersion: 3 }));
+    expect(line().getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("answers from earlier versions wait behind one more press", async () => {
+    const later = { ...session, revisions: [session.revisions[0], { ...session.revisions[1], comments: [{ ...session.revisions[0].comments[0], id: "c-9", resolution: { body: "Done.", appearedInVersion: 3, acceptedAt: null } }] }, { ...session.revisions[1], versionNumber: 3 }] };
+    await render(v2({ session: later, viewingVersion: 3 }));
+    expect(line().textContent).toBe("v3 answered 1 comment · Review");
+    await act(async () => line().click());
+    expect(cards().map((c) => c.dataset.commentId)).toEqual(["c-9"]);
+    await act(async () => button("3 answered earlier").click());
+    expect(cards()).toHaveLength(4);
+    expect(text()).toContain("Answered in v2 3");
+  });
+
+  it("a card made on another version says so, and Show reads it there", async () => {
+    const onOpenVersion = vi.fn();
+    const onJumpToAnchor = vi.fn();
+    await render(v2({ onOpenVersion, onJumpToAnchor }));
+    await act(async () => line().click());
+    await act(async () => button("Made on v1 · Show", card("c-1")).click());
+    expect(onOpenVersion).toHaveBeenCalledWith(1);
+    expect(onJumpToAnchor).toHaveBeenCalledWith("A", "c-1");
+    // On v1 it is at home: no line, no tag.
+    await render(v2({ viewingVersion: 1 }));
+    expect(line()).toBeNull();
+    expect(text()).not.toContain("Made on");
+    expect(cards()).toHaveLength(3);
+  });
+
+  it("an older version says when marks made elsewhere ride the next Send", async () => {
+    const onOpenVersion = vi.fn();
+    const { session } = reviewRounds[1];
+    await render(v2({ session, viewingVersion: 1, onOpenVersion }));
+    await act(async () => button("1 more mark rides your next Send · Show").click());
+    expect(onOpenVersion).toHaveBeenCalledWith(2);
+  });
+
+  it("a thread focused from elsewhere opens the line it is folded into", async () => {
+    await render(v2({ focusedCommentId: "c-3" }));
+    expect(cards()).toHaveLength(3);
+  });
+});
+
 describe("hosted in the rail's Discussion tab (W4)", () => {
-  it("wraps the host's own cards in the four piles, under the host's lead", async () => {
+  it("wraps the host's own cards in the piles, under the host's lead", async () => {
     const seen: string[] = [];
     await render(
       panel({

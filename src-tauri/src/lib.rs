@@ -6568,17 +6568,7 @@ fn combine_rows(
             .revisions
             .last()
             .ok_or_else(|| format!("session {id} has no revisions yet"))?;
-        let pending_count = s
-            .revisions
-            .iter()
-            .flat_map(|r| r.comments.iter())
-            .filter(|c| {
-                matches!(
-                    c.status,
-                    state::CommentStatus::Draft | state::CommentStatus::Reopened
-                )
-            })
-            .count() as u32;
+        let pending_count = s.marks_to_send().count() as u32;
         out.push(combine::SourceRow {
             session_id: s.session_id.clone(),
             project_name: s.project_name.clone(),
@@ -7307,6 +7297,47 @@ fn accept_agent_suggestion(
 /// never mashes random keys into someone's terminal.
 const MENU_SKIP_KEYSTROKE: &str = "3\r";
 
+/// Put a round into the held plan. Taken, a round that asks for changes accepts
+/// every answer that was on screen when it was sent (`answered`), except the
+/// ones it reopened; a round that only asks questions accepts none, since the
+/// plan those answers are about hasn't moved on. Not taken, its marks go back
+/// to drafts and nothing is accepted. Returns whether it was taken.
+fn deliver_round(
+    store: &SessionStore,
+    tx: oneshot::Sender<HookResponse>,
+    round: HookResponse,
+    session_id: &str,
+    mode: SubmissionMode,
+    submitted: &[String],
+    answered: &[String],
+) -> bool {
+    if tx.send(round).is_err() {
+        store.unmark_submitted(session_id, submitted);
+        return false;
+    }
+    if mode == SubmissionMode::Revise {
+        store.accept_all_answered(session_id, Some(answered));
+    }
+    true
+}
+
+/// A person approved this plan: Approve & build, Approve for later, or its
+/// state set by hand. Every answer they didn't reopen is accepted with it. The
+/// Ambient window's automatic approval sets the status on its own: nobody read
+/// those answers. Returns how many it accepted.
+fn approve_by_hand(store: &SessionStore, session_id: &str) -> usize {
+    store.set_status(session_id, SessionStatus::Approved);
+    store.accept_all_answered(session_id, None)
+}
+
+/// Tell the UI what a single Accept tells it, when an approval accepted
+/// anything. (Every caller refreshes the tray itself.)
+fn announce_accepted(app: &AppHandle, session_id: &str, accepted: usize) {
+    if accepted > 0 {
+        let _ = app.emit("comments-changed", SessionEvent { session_id: session_id.to_string() });
+    }
+}
+
 /// `terminal_id` is the PTY id of the terminal currently hosting this
 /// session's `claude`; when `auto_continue` is `Some(true)` and this is
 /// `Some`, the menu-skip keystroke is written into that PTY after the held
@@ -7342,6 +7373,8 @@ async fn submit_review(
 
     let mode = SubmissionMode::infer(&comments);
     let payload = feedback::serialize_payload(mode, &sections, &comments, &current_plan_markdown);
+    // What this round accepts once it is delivered: the answers there now.
+    let answered = store.answered_ids(&session_id);
     let submitted = store.mark_submitted(&session_id);
     tracing::info!(
         session_id = %session_id,
@@ -7395,10 +7428,9 @@ async fn submit_review(
     // drop the expected_mode + stashed feedback) and surface a clear error so the
     // reviewer can restore the session and resubmit, instead of their feedback
     // vanishing into a dead channel.
-    if tx.send(deny_response(reason)).is_err() {
+    if !deliver_round(&store, tx, deny_response(reason), &session_id, mode, &submitted, &answered) {
         expected_modes.take(&session_id);
         pending_feedback.clear(&session_id);
-        store.unmark_submitted(&session_id, &submitted);
         // Detachment discovered at decision time — we held the sender, so the
         // drop-guard can't fire for it anymore. Persist and announce it here.
         store.set_attach_state(&session_id, AttachState::Detached);
@@ -7509,7 +7541,7 @@ async fn approve_plan(
     // Approving short-circuits any in-flight Ask round-trip — no follow-up
     // plan will arrive to consume the mode, so drop it here to avoid leaks.
     let _ = expected_modes.take(&session_id);
-    store.set_status(&session_id, SessionStatus::Approved);
+    let accepted = approve_by_hand(&store, &session_id);
     // The CLI asks its own "proceed?" after the hook's allow; Approve answers
     // that too (asks.rs), so Approve & build never ends in the native prompt.
     let _ = tx.send(approval_response("Reviewer approved via Redline."));
@@ -7521,6 +7553,7 @@ async fn approve_plan(
     // set is exactly `approved AND run_state IS NULL`.
     record_plan_build(&store.database(), &session_id, session.backend.as_deref().unwrap_or("claude-code"), "approve");
     advance_run_state(&app, &store, &session_id, "building");
+    announce_accepted(&app, &session_id, accepted);
     let _ = app.emit(
         "session-status-changed",
         SessionEvent {
@@ -7575,17 +7608,16 @@ fn approve_plan_later_inner(
     pending: &PendingResponses,
     expected_modes: &ExpectedModes,
     session_id: &str,
-) -> Result<(), String> {
+) -> Result<usize, String> {
     let Some(tx) = pending.take(session_id) else {
         return Err("no plan is currently waiting for review on this session".to_string());
     };
     let _ = expected_modes.take(session_id);
-    // `set_status(Approved)` records the Approval in the ledger, exactly as a
-    // plain Approve does.
-    store.set_status(session_id, SessionStatus::Approved);
+    // Records the Approval in the ledger, exactly as a plain Approve does.
+    let accepted = approve_by_hand(store, session_id);
     let _ = tx.send(deny_response(BUILD_LATER_STAND_DOWN));
     store.set_attach_state(session_id, AttachState::Idle);
-    Ok(())
+    Ok(accepted)
 }
 
 /// "Approve, build later": the plan is approved and waits in Redline, with
@@ -7598,10 +7630,14 @@ fn approve_plan_later(
     expected_modes: tauri::State<'_, ExpectedModes>,
     session_id: String,
 ) -> Result<(), String> {
-    if let Err(e) = approve_plan_later_inner(&store, &pending, &expected_modes, &session_id) {
-        mark_session_detached(&app, &store, &session_id);
-        return Err(e);
-    }
+    let accepted = match approve_plan_later_inner(&store, &pending, &expected_modes, &session_id) {
+        Ok(accepted) => accepted,
+        Err(e) => {
+            mark_session_detached(&app, &store, &session_id);
+            return Err(e);
+        }
+    };
+    announce_accepted(&app, &session_id, accepted);
     tracing::info!(session_id = %session_id, "approve_plan_later fired");
     let _ = store.database().append_journal("approve_later", Some("session"), Some(&session_id), None, None);
     let _ = app.emit(
@@ -7764,7 +7800,7 @@ fn unapprove_plan(
 }
 
 /// Manual attribution never resolves a held hook or races a running build.
-fn set_plan_state_inner(store: &SessionStore, pending: &PendingResponses, session_id: &str, state: &str) -> Result<(), String> {
+fn set_plan_state_inner(store: &SessionStore, pending: &PendingResponses, session_id: &str, state: &str) -> Result<usize, String> {
     let session = store.get(session_id).ok_or("no such session")?;
     if !matches!(state, "in_review" | "approved" | "completed") {
         return Err("Choose In review, Approved · not built, or Completed".into());
@@ -7772,25 +7808,27 @@ fn set_plan_state_inner(store: &SessionStore, pending: &PendingResponses, sessio
     if pending.has(session_id) {
         return Err("Claude is waiting on this plan — use Approve in the footer".into());
     }
+    let mut accepted = 0;
     if state == "in_review" {
         if session.status == SessionStatus::Approved { unapprove_plan_inner(store, session_id)?; }
         else { store.set_status(session_id, SessionStatus::InReview); }
         store.clear_run_state(session_id);
         store.set_attach_state(session_id, AttachState::Detached);
     } else {
-        store.set_status(session_id, SessionStatus::Approved);
+        accepted = approve_by_hand(store, session_id);
         store.clear_run_state(session_id);
         store.set_attach_state(session_id, AttachState::Idle);
         if state == "completed" { advance_run_state_inner(store, session_id, "landed"); }
     }
     let detail = serde_json::json!({ "from": { "status": session.status, "runState": session.run_state }, "to": state }).to_string();
     let _ = store.database().append_journal("manual_state", Some("session"), Some(session_id), None, Some(&detail));
-    Ok(())
+    Ok(accepted)
 }
 
 #[tauri::command]
 fn set_plan_state(app: AppHandle, store: tauri::State<'_, SessionStore>, pending: tauri::State<'_, PendingResponses>, session_id: String, state: String) -> Result<(), String> {
-    set_plan_state_inner(&store, &pending, &session_id, &state)?;
+    let accepted = set_plan_state_inner(&store, &pending, &session_id, &state)?;
+    announce_accepted(&app, &session_id, accepted);
     let _ = app.emit("run-state-changed", SessionEvent { session_id: session_id.clone() });
     let _ = app.emit("session-status-changed", SessionEvent { session_id });
     refresh_tray(&app, &store);
