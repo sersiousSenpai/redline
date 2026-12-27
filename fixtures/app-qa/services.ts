@@ -848,6 +848,7 @@ const handlers: Record<string, Handler> = {
   drafter_get_doc: (a) => fixtureDrafts.get(String(a?.draftId)) ?? { docJson: null, docMarkdown: "", projectPath: null, updatedAt: 0 },
   get_relay_config: () => ({ displayName: "Imani", signaling: [] }),
   get_collab_requests: () => "[]",
+  held_reviews: () => [],
   // A repo has no logo file: the dock draws its generated mark.
   repo_icon: (a) => {
     const cwd = String(a?.cwd ?? HOME);
