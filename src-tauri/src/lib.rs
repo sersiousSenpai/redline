@@ -7604,9 +7604,11 @@ async fn approve_plan(
         Some(ticket) => Some(ticket.lock.lock().await),
         None => None,
     };
-    if let Some(ticket) = ticket.as_ref().filter(|t| {
+    let to_queue = ticket.as_ref().filter(|t| {
         pending.listening(&session_id, t.token) && session.backend.as_deref() == Some("codex")
-    }) {
+    });
+    let queued = to_queue.is_some();
+    if let Some(ticket) = to_queue {
         // Do this while Stop is still held, and propagate errors to the Approve
         // button. Never mark a plan approved when Codex cannot start building.
         codex_app_server::queue_plan_implementation(
@@ -7623,7 +7625,7 @@ async fn approve_plan(
     // The CLI asks its own "proceed?" after the hook's allow; Approve answers
     // that too (asks.rs), so Approve & build never ends in the native prompt.
     let answer = approval_response("Reviewer approved via Redline.");
-    let Some(accepted) = deliver_approval(&store, tx, answer, &expected_modes, &session_id) else {
+    let Some(accepted) = deliver_approval(&store, tx, answer, &expected_modes, &session_id, queued) else {
         return Err(nobody_listening(&app, &store, &session_id));
     };
     tracing::info!(session_id = %session_id, "approve_plan fired");
@@ -7684,7 +7686,9 @@ const BUILD_LATER_STAND_DOWN: &str = "✅ Plan approved in Redline — the build
 /// moment earlier leaves a plan approved, its answers accepted and its build on
 /// record, with nobody building it. Returns how many answers it accepted;
 /// `None` when nobody was there (no sender, or a dead one), with nothing
-/// changed. The CLI's own "proceed?" that may follow the answer is settled by
+/// changed. `queued`: Codex has the build already and starts it either way, so
+/// it is approved whoever is listening, and can't be queued twice. The CLI's
+/// own "proceed?" that may follow the answer is settled by
 /// `asks::note_plan_approved` on the response's way out, not by the status.
 fn deliver_approval(
     store: &SessionStore,
@@ -7692,8 +7696,12 @@ fn deliver_approval(
     answer: HookResponse,
     expected_modes: &ExpectedModes,
     session_id: &str,
+    queued: bool,
 ) -> Option<usize> {
-    tx?.send(answer).ok()?;
+    let heard = tx.is_some_and(|tx| tx.send(answer).is_ok());
+    if !heard && !queued {
+        return None;
+    }
     // Approving short-circuits any in-flight Ask round-trip — no follow-up
     // plan will arrive to consume the mode, so drop it here to avoid leaks.
     let _ = expected_modes.take(session_id);
@@ -7713,7 +7721,7 @@ fn approve_plan_later_inner(
     expected_modes: &ExpectedModes,
     session_id: &str,
 ) -> Option<usize> {
-    deliver_approval(store, pending.take(session_id), deny_response(BUILD_LATER_STAND_DOWN), expected_modes, session_id)
+    deliver_approval(store, pending.take(session_id), deny_response(BUILD_LATER_STAND_DOWN), expected_modes, session_id, false)
 }
 
 /// "Approve, build later": the plan is approved and waits in Redline, with

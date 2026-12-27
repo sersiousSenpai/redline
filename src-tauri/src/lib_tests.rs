@@ -1320,7 +1320,7 @@ fn approve_and_build_changes_nothing_when_nobody_is_listening() {
         let (tx, rx) = oneshot::channel();
         drop(rx);
         let tx = sender_taken.then_some(tx);
-        assert_eq!(deliver_approval(&store, tx, approval_response("Go."), &expected_modes, "s1"), None);
+        assert_eq!(deliver_approval(&store, tx, approval_response("Go."), &expected_modes, "s1", false), None);
         assert_nothing_approved(&store, &expected_modes);
         // What `nobody_listening` does next: detached, with a reason to show.
         assert_eq!(store.detach("s1", DetachReason::Lost), DetachReason::Lost);
@@ -1329,9 +1329,25 @@ fn approve_and_build_changes_nothing_when_nobody_is_listening() {
     // The same call with somebody there approves, once the answer is taken.
     let (store, _, _) = answered_round();
     let (tx, rx) = oneshot::channel();
-    assert_eq!(deliver_approval(&store, Some(tx), approval_response("Go."), &ExpectedModes::new(), "s1"), Some(1));
+    assert_eq!(deliver_approval(&store, Some(tx), approval_response("Go."), &ExpectedModes::new(), "s1", false), Some(1));
     assert!(rx.blocking_recv().unwrap().build_approval);
     assert_eq!(store.get("s1").unwrap().status, SessionStatus::Approved);
+}
+
+/// Codex has the build in its queue already, and starts it with or without the
+/// connection that was held: not approved, a second press would queue another.
+#[test]
+fn an_approval_whose_build_is_queued_is_recorded_though_nobody_is_listening() {
+    for sender_taken in [true, false] {
+        let (store, _, _) = answered_round();
+        store.detach("s1", DetachReason::Lost);
+        let (tx, rx) = oneshot::channel();
+        drop(rx);
+        let tx = sender_taken.then_some(tx);
+        assert_eq!(deliver_approval(&store, tx, approval_response("Go."), &ExpectedModes::new(), "s1", true), Some(1));
+        let session = store.get("s1").unwrap();
+        assert_eq!((session.status, session.attach_state), (SessionStatus::Approved, AttachState::Idle));
+    }
 }
 
 /// The same for Approve, build later.
