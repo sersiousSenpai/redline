@@ -85,6 +85,15 @@ describe("open or closed, per kind of tab", () => {
       for (const paneId of ["a", "b"]) expect(tabKindOf(reduce(s, { type: "focusPane", paneId }))).toBe(kind);
     }
   });
+  it("an agent a chat or a draft launched leaves the tab theirs until its plan arrives", () => {
+    const draft: PaneInit = { kind: "drafter", data: { draftId: "d" } };
+    for (const [first, kind] of [[chat, "chat"], [draft, "drafter"]] as const) {
+      const launched = reduce(tab(first), { type: "attachWorkView", sourcePaneId: "a", pane: agent, activate: false, focusTab: true });
+      expect(tabKindOf(launched)).toBe(kind);
+      const pane = { ...plan };
+      expect(tabKindOf(reduce(launched, { type: "attachWorkView", sourcePaneId: "a", pane, activate: true }))).toBe("plan");
+    }
+  });
   it("a plan's agent is one of the plan's views, and a tab with nothing is the door's", () => {
     expect(tabKindOf(tab(agent))).toBe("plan");
     expect(tabKindOf(tab(chat))).toBe("chat");

@@ -367,6 +367,7 @@ import { beginMeasure, endMeasure } from "./workbench/perf";
 // `store`, `persist` and the `view` selectors are the boot-path pieces
 // beyond perf: App reads what the active tab shows straight off the state.
 import { createWorkbenchStore, useWorkbench } from "./workbench/store";
+import { useRailOpen } from "./workbench/useRailOpen";
 import { bootToHome, migrateToWorkbenchOnce, persistWorkbench, readWorkbench, retireLegacyKeys } from "./workbench/persist";
 import { useDraftPaneSync } from "./workbench/useDraftPaneSync";
 import { captureWorkLaunchOrigin, launchedWorkAction, mintedDraftAction, type WorkLaunchOrigin } from "./workbench/workLaunch";
@@ -379,7 +380,7 @@ import type { EdgeSessionTone } from "./workbench/RightRail";
 import { doorDraftKey } from "./workbench/model";
 import { NONE_OPENED, narrowLayoutInputs, narrowOpenIn, responsivePose, settleNarrowOpen } from "./workbench/poses";
 import { activeProject, projectOfPage, repoName, type ProjectSources } from "./workbench/project";
-import { RAIL_EDGE_W, SIDEBAR_EDGE_W, SIDEBAR_MIN_W, RAIL_MAX_W, RAIL_MEMORY_KEY, RAIL_MIN_W, RAIL_OPEN_KEY, clampRailWidth, clampSidebarWidth, parseRailMemory, parseRailOpen, railOpenIn, railTabFor, railTabsFor, rememberRailTab, tabKindOf, type RailMemory, type RailOpen, type RailTab } from "./workbench/rail";
+import { RAIL_EDGE_W, SIDEBAR_EDGE_W, SIDEBAR_MIN_W, RAIL_MAX_W, RAIL_MEMORY_KEY, RAIL_MIN_W, clampRailWidth, clampSidebarWidth, parseRailMemory, railTabFor, railTabsFor, rememberRailTab, tabKindOf, type RailMemory, type RailTab } from "./workbench/rail";
 import type { OpenFileMode, WorkbenchAction } from "./workbench/reducer";
 import type { OpenFileDetail } from "./lib/fileLinks";
 import type { PaneContext } from "./workbench/WorkbenchStage";
@@ -996,23 +997,8 @@ function App() {
     { debounceMs: 250 },
   );
   const paneWidth = clampRailWidth(paneWidthPref);
-  // Open or closed is kept per kind of tab (rail.ts), and starts from the one
-  // setting they used to share, which is only read. A write is for the tab on
-  // screen when it is made.
-  const [paneCollapsedBefore] = usePersistedState("redline.commentPane.collapsed", false);
-  const [railOpenStored, setRailOpen] = usePersistedState<RailOpen>(RAIL_OPEN_KEY, {});
-  const tabKind = useWorkbench(wb, tabKindOf);
-  // The plan a chat just became keeps that chat in view beside it. Redline
-  // opened it, so it is this plan's until you fold it, never your choice for
-  // every plan.
-  const [railGuest, setRailGuest] = useState<string | null>(null);
-  const railGuestHere = useWorkbench(wb, (state) => state.activeKey === railGuest);
-  const paneCollapsedPref = !railGuestHere && !railOpenIn(tabKind, parseRailOpen(railOpenStored), !paneCollapsedBefore);
-  const setPaneCollapsed = useCallback((collapsed: boolean) => {
-    setRailGuest(null);
-    const kind = tabKindOf(wb.getState());
-    setRailOpen((stored) => ({ ...parseRailOpen(stored), [kind]: !collapsed }));
-  }, [setRailOpen]);
+  // Open or closed, per kind of tab (workbench/useRailOpen).
+  const { kind: tabKind, collapsed: paneCollapsedPref, setCollapsed: setPaneCollapsed, holdPlan: holdRailPlan, holdTab: holdRailTab } = useRailOpen(wb);
   const [paneFullscreenPref, setPaneFullscreen] = usePersistedState(
     "redline.commentPane.fullscreen",
     false,
@@ -3019,6 +3005,13 @@ function App() {
   const revealPane = useCallback(() => {
     setRailFolded(false);
   }, [setRailFolded]);
+  // Something opened from the panel itself: the tab it lands in keeps the
+  // panel, so the list it was clicked in stays.
+  const openFromPanel = useCallback((open: () => void) => {
+    open();
+    if (poseRef.current.railNarrow) setRailFolded(false);
+    else holdRailTab();
+  }, [setRailFolded, holdRailTab]);
   // "Show me the terminals": this set's wall comes forward, or — with none —
   // a terminal opens in the tab's repo, on a wall of its own. The
   // intent to use them mounts the layer now rather than at the next idle
@@ -4551,7 +4544,7 @@ function App() {
           if (arrivalFocus({ activeId, sessionId: payload.sessionId, surface: stageSurfaceRef.current, plateMode: plateModeRef.current, writing, ownChatLaunch }) === "focus" && ownChatLaunch) {
             selectSurfaceRef.current("document");
             focusIntercepted();
-            if (window.innerWidth >= 1100) { setRailGuest(planKey(payload.sessionId)); setNarrowOpen(NONE_OPENED); }
+            if (window.innerWidth >= 1100) { holdRailPlan(payload.sessionId); setNarrowOpen(NONE_OPENED); }
           } else {
             notice("Your chat became a plan", "Open");
           }
@@ -5022,7 +5015,6 @@ function App() {
     },
     launch: (id) => flowLaunches.find((l) => l.launchId === id)?.projectPath,
     terminal: (id) => termRepos.get(id),
-    folders: openFolders.map((f) => f.path),
     chat: (id) => chats.find((c) => c.companionId === id)?.projectPath ?? null,
     // Another pane's draft says its own once it is the one being edited.
     draft: (id) => (id && id !== drafterDraftId ? undefined : projectForDoc(drafterProject, drafterDraftId)?.path),
@@ -5030,6 +5022,7 @@ function App() {
     review: codeReview.repo,
     home: frontDoorResolvedProject,
     known: knownRepos,
+    folders: openFolders.map((f) => f.path),
   };
   const tabProject = useWorkbench(wb, (state) => activeProject(state, projectSources));
   tabProjectRef.current = tabProject;
@@ -8805,10 +8798,10 @@ function App() {
   });
   const panelRepo = { root: panelRoot, own: tabProject, options: projectOptions, onPick: pickPanelRepo };
   // ⌘P: go to a file in the tab's repo.
-  const [quickOpenRoot, setQuickOpenRoot] = useState<string | null>(null);
+  const [quickOpen, setQuickOpen] = useState<{ root: string; fromPanel?: true } | null>(null);
   const openQuickOpen = useCallback(() => {
     const root = tabProjectRef.current;
-    if (root) setQuickOpenRoot(root);
+    if (root) setQuickOpen({ root });
     else setToast({ message: "No repo in this tab to search.", tone: "info", action: { label: "Pick one", onAction: () => openRailTab("files") } });
   }, [openRailTab]);
   // `file:line` links (W4): a terminal's ⌘-click, a conversation's tool
@@ -8842,20 +8835,22 @@ function App() {
   }, [openQuickOpen]);
   // A Changes row: that file's diff, in the Review pane over the working tree.
   const [reviewFocus, setReviewFocus] = useState<{ path: string; nonce: number } | null>(null);
-  const openRailDiff = (repo: string, path: string) => {
+  const openRailDiff = (repo: string, path: string) => openFromPanel(() => {
     codeReview.setSource("uncommitted");
     void codeReview.openReview(repo, "uncommitted");
     setReviewFocus({ path, nonce: Date.now() });
     selectSurface("review");
-  };
+  });
+  const openPanelQuickOpen = useCallback((root: string) => setQuickOpen({ root, fromPanel: true }), []);
+  const openPanelFile = useCallback((path: string, mode?: OpenFileMode) => openFromPanel(() => handleOpenFile(path, mode)), [openFromPanel, handleOpenFile]);
   const railOtherBody: ReactNode =
     railTab === "files" ? (
       <Suspense fallback={null}>
         <FilesRail
           {...panelRepo}
           activeFile={activeFile}
-          onOpenFile={handleOpenFile}
-          onQuickOpen={setQuickOpenRoot}
+          onOpenFile={openPanelFile}
+          onQuickOpen={openPanelQuickOpen}
         />
       </Suspense>
     ) : railTab === "talk" ? (
@@ -10702,9 +10697,9 @@ function App() {
         </Suspense>
       )}
       {/* ⌘P: go to a file under the rail's root (W4). */}
-      {quickOpenRoot && (
+      {quickOpen && (
         <Suspense fallback={null}>
-          <QuickOpen root={quickOpenRoot} onOpen={handleOpenFile} onClose={() => setQuickOpenRoot(null)} />
+          <QuickOpen root={quickOpen.root} onOpen={quickOpen.fromPanel ? openPanelFile : handleOpenFile} onClose={() => setQuickOpen(null)} />
         </Suspense>
       )}
       {/* Onboarding tour: replay from the menu always, or auto-run once on first

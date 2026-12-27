@@ -13,7 +13,7 @@
 // tab, the width clamp and the parse of what was stored. `RightRail.tsx`
 // draws it; App owns the state.
 
-import { activeTabOf, isPaneKind, paneIdsOf, type PaneKind, type WorkbenchState } from "./model";
+import { activeTabOf, isPaneKind, paneIdsOf, planKey, type PaneKind, type WorkbenchState } from "./model";
 
 export type RailTab = "discussion" | "talk" | "files" | "changes";
 
@@ -74,20 +74,35 @@ export function parseRailMemory(value: unknown): RailMemory {
 export const RAIL_MEMORY_KEY = "redline.rail.tabs";
 
 /** What kind of tab a mixed one is: the first of these it holds. */
-const TAB_KINDS: readonly PaneKind[] = ["plan", "drafter", "chat", "review", "browser", "file", "terminals"];
+const TAB_KINDS: readonly (PaneKind | "agent")[] = ["plan", "drafter", "chat", "agent", "review", "browser", "file", "terminals"];
 
 /** The kind of the tab on screen, by all it holds and never by which tile has
  *  the focus, so moving between two tiles can't open or close the rail. A
- *  plan's agent is one of the plan's own views. */
+ *  plan's agent is one of the plan's own views; one that a chat or a draft
+ *  launched is behind it in the same tab, which stays theirs until the plan
+ *  itself arrives. */
 export function tabKindOf(state: WorkbenchState): PaneKind {
   const set = state.sets[state.activeKey];
   const tab = set && activeTabOf(set);
   if (!set || !tab) return "door";
   const kinds = paneIdsOf(tab.root).map((id) => {
     const pane = set.panes[id];
-    return pane?.kind === "chat" && pane.data.source === "agent" ? "plan" : pane?.kind;
+    return pane?.kind === "chat" && pane.data.source === "agent" ? "agent" : pane?.kind;
   });
-  return TAB_KINDS.find((kind) => kinds.includes(kind)) ?? kinds[0] ?? "door";
+  const kind = TAB_KINDS.find((k) => kinds.includes(k)) ?? kinds[0] ?? "door";
+  return kind === "agent" ? "plan" : kind;
+}
+
+/** What the tab in front goes by when the rail is held open on it: its own
+ *  id, then the key of every plan in it. */
+export function frontKeys(state: WorkbenchState): string[] {
+  const set = state.sets[state.activeKey];
+  const tab = set && activeTabOf(set);
+  if (!set || !tab) return [];
+  return [tab.id, ...paneIdsOf(tab.root).flatMap((id) => {
+    const pane = set.panes[id];
+    return pane?.kind === "plan" ? [planKey(pane.data.sessionId)] : [];
+  })];
 }
 
 /** Whether the rail was left open, per kind of tab. */
