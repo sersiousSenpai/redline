@@ -42,7 +42,7 @@ import {
   type LandingPhase,
 } from "./lib/landing";
 import { FRONT_DOOR_TEXT_KEY, type LaunchDestination } from "./lib/frontDoor";
-import { readSharedDraft, writeSharedDraft } from "./hooks/useSharedDraft";
+import { forgetChat, readSharedDraft, writeSharedDraft } from "./hooks/useSharedDraft";
 import { arrivalFocus, arrivalMessage, isWritingKey, ownDoorLaunch, writingNow } from "./lib/planArrival";
 import { browserTarget, researchQuery, researchSearchUrl, researchSeed, ridesSubmit } from "./lib/planSearch";
 import { NEWTAB as NEWTAB_URL } from "./lib/browserTitle";
@@ -8372,9 +8372,8 @@ function App() {
 
   const chatFromFrontDoor = async () => {
     if (chatOpening || frontDoorLaunchingRef.current || (chatSeed && chatSeed.autoSend !== false)) return;
-    const text = getFrontDoorText();
-    const prompt = composePrompt(text, frontDoorAttachments);
-    if (!prompt) return;
+    const text = getFrontDoorText().trim();
+    if (!text && !frontDoorAttachments.length) return;
     frontDoorLaunchingRef.current = true;
     setChatOpening(true);
     // The door GROWS into the chat in place — the composer you were typing in
@@ -8389,10 +8388,14 @@ function App() {
       // user renames it themselves first. The chips are read alongside the
       // mint, as the sentence leaves the composer.
       const [chat, blocks] = await Promise.all([
-        invoke<Companion>("companion_create", { title: text.trim() }),
+        invoke<Companion>("companion_create", { title: text || "Picture" }),
         gatherContext("chat"),
       ]);
       const context = (await chatAttachment(chat.companionId, frontDoorBackend.backend, blocks))?.context;
+      // Its files become the chat's own: where its agent can read them, and
+      // gone when it is.
+      const prompt = !frontDoorAttachments.length ? text
+        : await import("./lib/attachmentCapture").then(m => m.firstMessage(text, frontDoorAttachments, { owner: `chat-${chat.companionId}`, inPlace: [frontDoorProject?.path] }));
       setChatId(chat.companionId);
       // The door becomes the chat in place — a pane of this set, springing
       // out of the island's box; a door with no tab of its own opens one.
@@ -9157,6 +9160,19 @@ function App() {
     );
   };
 
+  // A deleted chat leaves every place it was open, in any set, and takes its
+  // unsent words with it.
+  const chatDeleted = (id: string) => {
+    for (const [key, set] of Object.entries(wb.getState().sets)) {
+      for (const pane of Object.values(set?.panes ?? {})) {
+        if (pane.kind === "chat" && pane.data.source === "companion" && pane.data.companionId === id) wb.dispatch({ type: "closePane", key: key as SessionKey, paneId: pane.id });
+      }
+    }
+    if (id === chatId) { setChatId(null); setChatSeed(null); }
+    forgetChat(id);
+    refreshChats();
+  };
+
   // What Home's composer needs from the shell when a chat wears it.
   const chatComposer = {
     chips: contextChipsFor("chat"),
@@ -9164,6 +9180,7 @@ function App() {
     onDraftPrompt: (request: ChatPlanRequest) => { void continueChat(request, "drafter"); },
     onWebsearch: doorOpenTargets.some((t) => t.id === "browser") ? (text: string, files: string[]) => websearchFromFrontDoor({ text, files }) : undefined,
     onCreateProject: createFrontDoorProject,
+    onDeleted: chatDeleted,
   };
 
   // The sidebar's chat rows and a project group's "+".
@@ -9187,10 +9204,7 @@ function App() {
       }, (e) => setToast(String(e), 6000));
     },
     onDeleteChat: (id: string) => {
-      invoke("companion_delete", { companionId: id }).then(() => {
-        if (id === chatId) { setChatId(null); setChatSeed(null); }
-        refreshChats();
-      }, (e) => setToast(String(e), 6000));
+      invoke("companion_delete", { companionId: id }).then(() => chatDeleted(id), (e) => setToast(String(e), 6000));
     },
   });
   // What the sidebar reads beyond the sessions: the launches (every launch
@@ -9704,7 +9718,6 @@ function App() {
           return <ConversationHost visible={ctx.visible} rail={id === tabCompanion && !chatPane ? chatDockSlot : null}><CompanionRoom key={id} companionId={id} {...chatComposer} expanded cwd={chats.find(c => c.companionId === id)?.projectPath ?? null}
             projectOptions={projectOptions} lastLaunchProject={lastLaunchProject}
             onSelectChat={openChat} onClose={() => wb.dispatch({ type: "closePane", paneId: pane.id })}
-            onEmpty={() => { wb.dispatch({ type: "closePane", paneId: pane.id }); refreshChats(); }}
             onPlan={request => { void continueChatAsPlan(request); }} onRun={request => { void continueChatAsRun(request); }}
             receipt={chatReceipts[id] ?? null} onQueuePlan={queuedChatPlans.arm}
             queuedInstruction={queuedChatPlans.queued[id]?.instruction ?? null} onCancelQueuedPlan={() => queuedChatPlans.cancel(id)}
@@ -10768,7 +10781,6 @@ function App() {
               onOpenPlan={id => { tripDoor(); selectSessions(); setActiveId(id); selectSurface("document"); setViewedVersionNumber(null); void loadSession(id); }}
               onFix={applyReadinessFix}
                             onSelectChat={openChat}
-              onEmpty={() => { setChatId(null); setChatSeed(null); refreshChats(); }}
               // The agent's read-only file tools are scoped to
               // whatever folder the user is browsing; HOME when
               // there is none.

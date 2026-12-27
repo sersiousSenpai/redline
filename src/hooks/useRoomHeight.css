@@ -1,6 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /* How tall any chat's box may grow: half the window, or what its own pane has
    left once the header, the box's row and a few lines of the thread are in.
-   Past it the box scrolls its own text. */
-[data-chat-height] { --rl-box-max: min(50vh, max(60px, calc(var(--rl-room-h, 100vh) - 210px))); }
+   Past it the box scrolls its own text. A row of files takes its height from
+   the words; an agent's box has its status line above it. */
+[data-chat-height] { --rl-box-keep: 210px; --rl-box-max: min(50vh, max(60px, calc(var(--rl-room-h, 100vh) - var(--rl-box-keep)))); }
+[data-chat-height]:has(.rl-files:not([data-sent])) { --rl-box-keep: 290px; }
+.rl-convo[data-chat-height] { --rl-box-keep: 270px; }
+.rl-convo[data-chat-height]:has(.rl-files:not([data-sent])) { --rl-box-keep: 350px; }
+/* Any other box that grows with its text (`useAutoGrow`). */
 textarea.rl-grow-box { max-height: var(--rl-box-max, 50vh); overflow-y: auto; }

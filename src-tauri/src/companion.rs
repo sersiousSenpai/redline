@@ -736,7 +736,11 @@ pub fn system_prompt() -> &'static str {
              direction, through the write routes above. Everything you write is a \
              staged, reviewable artifact, never a silent change; confirm an \
              ambiguous target in one line first. In Chat mode never edit files or produce \
-             a plan, never call ExitPlanMode.\n\nBUILD MODE: Only when the turn explicitly says BUILD, edit files in the bound project. Change only what the user asked. Run the project checks, do not commit or push unless asked, and end with a short factual summary.\n",
+             a plan, never call ExitPlanMode.\n\n\
+             ATTACHED FILES: a message may end with a `Context:` list of paths. The \
+             user attached those files: Read each one (screenshots included) before \
+             answering. A message that is only the list is a screenshot sent without \
+             words; answer to what it shows.\n\nBUILD MODE: Only when the turn explicitly says BUILD, edit files in the bound project. Change only what the user asked. Run the project checks, do not commit or push unless asked, and end with a short factual summary.\n",
         );
         p
     })
@@ -997,49 +1001,10 @@ pub fn companion_rename(
         .map_err(|e| format!("failed to rename: {e}"))
 }
 
-/// Set (or clear) this chat's per-conversation model/effort override.
-///
-/// `model` is validated STRICTLY and `effort` permissively, because the CLI
-/// treats them differently: a bad `--model` fails the spawn outright, where a
-/// bad `--effort` only warns. Refusing a model here turns a dead turn into a
-/// dialog that never opens; refusing an effort would only block forward
-/// compatibility with a level a new model adds.
-#[tauri::command]
-pub fn companion_set_model(
-    companion: tauri::State<'_, CompanionState>,
-    companion_id: String,
-    model: Option<String>,
-    effort: Option<String>,
-) -> Result<(), String> {
-    fn clean(v: Option<String>) -> Option<String> {
-        v.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
-    }
-    let model = clean(model);
-    let effort = clean(effort);
-    if let Some(m) = model.as_deref() {
-        if !crate::seat::MODEL_OPTIONS.contains(&m) {
-            return Err(format!(
-                "unknown model `{m}` — one of {}",
-                crate::seat::MODEL_OPTIONS.join(", ")
-            ));
-        }
-    }
-    if let Some(e) = effort.as_deref() {
-        if !crate::seat::EFFORT_OPTIONS.contains(&e) {
-            tracing::warn!(effort = %e, "chat: unrecognized effort level, passing it through");
-        }
-    }
-    // The warm child runs the old model; the next turn spawns one on the new.
-    companion.warm.drop_chat(&companion_id);
-    companion
-        .db
-        .set_companion_seat(&companion_id, model.as_deref(), effort.as_deref())
-        .map_err(|e| format!("failed to set the model: {e}"))
-}
-
 #[tauri::command]
 pub fn companion_delete(
     companion: tauri::State<'_, CompanionState>,
+    app: AppHandle,
     companion_id: String,
 ) -> Result<(), String> {
     // `discard`, not `take`: queued sends target a conversation that is about
@@ -1048,12 +1013,20 @@ pub fn companion_delete(
         let _ = child.start_kill();
     }
     companion.warm.drop_chat(&companion_id);
-    // Nothing else to clean up: the rotation mark is a column on the row this
-    // deletes, so a recreated chat cannot inherit it.
+    // The rotation mark is a column on the row this deletes, so a recreated
+    // chat cannot inherit it.
     companion
         .db
         .delete_companion(&companion_id)
-        .map_err(|e| format!("failed to delete companion: {e}"))
+        .map_err(|e| format!("failed to delete companion: {e}"))?;
+    crate::fsbrowse::delete_attachments(&app, &attachment_owner(&companion_id));
+    Ok(())
+}
+
+/// The name this chat's files are kept under (`fsbrowse`), as the composer
+/// spells it.
+fn attachment_owner(companion_id: &str) -> String {
+    format!("chat-{companion_id}")
 }
 
 /// The CLI session a chat's NEXT Claude turn will continue, by the same rules
@@ -1078,6 +1051,7 @@ fn next_claude_session(db: &Database, companion_id: &str) -> Option<String> {
 #[tauri::command]
 pub async fn companion_prewarm(
     companion: tauri::State<'_, CompanionState>,
+    app: AppHandle,
     companion_id: Option<String>,
     cwd: Option<String>,
     harness: Option<ConversationHarness>,
@@ -1094,7 +1068,8 @@ pub async fn companion_prewarm(
     let fresh = id == NEXT_CHAT;
     let session = if fresh { None } else { next_claude_session(&companion.db, &id) };
     let saved = if fresh { (None, None) } else { companion.db.get_companion_seat(&id) };
-    let seat_flags = turn_model(&harness, saved).flags;
+    let mut seat_flags = turn_model(&harness, saved).flags;
+    seat_flags.extend(crate::fsbrowse::attachment_read_args(&app, &attachment_owner(&id)));
     let mode = mode.unwrap_or_default();
     let cwd = companion.db.companion_project(&id).or(cwd);
     let mut key_flags = seat_flags.clone();
@@ -1644,13 +1619,16 @@ fn start_companion_turn(
 
         // The per-conversation seat override. Resolved HERE so a chat whose
         // model changed mid-conversation takes effect on the very next turn.
-        let TurnModel { model, effort, flags: seat_flags } =
+        let TurnModel { model, effort, flags: mut seat_flags } =
             turn_model(&harness, companion.db.get_companion_seat(&companion_id));
         // The row follows a pick, so a colleague's consult (which has only the
         // row) asks the model the user is talking to.
         if harness.picked && !codex {
             let _ = companion.db.set_companion_seat(&companion_id, model.as_deref(), effort.as_deref());
         }
+        // The files the user gave this chat: without this its `claude` is
+        // refused the read (they live outside the project).
+        seat_flags.extend(crate::fsbrowse::attachment_read_args(&app, &attachment_owner(&companion_id)));
 
         // Polis ledger: a chat is always a session-tree ROOT (it is bound to no
         // object by design); first turns are captured with thread provenance.

@@ -247,7 +247,7 @@ describe("CommentComposer — attachments without a hint line", () => {
     const file = new File([new Uint8Array([137, 80, 78, 71])], "", { type: "image/png" });
     const paste = new Event("paste", { bubbles: true, cancelable: true });
     Object.defineProperty(paste, "clipboardData", {
-      value: { items: [{ kind: "file", getAsFile: () => file }] },
+      value: { items: [{ kind: "file", getAsFile: () => file }], getData: () => "" },
     });
     // The base64 read is async; stay inside act until the copy is requested.
     await act(async () => {

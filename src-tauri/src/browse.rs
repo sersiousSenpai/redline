@@ -1235,7 +1235,10 @@ fn start_browse_turn(
             .unwrap_or_else(|| "/".to_string());
 
         let resumed = prior_session.is_some();
-        let launch = browse.launch(&browse_id, prompt, &harness, prior_session, &cwd, true);
+        let mut launch = browse.launch(&browse_id, prompt, &harness, prior_session, &cwd, true);
+        if let Launch::Claude(args) = &mut launch {
+            args.extend(crate::fsbrowse::attachment_read_args(&app, &attachment_owner(&browse_id)));
+        }
         let (child, io) = browse.spawn_agent(launch, &cwd).await?;
         browse.mark_projects_sent(&session_key, project_paths);
 
@@ -1342,6 +1345,7 @@ pub fn browse_unqueue(
 #[tauri::command]
 pub fn browse_discard(
     browse: tauri::State<'_, BrowseState>,
+    app: AppHandle,
     browse_id: String,
 ) -> Result<(), String> {
     if let Some(mut child) = browse.turns.discard(&browse_id).and_then(|p| p.child) {
@@ -1357,7 +1361,13 @@ pub fn browse_discard(
         .db
         .delete_browse_thread(&browse_id)
         .map_err(|e| format!("failed to delete thread: {e}"))?;
+    crate::fsbrowse::delete_attachments(&app, &attachment_owner(&browse_id));
     Ok(())
+}
+
+/// The name a page chat's files are kept under (`fsbrowse`).
+pub fn attachment_owner(browse_id: &str) -> String {
+    format!("browse-{browse_id}")
 }
 
 // --- Streaming reader ------------------------------------------------------

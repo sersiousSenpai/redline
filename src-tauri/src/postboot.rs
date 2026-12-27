@@ -145,7 +145,10 @@ pub fn run(app: AppHandle) {
                 // Chat screenshots no message names any more, bounded per
                 // boot. Nobody waits on it, so it goes last.
                 let (app, db) = (app.clone(), store.database());
-                tokio::task::spawn_blocking(move || crate::thumbs::prune_chat_shots(&app, &db));
+                tokio::task::spawn_blocking(move || {
+                    crate::thumbs::prune_chat_shots(&app, &db);
+                    crate::fsbrowse::prune_attachments(&app);
+                });
             }
         }
         // Log it if the page's renderer bloats (docs/perf-budget.md rule 7).

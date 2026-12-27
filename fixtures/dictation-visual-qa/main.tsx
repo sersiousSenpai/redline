@@ -71,7 +71,7 @@ function Chat() {
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   return <>
     <div ref={setSlot} className="qa-room rl-frontdoor-chat-slot"/>
-    {slot && createPortal(<ChatRoom companionId="qa" onSelectChat={noop} onEmpty={noop} cwd={null} onClose={noop} expanded/>, slot)}
+    {slot && createPortal(<ChatRoom companionId="qa" onSelectChat={noop} onDeleted={noop} cwd={null} onClose={noop} expanded/>, slot)}
   </>;
 }
 

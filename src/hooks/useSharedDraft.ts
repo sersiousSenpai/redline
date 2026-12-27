@@ -58,6 +58,17 @@ export function writeSharedDraft(key: string, next: string | ((previous: string)
   notify(key);
 }
 
+/** A deleted chat takes what it had saved here with it: its unsent words and
+ *  files, its mode and its model. */
+export function forgetChat(companionId: string) {
+  for (const part of ["Draft", "Files", "Mode", "Harness"]) {
+    const key = `rl.chat${part}.${companionId}`;
+    drafts.delete(key);
+    unsaved.delete(key);
+    try { localStorage.removeItem(key); } catch { /* Nothing was kept. */ }
+  }
+}
+
 function useSubscription(key: string) {
   return useCallback((listener: () => void) => {
     const set = listeners.get(key) ?? new Set<() => void>();

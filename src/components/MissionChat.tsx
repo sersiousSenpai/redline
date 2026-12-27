@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
-import { useFileDropTarget } from "../hooks/useFileDropTarget";
-import { appendFileContext } from "../lib/fileDropPaths";
-import { useMemo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useChatFiles } from "../hooks/useChatFiles";
+import { useDraftFiles } from "../hooks/useDraftFiles";
+import { joinMessages, messageLabel } from "../lib/fileDropPaths";
+import { AttachmentTray } from "./AttachmentTray";
+import type { ClipboardEventHandler } from "react";
+import { useMemo, useEffect, useRef, useState } from "react";
 import { Copy, Pin, Target, X } from "lucide-react";
 import type { Mission, MissionFinding, MissionMessage } from "../types";
 import { useAgentTurn } from "../hooks/useAgentTurn";
 import { useStickToBottom } from "../hooks/useStickToBottom";
 import { useSharedDraft } from "../hooks/useSharedDraft";
-import { growBox, useRoomHeight } from "../hooks/useRoomHeight";
+import { useAutoGrow } from "../hooks/useAutoGrow";
+import { useRoomHeight } from "../hooks/useRoomHeight";
 import { ReplyBlock, UserTurn } from "./ReplyBlock";
 import { SendStopButton, sendState } from "./SendStopButton";
 import { QueueTray } from "./QueueTray";
@@ -129,6 +133,14 @@ export function MissionChat({
       extra: "synthesize",
     });
   }
+  function sendDraft() {
+    if (files.hold()) return;
+    stick();
+    send(draft);
+    setDraft("");
+  }
+  const box = useDraftFiles(draft, setDraft);
+  const files = useChatFiles({ area: roomRef, keeper: { owner: `mission-${missionId}` }, add: box.add, send: sendDraft });
   // Asked for from the page chat: once the thread has loaded and no reply is
   // running, the same turn the button below starts.
   useEffect(() => {
@@ -142,6 +154,7 @@ export function MissionChat({
   return (
     <div
       ref={roomRef}
+      data-file-drop-room="Drop to add to this mission"
       className="flex flex-col h-full min-h-0"
       style={{ background: "var(--color-paper)", borderLeft: "1px solid var(--color-rule)" }}
     >
@@ -208,10 +221,10 @@ export function MissionChat({
       </div>
 
       <QueueTray
-        rows={queue.map((row) => ({ id: row.id, text: row.body }))}
+        rows={queue.map((row) => ({ id: row.id, text: messageLabel(row.body) }))}
         onRemove={(id) => {
           void unqueue(id).then((text) => {
-            if (text) setDraft((prev) => (prev.trim() ? `${text}\n\n${prev}` : text));
+            if (text) setDraft((prev) => joinMessages(text, prev));
           });
         }}
       />
@@ -233,14 +246,11 @@ export function MissionChat({
           ✦ Synthesize → Drafter
         </button>
         <Composer
-          draft={draft}
-          setDraft={setDraft}
+          box={box}
+          error={files.error}
+          onPaste={files.onPaste}
           streaming={status === "streaming"}
-          onSend={() => {
-            stick();
-            send(draft);
-            setDraft("");
-          }}
+          onSend={sendDraft}
           onStop={cancel}
         />
       </div>
@@ -518,28 +528,33 @@ function MessageActions({
 }
 
 function Composer({
-  draft,
-  setDraft,
+  box,
+  error,
+  onPaste,
   streaming,
   onSend,
   onStop,
 }: {
-  draft: string;
-  setDraft: (next: string | ((previous: string) => string)) => void;
+  box: ReturnType<typeof useDraftFiles>;
+  /** Why the last file didn't land. */
+  error: string | null;
+  onPaste: ClipboardEventHandler;
   streaming: boolean;
   onSend: () => void;
   onStop: () => void;
 }) {
-  const taRef = useRef<HTMLTextAreaElement>(null);
-  const dropRef = useRef<HTMLDivElement>(null);
-  useFileDropTarget(dropRef, paths => setDraft(current => appendFileContext(current, paths)));
-  useLayoutEffect(() => growBox(taRef.current), [draft]);
+  const taRef = useAutoGrow<HTMLTextAreaElement>(box.text);
+  const full = !!box.text.trim() || box.files.length > 0;
   return (
-    <div ref={dropRef} className="flex items-end gap-1.5">
+    <>
+    <AttachmentTray files={box.files} onRemove={box.remove} />
+    {error && <div role="status" style={{ fontSize: "11px", color: "var(--color-warning-text)" }}>{error}</div>}
+    <div className="flex items-end gap-1.5">
       <textarea
         ref={taRef}
-        value={draft}
-        onChange={(e) => setDraft(e.target.value)}
+        value={box.text}
+        onChange={(e) => box.setText(e.target.value)}
+        onPaste={onPaste}
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.shiftKey) {
             e.preventDefault();
@@ -553,7 +568,7 @@ function Composer({
             : "Ask the orchestrator about your tabs…"
         }
         rows={2}
-        className="rl-grow-box flex-1 rounded px-2 py-1"
+        className="rl-grow-box rl-thin-scroll-y flex-1 rounded px-2 py-1"
         style={{
           fontSize: "12px",
           border: "1px solid var(--color-rule)",
@@ -563,7 +578,8 @@ function Composer({
           resize: "none",
         }}
       />
-      <SendStopButton state={sendState(streaming, !!draft.trim())} onSend={onSend} onStop={onStop} disabled={!draft.trim()} />
+      <SendStopButton state={sendState(streaming, full)} onSend={onSend} onStop={onStop} disabled={!full} />
     </div>
+    </>
   );
 }

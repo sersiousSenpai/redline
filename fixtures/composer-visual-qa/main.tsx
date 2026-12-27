@@ -54,7 +54,7 @@ function Scene() {
   </div>;
   return <div className="qa-shell">{sidebar}
     <main data-qa-scene className="qa-pane">
-      <ChatRoom companionId="qa" onSelectChat={noop} onEmpty={noop} cwd={null} onClose={noop} expanded
+      <ChatRoom companionId="qa" onSelectChat={noop} onDeleted={noop} cwd={null} onClose={noop} expanded
         projectOptions={PROJECTS} readiness={[SKILLS]} onFix={async () => true} onPlan={noop} onRun={noop} onDraft={noop} onDraftPrompt={noop} onWebsearch={() => true} onCreateProject={async () => null}/>
     </main>
   </div>;

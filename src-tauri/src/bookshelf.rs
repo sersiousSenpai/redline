@@ -247,6 +247,7 @@ pub fn bookshelf_delete_draft(
         .delete_draft(&draft_id)
         .map_err(|e| e.to_string())?;
     remove_source_dir(&app, &draft_id);
+    crate::fsbrowse::delete_attachments(&app, &crate::fork::draft_attachment_owner(&draft_id));
     Ok(())
 }
 

@@ -6532,7 +6532,7 @@ fn delete_session(
     if removed {
         // The comments that referenced them are gone; don't leave their files
         // behind in app data.
-        fsbrowse::delete_session_attachments(&app, &session_id);
+        fsbrowse::delete_attachments(&app, &session_id);
         let _ = app.emit(
             "session-status-changed",
             SessionEvent {
@@ -11992,7 +11992,6 @@ pub fn run() {
             companion::plan_origin_chat,
             companion::companion_graduations,
             companion::companion_rename,
-            companion::companion_set_model,
             companion::companion_delete,
             companion::companion_send,
             companion::companion_handoff_seed,

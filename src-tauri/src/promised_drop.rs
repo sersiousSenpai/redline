@@ -2,30 +2,41 @@
 // Copyright 2026 Yusuf Al-Bazian
 //! Resolves modern file URLs and file-promise drags onto the main webview.
 //!
-//! A screenshot's floating thumbnail doesn't exist on disk yet. Its drag
-//! carries an `NSFilePromise` ("I will write it wherever you tell me") rather
-//! than a file URL, and an image dragged out of Preview or a browser often
-//! carries only the image bytes. wry reads nothing but
-//! `NSFilenamesPboardType`, so such a drop reached the frontend as a `drop`
-//! with no paths, every target ignored it, and a screenshot had to settle on
-//! the desktop before it could be dragged in.
+//! A screenshot's floating thumbnail is dragged as a real file path, but one
+//! in macOS's own temporary folder, which it empties seconds after the drop: by
+//! the time an agent opened the path, the file was gone. Other sources carry
+//! no path at all: an `NSFilePromise` ("I will write it wherever you tell me"),
+//! or only the image bytes (an image dragged out of Preview or a browser). wry
+//! reads nothing but `NSFilenamesPboardType`, so such a drop reached the
+//! frontend as a `drop` with no paths and every target ignored it.
 //!
 //! This module wraps `performDragOperation:` on wry's webview class. For the
-//! main webview only, a drag from another app that carries no file paths is
-//! still handed to wry first (its empty `drop` ends every hover), and then:
+//! main webview only, a drag from another app is one of three things:
 //!
-//! - `public.file-url` items are read as NSURLs and delivered as real paths;
-//! - otherwise its promises are received into `<cache>/drops/<millis>/`, and once every
-//!   promised file has landed (or `PROMISE_TIMEOUT` passes with at least one
-//!   in) the paths go to the frontend as `PROMISED_DROP_EVENT`, positioned
-//!   where the drop happened, so the drop router (src/lib/nativeFileDrop.ts)
-//!   treats them like any other drop. A drop with nothing in by then delivers
-//!   its first file when it lands, up to `LATE_LIMIT` later, and never after;
-//! - with no promise, PNG or TIFF image data is written there as a PNG.
+//! - paths that will last (Finder, an editor): wry's method runs untouched;
+//! - paths in the temporary folder: the files are copied into
+//!   `<cache>/drops/<millis>/` before the drop returns, wry only hears that
+//!   the drag left (which ends every hover), and the copies go to the frontend
+//!   as `PROMISED_DROP_EVENT`, positioned where the drop happened, so the drop
+//!   router (src/lib/nativeFileDrop.ts) treats them like any other drop;
+//! - no paths wry can read: wry still gets the drop first (its empty `drop`
+//!   ends every hover), and then
+//!   - `public.file-url` items are read as NSURLs and delivered as real paths;
+//!   - otherwise its promises are received into a folder of the same kind, and
+//!     once every promised file has landed (or `PROMISE_TIMEOUT` passes with at
+//!     least one in) they are delivered. A drop with nothing in by then
+//!     delivers its first file when it lands, up to `LATE_LIMIT` later, and
+//!     never after;
+//!   - with no promise, PNG or TIFF image data is written there as a PNG.
 //!
-//! Everything else (browser tabs, ordinary file drops, drags that start
-//! inside Redline) runs wry's method untouched, and any failure to install
-//! logs and leaves drops exactly as they were.
+//! Every drop leaves a line or two in `<cache>/drops/drops.log`: what kinds of
+//! data it offered and what became of it, in types and counts, never a name or
+//! a byte of what was dropped. The app's own log goes to a terminal nobody has
+//! open, so this is where to look when a drop goes nowhere.
+//!
+//! Everything else (browser tabs, drags that start inside Redline) runs wry's
+//! method untouched, and any failure to install logs and leaves drops exactly
+//! as they were.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -48,6 +59,11 @@ const LATE_LIMIT: Duration = Duration::from_secs(15);
 const DROP_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// What a drop that carried only image data is saved as.
 const IMAGE_NAME: &str = "image.png";
+/// The record of recent drops, beside their folders. Not named like one, so
+/// the startup sweep leaves it alone.
+const LOG_NAME: &str = "drops.log";
+/// Past this the record starts over: a few hundred drops.
+const LOG_MAX_BYTES: u64 = 64 * 1024;
 
 /// `PROMISED_DROP_EVENT`'s payload. `position` is in the logical,
 /// top-left-origin points wry gives Tauri's own drop event.
@@ -177,6 +193,70 @@ fn prune_drops(root: &Path, now_ms: u64) -> usize {
         .count()
 }
 
+/// Whether macOS will delete this file on its own: it is in the per-user
+/// temporary area, where a screenshot waits while its thumbnail is up.
+fn is_temporary(path: &Path) -> bool {
+    path.starts_with("/var/folders") || path.starts_with("/private/var/folders")
+}
+
+/// `paths` with each temporary file replaced by a copy of ours, in `<root>`,
+/// and how many were. A folder, a file already gone or a failed copy keeps the
+/// path it came with: no worse than before.
+fn keep_temporary(root: &Path, paths: &[PathBuf], now_ms: u64) -> (Vec<PathBuf>, usize) {
+    let mut dir: Option<PathBuf> = None;
+    let mut kept = 0;
+    let paths = paths
+        .iter()
+        .map(|path| {
+            let Some(name) = path.file_name().filter(|_| is_temporary(path) && path.is_file()) else {
+                return path.clone();
+            };
+            if dir.is_none() {
+                dir = fresh_drop_dir(root, now_ms).ok();
+            }
+            let Some(dir) = &dir else { return path.clone() };
+            let copy = crate::dedup_path(dir, &name.to_string_lossy());
+            match std::fs::copy(path, &copy) {
+                Ok(_) => {
+                    kept += 1;
+                    copy
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "promised_drop: could not copy a temporary file");
+                    path.clone()
+                }
+            }
+        })
+        .collect();
+    (paths, kept)
+}
+
+/// Add a line to the record of drops. Types and counts only: the caller has
+/// nothing else to say, and the file is one a user may be asked to send.
+fn log_drop(root: &Path, now_ms: u64, line: &str) {
+    tracing::info!("promised_drop: {line}");
+    let path = root.join(LOG_NAME);
+    let full = std::fs::metadata(&path).is_ok_and(|m| m.len() > LOG_MAX_BYTES);
+    let _ = std::fs::create_dir_all(root);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!full)
+        .truncate(full)
+        .open(&path);
+    if let Ok(mut file) = file {
+        use std::io::Write;
+        let _ = writeln!(file, "{} {line}", utc_stamp(now_ms));
+    }
+}
+
+/// `2026-12-26 20:31:07Z`.
+fn utc_stamp(ms: u64) -> String {
+    let secs = ms / 1_000 % 86_400;
+    let day = crate::transcript::utc_day(ms as i64);
+    format!("{day} {:02}:{:02}:{:02}Z", secs / 3_600, secs / 60 % 60, secs % 60)
+}
+
 fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -229,7 +309,7 @@ mod native {
     use block2::RcBlock;
     use objc2::rc::{autoreleasepool, Retained};
     use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, ProtocolObject, Sel};
-    use objc2::{sel, ClassType};
+    use objc2::{msg_send, sel, ClassType};
     #[allow(deprecated)]
     use objc2_app_kit::NSFilenamesPboardType;
     use objc2_app_kit::{
@@ -367,54 +447,108 @@ mod native {
                 &*(sender as *const ProtocolObject<dyn NSDraggingInfo>),
             )
         };
-        let pending = catch_unwind(AssertUnwindSafe(|| without_files(view, info)))
+        let Some(drag) = catch_unwind(AssertUnwindSafe(|| outside_drag(view, info)))
             .ok()
-            .flatten();
-        // wry first, always: for a promise its `drop` has no paths, which is
-        // what ends every target's hover state.
-        let handled = unsafe { (hook.original)(this, cmd, sender) };
-        let Some((pasteboard, position)) = pending else {
-            return handled;
+            .flatten()
+        else {
+            return unsafe { (hook.original)(this, cmd, sender) };
         };
-        match catch_unwind(AssertUnwindSafe(|| resolve(hook, &pasteboard, position))) {
-            Ok(true) => Bool::YES,
-            _ => handled,
+        let lasting = !drag.paths.iter().any(|path| is_temporary(path));
+        if !drag.paths.is_empty() && lasting {
+            log_drop(&hook.root, now_ms(), &format!("{} -> passed on as is", drag.summary()));
+            return unsafe { (hook.original)(this, cmd, sender) };
+        }
+        if lasting {
+            // wry first: its `drop` has no paths here, which is what ends
+            // every target's hover state.
+            let handled = unsafe { (hook.original)(this, cmd, sender) };
+            return match catch_unwind(AssertUnwindSafe(|| resolve(hook, &drag))) {
+                Ok(true) => Bool::YES,
+                _ => handled,
+            };
+        }
+        // wry would hand over a path that is about to stop existing. It hears
+        // that the drag left instead, which ends the hovers the same way.
+        // SAFETY: wry's own `draggingExited:`, on the view and the info AppKit
+        // just gave this method.
+        let _: () = unsafe { msg_send![view, draggingExited: info] };
+        match catch_unwind(AssertUnwindSafe(|| rescue(hook, &drag))) {
+            Ok(()) => Bool::YES,
+            Err(_) => unsafe { (hook.original)(this, cmd, sender) },
         }
     }
 
-    /// A drag wry would hand over without paths: from another app, carrying
-    /// no file names. Returns its pasteboard and the drop point, computed
-    /// exactly as wry computes the position of its own drop event.
-    fn without_files(
-        view: &NSView,
-        info: &ProtocolObject<dyn NSDraggingInfo>,
-    ) -> Option<(Retained<NSPasteboard>, DropPosition)> {
-        // In-app drags (a selection, an image inside Redline) stay as they were.
+    /// A drop from another app: what it carries and where it landed.
+    struct Drag {
+        pasteboard: Retained<NSPasteboard>,
+        /// The drop point, computed exactly as wry computes its own event's.
+        position: DropPosition,
+        /// The paths wry would deliver.
+        paths: Vec<PathBuf>,
+    }
+
+    impl Drag {
+        /// What it offers, for the record: kinds and counts, no names.
+        fn summary(&self) -> String {
+            let types = self
+                .pasteboard
+                .types()
+                .map(|types| types.iter().map(|t| t.to_string()).collect::<Vec<_>>())
+                .unwrap_or_default();
+            let temporary = self.paths.iter().filter(|path| is_temporary(path)).count();
+            format!("types=[{}] paths={} temporary={temporary}", types.join(", "), self.paths.len())
+        }
+    }
+
+    /// `None` for a drag that started inside Redline (a selection, an image):
+    /// those stay as they were.
+    fn outside_drag(view: &NSView, info: &ProtocolObject<dyn NSDraggingInfo>) -> Option<Drag> {
         if info.draggingSource().is_some() {
             return None;
         }
         let pasteboard = info.draggingPasteboard();
-        if wry_reads_files(&pasteboard) {
-            return None;
-        }
         let at = info.draggingLocation();
         let position = DropPosition {
             x: at.x as i32,
             y: (view.frame().size.height - at.y) as i32,
         };
-        Some((pasteboard, position))
+        let paths = wry_paths(&pasteboard);
+        Some(Drag { pasteboard, position, paths })
     }
 
-    /// If wry can deliver paths, let it do so once. Merely advertising the
-    /// legacy type is insufficient: some sources return an empty filenames
-    /// list but still carry usable public.file-url objects.
-    fn wry_reads_files(pasteboard: &NSPasteboard) -> bool {
+    /// The paths wry will find, if any. Merely advertising the legacy type is
+    /// not enough: some sources return an empty filenames list but still carry
+    /// usable public.file-url objects.
+    fn wry_paths(pasteboard: &NSPasteboard) -> Vec<PathBuf> {
         #[allow(deprecated)]
         let legacy = unsafe { NSFilenamesPboardType };
         pasteboard
             .propertyListForType(legacy)
             .and_then(|value| value.downcast::<NSArray>().ok())
-            .is_some_and(|paths| !paths.is_empty())
+            .map(|paths| {
+                paths
+                    .iter()
+                    .filter_map(|path| path.downcast::<NSString>().ok())
+                    .map(|path| PathBuf::from(path.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Deliver a drop whose files macOS is about to delete: our copies of
+    /// them. If they are already gone, whatever else the drag offers.
+    fn rescue(hook: &'static Hook, drag: &Drag) {
+        let summary = drag.summary();
+        let gone = !drag.paths.iter().any(|path| path.exists());
+        if gone && (offers_promise(&drag.pasteboard) || offers_image(&drag.pasteboard)) {
+            log_drop(&hook.root, now_ms(), &format!("{summary} -> temporary file already gone, using the rest"));
+            if receive_or_save(hook, drag) {
+                return;
+            }
+        }
+        let (paths, kept) = keep_temporary(&hook.root, &drag.paths, now_ms());
+        log_drop(&hook.root, now_ms(), &format!("{summary} -> copied {kept} of {}", paths.len()));
+        deliver(hook, paths, drag.position);
     }
 
     /// AppKit decodes percent escapes and file-reference URLs for us. Reading
@@ -445,35 +579,64 @@ mod native {
 
     /// Start turning what the drag carried into files. False when it carried
     /// nothing that could become one.
-    fn resolve(hook: &'static Hook, pasteboard: &NSPasteboard, position: DropPosition) -> bool {
-        let paths = file_url_paths(pasteboard);
-        if !paths.is_empty() {
-            tracing::debug!(
-                files = paths.len(),
-                "promised_drop: delivering public.file-url fallback"
-            );
-            deliver(hook, paths, position);
+    fn resolve(hook: &'static Hook, drag: &Drag) -> bool {
+        let summary = drag.summary();
+        let urls = file_url_paths(&drag.pasteboard);
+        if urls.iter().any(|path| path.exists()) {
+            let (paths, kept) = keep_temporary(&hook.root, &urls, now_ms());
+            log_drop(&hook.root, now_ms(), &format!("{summary} -> {} from file URLs, {kept} copied", paths.len()));
+            deliver(hook, paths, drag.position);
             return true;
         }
+        let route = if offers_promise(&drag.pasteboard) {
+            "waiting for promised files"
+        } else if offers_image(&drag.pasteboard) {
+            "saving its image"
+        } else {
+            "nothing usable"
+        };
+        log_drop(&hook.root, now_ms(), &format!("{summary} -> {route}"));
+        receive_or_save(hook, drag)
+    }
+
+    fn promises(pasteboard: &NSPasteboard) -> Vec<Retained<NSFilePromiseReceiver>> {
         let classes = NSArray::<AnyClass>::from_slice(&[NSFilePromiseReceiver::class()]);
         // SAFETY: `NSFilePromiseReceiver` implements `NSPasteboardReading`,
         // and no options is the documented default.
-        let receivers: Vec<Retained<NSFilePromiseReceiver>> =
-            unsafe { pasteboard.readObjectsForClasses_options(&classes, None) }
-                .map(|found| {
-                    found
-                        .iter()
-                        .filter_map(|item| item.downcast::<NSFilePromiseReceiver>().ok())
-                        .collect()
-                })
-                .unwrap_or_default();
+        unsafe { pasteboard.readObjectsForClasses_options(&classes, None) }
+            .map(|found| {
+                found
+                    .iter()
+                    .filter_map(|item| item.downcast::<NSFilePromiseReceiver>().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn offers_promise(pasteboard: &NSPasteboard) -> bool {
+        !promises(pasteboard).is_empty()
+    }
+
+    fn image_kind(pasteboard: &NSPasteboard) -> Option<Retained<NSString>> {
+        let kinds = unsafe { [NSPasteboardTypePNG, NSPasteboardTypeTIFF] };
+        pasteboard.availableTypeFromArray(&NSArray::from_slice(&kinds))
+    }
+
+    fn offers_image(pasteboard: &NSPasteboard) -> bool {
+        image_kind(pasteboard).is_some()
+    }
+
+    /// Call in the drag's promises, or save its image data. False when it has
+    /// neither.
+    fn receive_or_save(hook: &'static Hook, drag: &Drag) -> bool {
+        let (pasteboard, position) = (&drag.pasteboard, drag.position);
+        let receivers = promises(pasteboard);
         if !receivers.is_empty() {
             receive(hook, &receivers, position);
             return true;
         }
         let png = unsafe { NSPasteboardTypePNG };
-        let image_types = NSArray::from_slice(&[png, unsafe { NSPasteboardTypeTIFF }]);
-        let Some(kind) = pasteboard.availableTypeFromArray(&image_types) else {
+        let Some(kind) = image_kind(pasteboard) else {
             return false;
         };
         let Some(data) = pasteboard.dataForType(&kind) else {
@@ -500,6 +663,7 @@ mod native {
                 return;
             }
         };
+        let started = now_ms();
         let arrivals = Arc::new(Mutex::new(Arrivals::default()));
         let reading = Arc::clone(&arrivals);
         let reader = RcBlock::new(move |url: NonNull<NSURL>, error: *mut NSError| {
@@ -511,8 +675,10 @@ mod native {
                         .path()
                         .map(|path| PathBuf::from(path.to_string()))
                 } else {
-                    let reason = unsafe { &*error }.localizedDescription().to_string();
-                    tracing::warn!(%reason, "promised_drop: a promised file was not written");
+                    // The code, not the description: that one names the file.
+                    let error = unsafe { &*error };
+                    let line = format!("promise failed: {} {}", error.domain(), error.code());
+                    log_drop(&hook.root, now_ms(), &line);
                     None
                 };
                 let ready = reading
@@ -520,6 +686,8 @@ mod native {
                     .ok()
                     .and_then(|mut arrivals| arrivals.settle(path));
                 if let Some(paths) = ready {
+                    let line = format!("promise kept: {} files in {} ms", paths.len(), now_ms() - started);
+                    log_drop(&hook.root, now_ms(), &line);
                     deliver(hook, paths, position);
                 }
             }));
@@ -559,15 +727,13 @@ mod native {
                 .ok()
                 .and_then(|mut arrivals| arrivals.expire());
             if let Some(paths) = late {
-                tracing::warn!(
-                    files = paths.len(),
-                    "promised_drop: delivered what arrived before the deadline"
-                );
+                let line = format!("promise half kept: {} files by the deadline", paths.len());
+                log_drop(&hook.root, now_ms(), &line);
                 deliver(hook, paths, position);
             }
             tokio::time::sleep(LATE_LIMIT).await;
             if arrivals.lock().is_ok_and(|mut arrivals| arrivals.abandon()) {
-                tracing::warn!("promised_drop: gave up on a drop whose files never landed");
+                log_drop(&hook.root, now_ms(), "promise broken: no file landed");
             }
         });
     }
@@ -580,7 +746,7 @@ mod native {
             autoreleasepool(|_| tiff_to_png(&bytes))
         };
         let Some(png) = png else {
-            tracing::warn!("promised_drop: the dropped image could not be read");
+            log_drop(&hook.root, now_ms(), "image could not be read");
             return;
         };
         let file = match fresh_drop_dir(&hook.root, now_ms()) {
@@ -594,6 +760,7 @@ mod native {
             tracing::warn!(%error, "promised_drop: could not save the dropped image");
             return;
         }
+        log_drop(&hook.root, now_ms(), "image saved");
         deliver(hook, vec![file], position);
     }
 
@@ -617,7 +784,7 @@ mod native {
     mod tests {
         use super::*;
         use objc2::runtime::NSObject;
-        use objc2::{define_class, msg_send};
+        use objc2::define_class;
 
         define_class!(
             #[unsafe(super(NSObject))]
@@ -711,7 +878,7 @@ mod native {
                 let files = NSArray::from_slice(&[&*NSString::from_str("/tmp/file.txt")]);
                 // SAFETY: the legacy filenames property list is an array of NSString paths.
                 assert!(unsafe { board.setPropertyList_forType(&files, legacy) });
-                assert!(wry_reads_files(&board));
+                assert_eq!(wry_paths(&board), [PathBuf::from("/tmp/file.txt")]);
                 board.clearContents();
             });
         }
@@ -729,7 +896,31 @@ mod native {
                 assert!(board
                     .availableTypeFromArray(&NSArray::from_slice(&[legacy]))
                     .is_some());
-                assert!(!wry_reads_files(&board));
+                assert!(wry_paths(&board).is_empty());
+                board.clearContents();
+            });
+        }
+
+        /// What a screenshot's thumbnail puts on the pasteboard, as AppKit
+        /// shows it to wry: one path, in the folder macOS empties.
+        #[test]
+        fn a_file_url_alone_reaches_wry_as_a_path_and_is_named_only_by_kind() {
+            autoreleasepool(|_| {
+                let board = NSPasteboard::pasteboardWithUniqueName();
+                board.clearContents();
+                let path = "/var/folders/ab/T/TemporaryItems/NSIRD_x/Screenshot secret.png";
+                let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+                assert!(board.setString_forType(
+                    &url.absoluteString().unwrap(),
+                    &NSString::from_str("public.file-url")
+                ));
+                let paths = wry_paths(&board);
+                assert_eq!(paths, [PathBuf::from(path)]);
+                assert!(!offers_promise(&board) && !offers_image(&board));
+                let drag = Drag { pasteboard: board.clone(), position: DropPosition { x: 0, y: 0 }, paths };
+                let summary = drag.summary();
+                assert!(summary.contains("public.file-url") && summary.ends_with("paths=1 temporary=1"), "{summary}");
+                assert!(!summary.contains("Screenshot"), "{summary}");
                 board.clearContents();
             });
         }
@@ -897,6 +1088,49 @@ mod tests {
         assert_eq!(first, root.join("1000"));
         assert_eq!(second, root.join("1001"));
         assert!(first.is_dir() && second.is_dir());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_file_macos_is_about_to_delete_is_copied_and_others_keep_their_path() {
+        let root = temp_root("keep");
+        // The test's own temporary folder is the real thing: /var/folders/….
+        let source = temp_root("source");
+        std::fs::create_dir_all(source.join("folder")).unwrap();
+        let shot = source.join("Screenshot 1.png");
+        std::fs::write(&shot, b"png").unwrap();
+        assert!(is_temporary(&shot), "{}", shot.display());
+        assert!(is_temporary(Path::new("/private/var/folders/ab/T/x.png")));
+        assert!(!is_temporary(Path::new("/Users/me/Desktop/Screenshot 1.png")));
+        assert!(!is_temporary(Path::new("/tmp/x.png")));
+
+        let lasting = PathBuf::from("/Users/me/Desktop/a.png");
+        let missing = source.join("gone.png");
+        let dropped = [shot.clone(), lasting.clone(), missing.clone(), source.join("folder"), shot.clone()];
+        let (paths, kept) = keep_temporary(&root, &dropped, 5);
+        assert_eq!(kept, 2);
+        assert_eq!(paths[0], root.join("5/Screenshot 1.png"));
+        assert_eq!(paths[1..4], [lasting, missing, source.join("folder")]);
+        assert_eq!(paths[4], root.join("5/Screenshot 1 (1).png"));
+        std::fs::remove_dir_all(&source).unwrap();
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), b"png", "the copy outlives the original");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_record_is_dated_bounded_and_survives_the_sweep() {
+        assert_eq!(utc_stamp(0), "1970-01-01 00:00:00Z");
+        assert_eq!(utc_stamp(1_798_317_067_000), "2026-12-26 20:31:07Z");
+        assert_eq!(utc_stamp(1_709_164_800_000), "2024-02-29 00:00:00Z");
+        let root = temp_root("log");
+        log_drop(&root, 0, "one");
+        log_drop(&root, 1_000, "two");
+        let log = root.join(LOG_NAME);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "1970-01-01 00:00:00Z one\n1970-01-01 00:00:01Z two\n");
+        assert_eq!(prune_drops(&root, u64::MAX), 0);
+        std::fs::write(&log, vec![b'x'; LOG_MAX_BYTES as usize + 1]).unwrap();
+        log_drop(&root, 0, "three");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "1970-01-01 00:00:00Z three\n");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

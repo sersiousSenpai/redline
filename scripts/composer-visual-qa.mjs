@@ -55,7 +55,7 @@ async function menuChecks(tag, chip) {
 }
 try {
   await mkdir(output, { recursive: true });
-  for (const file of ["src/components/ComposerLook.css", "src/components/CompactComposer.css", "src/components/ComposerMenu.tsx", "src/components/ChatModePicker.tsx", "src/components/plan/ComposerNotices.tsx", "src/components/FrontDoor.tsx", "src/components/plan/NoticeStrip.tsx"]) {
+  for (const file of ["src/components/ComposerLook.css", "src/components/CompactComposer.css", "src/components/ComposerMenu.tsx", "src/components/ComposerFiles.tsx", "src/components/plan/ComposerNotices.tsx", "src/components/FrontDoor.tsx", "src/components/plan/NoticeStrip.tsx"]) {
     report.sourceSha256[file] = createHash("sha256").update(await readFile(path.join(root, file))).digest("hex");
   }
   server = await createServer({ configFile: false, root, cacheDir: path.join(temporary, "vite-cache"), optimizeDeps: { entries: ["fixtures/composer-visual-qa/index.html"], include: ["@tauri-apps/plugin-deep-link", "@tauri-apps/api/dpi"] }, plugins: [react(), tailwindcss()], resolve: { alias: [

@@ -46,7 +46,7 @@ function DoorChat({ room }: { room: boolean }) {
     <main className="qa-plate">Synthetic plate</main>
     <footer className="qa-footer"/>
     <div data-qa-scene ref={setSlot} className={`qa-door-chat rl-frontdoor-chat-slot ${room ? "is-room" : "is-card"}`}/>
-    {slot && createPortal(<ChatRoom companionId="qa" onSelectChat={noop} onEmpty={noop} cwd={null} onClose={noop} expanded={room}
+    {slot && createPortal(<ChatRoom companionId="qa" onSelectChat={noop} onDeleted={noop} cwd={null} onClose={noop} expanded={room}
       projectOptions={[{ path: "/projects/redline", name: "Redline", source: "workspace" }]} onPlan={noop} onRun={noop} onDraft={noop} onDraftPrompt={noop} onWebsearch={() => true}/>, slot)}
   </>;
 }

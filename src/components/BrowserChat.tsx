@@ -31,6 +31,9 @@ import type { RunningPageAction } from "../hooks/usePageActions";
 import { useStickToBottom } from "../hooks/useStickToBottom";
 import { useSharedDraft } from "../hooks/useSharedDraft";
 import { useRoomHeight } from "../hooks/useRoomHeight";
+import { useChatFiles } from "../hooks/useChatFiles";
+import { isPicture, pictureSize } from "../lib/pictures";
+import { appendFileContext, joinMessages, messageLabel, splitFileContext } from "../lib/fileDropPaths";
 import { useDictationComposer } from "../lib/dictationComposer";
 import { ReplyBlock, UserTurn } from "./ReplyBlock";
 import { ThreadMeterStrip } from "./TurnFooter";
@@ -38,7 +41,7 @@ import { contextResets, type Activity, type TurnMeter } from "../lib/turnMeter";
 import { BrowserMenuItem, BrowserPopover } from "./BrowserSurfaces";
 import { BrowseHarnessChip, useBrowseHarness } from "./BrowseHarnessChip";
 import { BrowserChatComposer } from "./BrowserChatComposer";
-import { EmptyChat, pictureUrl, StatusRail, TurnContext, useTaskListPeek, WorkRows, type RailMission, type RailTray } from "./BrowserChatParts";
+import { EmptyChat, StatusRail, TurnContext, useTaskListPeek, WorkRows, type RailMission, type RailTray } from "./BrowserChatParts";
 import { agentLabelFor, backendLabel } from "../lib/backendChoice";
 import "./BrowserChat.css";
 
@@ -150,22 +153,11 @@ function readChips(raw: string): TurnChip[] {
  *  carries when that is all it is. */
 function queuedText(body: string): string {
   const parts = userTurnParts(body);
-  return parts.text || parts.chips.map((chip) => chip.label).join(" · ") || body;
+  return messageLabel(parts.text) || parts.chips.map((chip) => chip.label).join(" · ") || body;
 }
 
 /** Whether a key is aimed at something the user types in. */
 const typingIn = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
-
-/** A picture file's size, read before it is attached so the card can keep
- *  its box (BC-40). */
-function pictureSize(data: string): Promise<{ width: number; height: number }> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight });
-    img.onerror = () => reject(new Error("Couldn't read that image"));
-    img.src = data;
-  });
-}
 
 /** A discussion with a browse agent that can see and drive the active browser
  *  tab, keyed by a per-tab `browseId` rather than a comment. Laid out the way
@@ -448,6 +440,7 @@ export const BrowserChat = memo(function BrowserChat({
 
   /** One send from the composer: its chips and its text, as one message. */
   function sendDraft() {
+    if (files.hold()) return;
     const text = composeTurn(chips, draft);
     if (!text) return;
     // Sending jumps to the bottom to see the message and the reply begin;
@@ -466,7 +459,7 @@ export const BrowserChat = memo(function BrowserChat({
       if (!text) return;
       const parts = userTurnParts(text);
       addChips(parts.chips);
-      if (parts.text) setDraft((prev) => (prev.trim() ? `${parts.text}\n\n${prev}` : parts.text));
+      if (parts.text) setDraft((prev) => joinMessages(parts.text, prev));
     });
   }
 
@@ -483,7 +476,26 @@ export const BrowserChat = memo(function BrowserChat({
   // stands down, its words kept, when another surface takes the mic or the
   // panel closes.
   const capsuleRef = useRef<HTMLDivElement>(null);
-  const dictation = useDictationComposer(capsuleRef, { send: true, polish: true, keep: setDraft }, composerRef);
+  const dictation = useDictationComposer(capsuleRef, { send: true, polish: true, keep: (add) => setDraft((prev) => { const { text, files } = splitFileContext(prev); return appendFileContext(add(text), files); }) }, composerRef);
+
+  // Files dropped anywhere on the chat or pasted into its box. A picture is
+  // sized before it is attached, so its card keeps its box (BC-40).
+  const files = useChatFiles({
+    area: frameRef,
+    keeper: { owner: `browse-${browseId}` },
+    add: async (paths) => {
+      const rest: string[] = [];
+      for (const path of paths) {
+        const size = isPicture(path) ? await pictureSize(path).catch(() => null) : null;
+        const label = path.split("/").pop() ?? path;
+        if (size) addChips([{ kind: "image", label, path, ...size, body: attachmentBody("image", label, path, size.width, size.height) }]);
+        else rest.push(path);
+      }
+      if (rest.length) setDraft((prev) => appendFileContext(prev, rest));
+      setAttachError(null);
+    },
+    send: sendDraft,
+  });
 
   const attach = {
     onScreenshot: () => {
@@ -493,9 +505,11 @@ export const BrowserChat = memo(function BrowserChat({
         key: `chat-${crypto.randomUUID()}`,
         width: 1200,
       }).then(
-        (shot) => {
+        async (shot) => {
+          // The chat's own copy: page thumbnails are cleared out on their own.
+          const path = await import("../lib/attachmentCapture").then((m) => m.importFile(`browse-${browseId}`, shot.path)).then((saved) => saved.path, () => shot.path);
           setAttachError(null);
-          addChips([{ kind: "screenshot", label, path: shot.path, width: shot.pixelWidth, height: shot.pixelHeight, body: attachmentBody("screenshot", label, shot.path, shot.pixelWidth, shot.pixelHeight) }]);
+          addChips([{ kind: "screenshot", label, path, width: shot.pixelWidth, height: shot.pixelHeight, body: attachmentBody("screenshot", label, path, shot.pixelWidth, shot.pixelHeight) }]);
         },
         () => setAttachError("Couldn't capture the page — it has to be on screen."),
       );
@@ -503,17 +517,7 @@ export const BrowserChat = memo(function BrowserChat({
     onImage: () => {
       void (async () => {
         const picked = await openDialog({ multiple: false, filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "webp"] }] }).catch(() => null);
-        if (typeof picked !== "string") return;
-        try {
-          const file = await invoke<{ data: string | null }>("read_file_base64", { path: picked });
-          if (!file.data) throw new Error("That image is too large to attach.");
-          const size = await pictureSize(pictureUrl(picked, file.data));
-          const label = picked.split("/").pop() ?? picked;
-          setAttachError(null);
-          addChips([{ kind: "image", label, path: picked, ...size, body: attachmentBody("image", label, picked, size.width, size.height) }]);
-        } catch (error) {
-          setAttachError(error instanceof Error ? error.message : String(error));
-        }
+        if (typeof picked === "string") files.keep([picked]);
       })();
     },
     onPickElement,
@@ -529,6 +533,7 @@ export const BrowserChat = memo(function BrowserChat({
     <ConversationSourceContext.Provider value={{ conversationKind: "browse", conversationId: browseId, messages }}>
     <div
       ref={frameRef}
+      data-file-drop-room="Drop to add to this chat"
       className="rb-chat-frame flex flex-col h-full min-h-0 min-w-0 overflow-hidden"
       data-browser-chat
       style={
@@ -660,7 +665,8 @@ export const BrowserChat = memo(function BrowserChat({
           dictation={dictation}
           picker={<BrowseHarnessChip harness={harness} footer />}
           attach={attach}
-          error={attachError}
+          error={attachError ?? files.error}
+          onPaste={files.onPaste}
           onSend={sendDraft}
           onStop={cancel}
         />

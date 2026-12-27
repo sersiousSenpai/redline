@@ -20,13 +20,3 @@ export function useRoomHeight(ref: RefObject<HTMLElement | null>) {
     return () => seen.disconnect();
   }, [ref]);
 }
-
-/** Fits a box with its own frame (`.rl-grow-box`) to the text in it, up to
- *  the limit above. Out of sight it measures nothing: the stylesheet's height
- *  stands, or the box would come back pinned at none. */
-export function growBox(box: HTMLTextAreaElement | null) {
-  if (!box) return;
-  box.style.height = "auto";
-  const height = box.scrollHeight;
-  box.style.height = height ? `${height + box.offsetHeight - box.clientHeight}px` : "";
-}

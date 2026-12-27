@@ -141,7 +141,7 @@ try {
     await click("[data-browser-chat-composer] textarea"); await cdp.call("Input.insertText", { text: "A browser conversation draft with several lines.\n".repeat(24) }); await settle();
     await measureLayout(`${size} page conversation`, true); await screenshot(`${size}-page-conversation`);
     const capsule = await bounds("[data-browser-chat-composer] textarea"), panel = await bounds("[data-browser-chat]");
-    check(`${size}: the composer grows to about 40% of the panel, then scrolls`, capsule.height <= panel.height * 0.4 + 1 && capsule.scrollHeight > capsule.clientHeight, { capsule, panel });
+    check(`${size}: the composer grows to half the window, or what the panel has left, then scrolls`, capsule.height <= Math.min(height * 0.5, panel.height - 210) + 1 && capsule.scrollHeight > capsule.clientHeight, { capsule, panel });
     await click('[aria-label="Chat model and effort"]'); const pickerPanel = await bounds('[role="menu"][aria-label="Chat model and effort"]');
     check(`${size}: model picker opens upward from the footer, bounded, Codex off and saying why without a ready codex`, pickerPanel?.within && pickerPanel.bottom <= (await bounds('[aria-label="Chat model and effort"]')).y + 1 && await cdp.evaluate("[...document.querySelectorAll('[aria-label=Provider] button')].map(b=>b.textContent+':'+b.disabled).join()==='Claude:false,Codex:true' && document.querySelector('[aria-label=Provider] button:last-child').title.length > 0"), pickerPanel);
     await screenshot(`${size}-chat-model-picker`); await key("Escape", "Escape", 27);
@@ -150,7 +150,7 @@ try {
     // …and, under them, what the thread has spent.
     check(`${size}: the conversation menu holds the chat switch and the rest`, JSON.stringify(actions.slice(0, 5)) === JSON.stringify(["Open this tab’s own chat", "Start a research mission", "Text sizeA−A+", "Show the raw stream", "Clear history"]) && actions.length === 6 && /tok/.test(actions[5]), actions);
     await screenshot(`${size}-conversation-actions`); await key("Escape", "Escape", 27);
-    for (const [pill, tray] of [["[data-mission]", "mission"], ["[data-browser-chat-rail] .rb-rail-row button:not([data-mission]):not(.rl-queue-pill)", "tasks"], [".rl-queue-pill", "queue"]]) {
+    for (const [pill, tray] of [["[data-mission]", "mission"], ["[data-browser-chat-rail] .rb-rail-row button:not([data-mission]):not(.rl-queue-pill):not([data-jump])", "tasks"], [".rl-queue-pill", "queue"]]) {
       const threadBefore = await bounds("[data-browser-chat-messages]");
       await click(pill); const opened = await bounds(`[data-tray="${tray}"]`), threadAfter = await bounds("[data-browser-chat-messages]");
       check(`${size}: the ${tray} tray opens upward over the thread without changing its height`, opened?.within && opened.bottom <= (await bounds("[data-browser-chat-composer]")).y && threadAfter.height === threadBefore.height, { opened, threadBefore, threadAfter });

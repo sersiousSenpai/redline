@@ -999,6 +999,12 @@ fn standalone_prior(db: &Database, scope: &str, item: &str, prior: Option<String
     prior.filter(|_| stored.as_deref().unwrap_or("claude-code") == selected)
 }
 
+/// The name the files on a draft's comment threads are kept under
+/// (`fsbrowse`): the draft's, whose delete takes its threads too.
+pub fn draft_attachment_owner(draft_id: &str) -> String {
+    format!("draft-{draft_id}")
+}
+
 async fn standalone_spawn(fork: &ForkState, seat: &'static str, cwd: &str, prompt: String, prior: Option<&str>, harness: &crate::companion::ConversationHarness) -> Result<ForkSpawn, String> {
     let selected = harness.backend.as_deref().unwrap_or("claude-code");
     if !matches!(selected, "claude-code" | "codex") { return Err("Choose Codex or Claude Code for an anchored discussion".into()); }
@@ -1324,6 +1330,9 @@ pub async fn fork_thread_send(
                 crate::resume_cwd_for(prior_fork.as_deref().unwrap_or(&session_id), Some(cwd.clone()), Some(&author_backend)).unwrap_or_else(|| cwd.clone())
             };
             if startup != cwd { args.extend(["--add-dir".into(), cwd.clone()]); }
+            // The files on this plan's comments: outside the project, so
+            // unreadable to the reply without it.
+            args.extend(crate::fsbrowse::attachment_read_args(&app, &session_id));
             ForkSpawn {
                 backend,
                 seat: "fork_plan",
@@ -1455,6 +1464,11 @@ fn build_review_first_turn_prompt(ann: &ReviewAnnotation, opening: &str) -> Stri
     p
 }
 
+/// Whose folder a review discussion's files are kept in (`fsbrowse`).
+fn review_attachment_owner(review_id: &str) -> String {
+    format!("review-{review_id}")
+}
+
 /// Send a turn to a review annotation's discussion agent. Mirrors
 /// `fork_thread_send` with two differences: the thread keys on
 /// `(review_id, annotation_id)`, and the first turn starts a FRESH session in
@@ -1551,7 +1565,10 @@ pub async fn review_thread_send(
 
     // Same read-only discussion-fork tool surface as plan threads (scoped curl
     // allow included — see `discussion_fork_args`).
-    let spawn = standalone_spawn(&fork, "fork_review", &cwd, prompt, prior_fork.as_deref(), &harness).await?;
+    let mut spawn = standalone_spawn(&fork, "fork_review", &cwd, prompt, prior_fork.as_deref(), &harness).await?;
+    if spawn.backend == ForkBackend::Claude {
+        spawn.args.extend(crate::fsbrowse::attachment_read_args(&app, &review_attachment_owner(&review_id)));
+    }
     let (child, stdout, stderr) = spawn.spawn()?;
 
     let token = slot.token();
@@ -1716,7 +1733,10 @@ pub async fn review_question_send(
 
     // Same read-only discussion-fork tool surface as the annotation threads
     // (scoped curl allow included — see `discussion_fork_args`).
-    let spawn = standalone_spawn(&fork, "fork_review", &cwd, prompt, prior_fork.as_deref(), &harness).await?;
+    let mut spawn = standalone_spawn(&fork, "fork_review", &cwd, prompt, prior_fork.as_deref(), &harness).await?;
+    if spawn.backend == ForkBackend::Claude {
+        spawn.args.extend(crate::fsbrowse::attachment_read_args(&app, &review_attachment_owner(&review_id)));
+    }
     let (child, stdout, stderr) = spawn.spawn()?;
 
     let token = slot.token();
@@ -1914,7 +1934,10 @@ pub async fn draft_thread_send(
         crate::ledger::register_agent_prompt(&prompt);
     }
 
-    let spawn = standalone_spawn(&fork, "fork_drafter", &cwd, prompt, prior_fork.as_deref(), &harness).await?;
+    let mut spawn = standalone_spawn(&fork, "fork_drafter", &cwd, prompt, prior_fork.as_deref(), &harness).await?;
+    if spawn.backend == ForkBackend::Claude {
+        spawn.args.extend(crate::fsbrowse::attachment_read_args(&app, &draft_attachment_owner(&draft_id)));
+    }
     let (child, stdout, stderr) = spawn.spawn()?;
 
     let token = slot.token();

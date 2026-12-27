@@ -52,7 +52,7 @@ afterEach(async () => {
 
 const handlers = () => ({ onPlan: vi.fn(), onRun: vi.fn(), onDraft: vi.fn(), onDraftPrompt: vi.fn(), onWebsearch: vi.fn(() => true) });
 async function render(props: Partial<ChatRoomProps> = {}) {
-  await act(async () => root.render(<ChatRoom companionId="c1" cwd={null} onSelectChat={() => {}} onEmpty={() => {}} onClose={() => {}} {...props}/>));
+  await act(async () => root.render(<ChatRoom companionId="c1" cwd={null} onSelectChat={() => {}} onDeleted={() => {}} onClose={() => {}} {...props}/>));
 }
 const type = (text: string) => act(async () => writeSharedDraft("rl.chatDraft.c1", text));
 const field = () => host.querySelector<HTMLTextAreaElement>("[data-chat-composer] textarea")!;
@@ -253,4 +253,16 @@ describe("the repo by the title", () => {
     expect(calls.find(c => c.cmd === "companion_set_project")?.args).toEqual({ companionId: "c1", projectPath: "/w/tray" });
     expect(chip().textContent).toBe("tray");
   });
+});
+
+it("Delete… says the chat is gone only once it is", async () => {
+  const onDeleted = vi.fn();
+  await render({ ...handlers(), onDeleted });
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Chat options"]')!.click());
+  await act(async () => menuRows().find(row => row.textContent === "Delete…")!.click());
+  expect(onDeleted).not.toHaveBeenCalled();
+  await act(async () => [...document.querySelectorAll<HTMLButtonElement>("button")].find(b => b.textContent === "Delete conversation")!.click());
+  expect(calls.find(c => c.cmd === "companion_delete")?.args).toEqual({ companionId: "c1" });
+  await settle();
+  expect(onDeleted.mock.calls).toEqual([["c1"]]);
 });

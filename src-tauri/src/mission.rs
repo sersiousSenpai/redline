@@ -638,6 +638,7 @@ pub fn mission_get_tabs(
 #[tauri::command]
 pub fn mission_delete(
     mission: tauri::State<'_, MissionState>,
+    app: AppHandle,
     mission_id: String,
 ) -> Result<(), String> {
     if let Some(mut child) = mission.turns.discard(&mission_id).and_then(|p| p.child) {
@@ -649,13 +650,21 @@ pub fn mission_delete(
         if let Ok(tabs) = serde_json::from_str::<Vec<MissionTab>>(&json) {
             for t in tabs {
                 let _ = mission.db.delete_browse_thread(&t.browse_id);
+                crate::fsbrowse::delete_attachments(&app, &crate::browse::attachment_owner(&t.browse_id));
             }
         }
     }
     mission
         .db
         .delete_mission(&mission_id)
-        .map_err(|e| format!("failed to delete mission: {e}"))
+        .map_err(|e| format!("failed to delete mission: {e}"))?;
+    crate::fsbrowse::delete_attachments(&app, &attachment_owner(&mission_id));
+    Ok(())
+}
+
+/// The name a mission chat's files are kept under (`fsbrowse`).
+fn attachment_owner(mission_id: &str) -> String {
+    format!("mission-{mission_id}")
 }
 
 /// Pin a finding (the user's "I like this part"). Captures the source tab so the
@@ -967,6 +976,7 @@ fn start_mission_turn(
             args.push("--add-dir".to_string());
             args.push(dir);
         }
+        args.extend(crate::fsbrowse::attachment_read_args(&app, &attachment_owner(&mission_id)));
 
         let cwd = cwd
             .filter(|c| !c.trim().is_empty())

@@ -581,3 +581,14 @@ describe("boot-path JS contract, phase U", () => {
     expect(read("src/workbench/model.ts")).toMatch(/export function activeSessionOf\(/);
   });
 });
+
+// Files in Home's composer: the drop router, the copies and the thumbnails
+// load after the first frame.
+describe("boot-path JS contract, files in the composer", () => {
+  it("FrontDoor names the files half only lazily", () => {
+    const door = readFileSync(join(process.cwd(), "src/components/FrontDoor.tsx"), "utf8");
+    expect(door).toContain('lazy(() => import("./ComposerFiles")');
+    expect(door).not.toMatch(/^import (?!type\b)[^;]*"\.\/(ComposerFiles|AttachmentTray)"/m);
+    expect(door).not.toMatch(/nativeFileDrop|useChatFiles|attachmentCapture|clipboardFiles/);
+  });
+});

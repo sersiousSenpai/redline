@@ -4,7 +4,7 @@ import { CHATS_CHANGED_EVENT } from "../hooks/useFrontDoorConversation";
 import { dropListener } from "../lib/dropListener";
 import { ConversationSourceContext } from "./ContinueAs";
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { Check, X } from "lucide-react";
@@ -14,7 +14,9 @@ import { useAgentTurn } from "../hooks/useAgentTurn";
 import { useStickToBottom } from "../hooks/useStickToBottom";
 import { usePoll } from "../hooks/usePoll";
 import { useReadAloud } from "../audio/useReadAloud";
-import { composePrompt, resolveLaunchProject, type ProjectChoice } from "../lib/launch";
+import { resolveLaunchProject, type ProjectChoice } from "../lib/launch";
+import { appendFileContext, messageLabel, splitFileContext } from "../lib/fileDropPaths";
+import type { FileKeeper } from "../lib/attachmentCapture";
 import { CONTINUE_EVENT, handoffGate, prepareConversationPreview, type ContinueDestination, type ContinuationMessage } from "../lib/conversationContinuation";
 import { ProjectPicker, type ProjectOption } from "./ProjectPicker";
 import { FrontDoor, type FrontDoorProps } from "./FrontDoor";
@@ -81,6 +83,8 @@ export interface ChatWorkbenchComposer {
   /** A reply is running: the composer's primary button is Stop while the box
    *  is empty and Queue once it isn't (design decision 5). */
   streaming: boolean; onStop: () => void;
+  /** The whole room takes a drop, and whose copies its files are. */
+  area: RefObject<HTMLElement | null>; keeper: FileKeeper;
 }
 
 /** A chat's modes, in the menu's order: Home's, less its plain Browse. */
@@ -128,8 +132,8 @@ export interface ChatRoomProps {
   companionId: string;
   /** Switch to another chat, or to a freshly created one. */
   onSelectChat: (companionId: string) => void;
-  /** Every chat was deleted — the parent decides where to go. */
-  onEmpty: () => void;
+  /** A chat was deleted, this one or another: the parent closes its tabs. */
+  onDeleted: (companionId: string) => void;
   /** The sentence the Front Door handed over, sent as message 1.
    *
    *  The room sends it rather than App, and that ordering is the point: App
@@ -187,7 +191,7 @@ export function ChatRoom({
   onSent,
   companionId,
   onSelectChat,
-  onEmpty,
+  onDeleted,
   cwd,
   projectOptions = NO_PROJECTS,
   lastLaunchProject = null,
@@ -208,9 +212,16 @@ export function ChatRoom({
   // under its id, so two chats side by side never share one.
   const draftKey = `rl.chatDraft.${companionId}`;
   const [draft, setDraft] = useSharedDraft(draftKey);
-  // Paths, not bytes — the established convention. `composePrompt` folds them
-  // into a `Context:` list the agent's Read/Grep can act on.
+  // Paths, not bytes — the established convention. A send folds them into a
+  // `Context:` list the agent's Read/Grep can act on.
   const [files, setFiles] = usePersistedState<string[]>(`rl.chatFiles.${companionId}`, []);
+  /** A message back in the box: its words before or after what is typed
+   *  there, its files beside the ones already given. */
+  const giveBack = (message: string, first = false) => {
+    const back = splitFileContext(message);
+    if (back.files.length) setFiles(current => [...new Set([...current, ...back.files])]);
+    if (back.text) setDraft(current => !current.trim() ? back.text : first ? `${back.text}\n\n${current}` : `${current}\n\n${back.text}`);
+  };
   const [chats, setChats] = useState<Companion[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [pickedMode, setPickedMode] = useState(() => openingMode(companionId));
@@ -301,7 +312,7 @@ export function ChatRoom({
     historyCmd: "companion_get_thread",
     historyArgs: { companionId },
     sendFailPrefix: "Couldn't reach the chat agent",
-    onSendFailed: (text) => { setDraft(current => current.trim() ? `${current}\n\n${text}` : text); onContextLost?.("unsent"); },
+    onSendFailed: (text) => { giveBack(text); onContextLost?.("unsent"); },
     buildSendArgs: async (text, extra) => {
       const opts = extra as { target?: typeof target; context?: string | null } | undefined;
       // A seed brings the attachment read when it left the card. A chip
@@ -382,8 +393,9 @@ export function ChatRoom({
   // A WARM agent per open room (companion_warm.rs): spawn it on mount, so the
   // next turn skips the CLI boot and the transcript replay, and let it go on
   // unmount. Claude only; Codex stays per-turn. Keyed on what the spawn
-  // depends on, so a model or folder change re-warms on the new one.
-  const warmKey = JSON.stringify([project?.path ?? cwd, harness]);
+  // depends on, so a model or folder change re-warms on the new one, and so
+  // does the first file: it is what gives the agent a folder to read.
+  const warmKey = JSON.stringify([project?.path ?? cwd, harness, files.length > 0]);
   useEffect(() => {
     if (backend !== "claude-code") return;
     void invoke("companion_prewarm", { companionId, cwd: project?.path ?? cwd, harness, mode: "chat" }).catch(() => {});
@@ -440,9 +452,9 @@ export function ChatRoom({
     if (!identity || seeded.current === identity || !seed?.trim() || !loaded) return;
     seeded.current = identity;
     if (seedAutoSend) { stick(); onSent?.(); sendTurn(seed, { extra: { target: seedTarget, context: seedContext } }); }
-    else setDraft(previous => previous.trim() ? `${previous}\n\n${seed}` : seed);
+    else giveBack(seed);
     onSeedConsumed?.();
-  }, [seed, seedId, seedAutoSend, seedTarget, seedContext, loaded, sendTurn, onSeedConsumed, onSent, setDraft]);
+  }, [seed, seedId, seedAutoSend, seedTarget, seedContext, loaded, sendTurn, onSeedConsumed, onSent]);
 
   const streaming = status === "streaming";
   useEffect(() => { onActivityChange?.(streaming); }, [streaming, onActivityChange]);
@@ -488,7 +500,8 @@ export function ChatRoom({
   const [refusal, setRefusal] = useState<FrontDoorProps["refusal"]>(null);
   const refuse = (reason: string | null = null) => setRefusal((last) => ({ item: null, reason, nonce: (last?.nonce ?? 0) + 1 }));
   const submit = (steerNow = false) => {
-    const instruction = composePrompt(draft, files);
+    // Files alone are a message: a screenshot says enough by itself.
+    const instruction = appendFileContext(draft.trim(), files);
     if (mode === "chat") {
       if (!instruction) { refuse(); return; }
       send(instruction, steerNow && streaming);
@@ -513,16 +526,16 @@ export function ChatRoom({
     // A hand-off is one send: what you say next is for this chat again.
     setDraft(""); setFiles([]); setMode("chat");
   };
-  const queueRows: QueueItem[] = queue.map(row => ({ id: row.id, text: row.body, mode: row.mode ?? "chat", assignee: "chat" }));
-  if (armedInstruction !== null) queueRows.push({ id: "armed-plan", text: armedInstruction, mode: "plan" });
-  if (armedRun) queueRows.push({ id: "armed-run", text: armedRun.instruction, mode: "build", assignee: "agent" });
+  const queueRows: QueueItem[] = queue.map(row => ({ id: row.id, text: messageLabel(row.body), mode: row.mode ?? "chat", assignee: "chat" }));
+  if (armedInstruction !== null) queueRows.push({ id: "armed-plan", text: messageLabel(armedInstruction), mode: "plan" });
+  if (armedRun) queueRows.push({ id: "armed-run", text: messageLabel(armedRun.instruction), mode: "build", assignee: "agent" });
   /** × on a queued row: out of the queue, its text back in the composer. */
   const removeQueue = async (id: string) => {
     let text: string | null = null;
     if (id === "armed-plan") { text = armedInstruction; setArmedPlan(null); onCancelQueuedPlan?.(); }
     else if (id === "armed-run") { text = armedRun?.instruction ?? null; setArmedRun(null); }
     else { text = await unqueue(id); if (text !== null) onContextLost?.("unsent"); }
-    if (text) setDraft(previous => previous.trim() ? `${text}\n\n${previous}` : text);
+    if (text) giveBack(text, true);
   };
   const note = mode === "build"
     ? !projectLoaded ? null : !project?.path ? NEEDS_REPO
@@ -596,7 +609,7 @@ export function ChatRoom({
         await invoke("companion_delete", { companionId: chatAction.id });
         const rows = await invoke<Companion[]>("companion_list");
         setChats(rows);
-        if (chatAction.id === companionId) onEmpty();
+        onDeleted(chatAction.id);
       }
       setChatAction(null);
     } catch (error) { setActionError(String(error)); }
@@ -665,10 +678,10 @@ export function ChatRoom({
       closeLabel="Cancel" onClose={() => { if (!actionBusy) setChatAction(null); }}
       footer={<button className="rb-button rb-button-primary" type="button" disabled={actionBusy || (chatAction.kind !== "delete" && !chatAction.title.trim())} onClick={() => void commitChatAction()}>{actionBusy ? "Saving…" : chatAction.kind === "rename" ? "Save name" : chatAction.kind === "project" ? "Create folder" : "Delete conversation"}</button>}>
       {chatAction.kind !== "delete" ? <input aria-label={chatAction.kind === "rename" ? "Conversation name" : "Project name"} className="rb-input" value={chatAction.title} onChange={event => setChatAction({ ...chatAction, title: event.target.value })} onKeyDown={event => { if (event.key === "Enter" && chatAction.title.trim()) void commitChatAction(); }}/>
-        : <p>The conversation will be deleted. Its captured memory stays in the lake.</p>}
+        : <p>The conversation and the files added to it will be deleted. Its captured memory stays in the lake.</p>}
       {actionError && <p role="alert">{actionError}</p>}
     </BrowserDialog>}
-    <div ref={roomRef} data-chat-room data-room={roomy || undefined} data-chat-empty={loaded && messages.length === 0 && status === "idle" && !receipt} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" style={{ height: "100%", background: "var(--color-paper)" }}>
+    <div ref={roomRef} data-chat-room data-file-drop-room="Drop to add to this chat" data-room={roomy || undefined} data-chat-empty={loaded && messages.length === 0 && status === "idle" && !receipt} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" style={{ height: "100%", background: "var(--color-paper)" }}>
       {/* Header: which chat, what it was handed, and the two ways out of it.
           The Context chip's list hangs from this row over the thread. */}
       <div
@@ -795,9 +808,10 @@ export function ChatRoom({
           workbench={{
             cycleMode: () => setMode(modes[(modes.indexOf(mode) + 1) % modes.length]),
             onSubmit: submit,
-            canSend: hasWords || (talked && mode !== "chat" && mode !== "websearch"),
+            canSend: hasWords || (files.length > 0 && mode !== "websearch") || (talked && mode !== "chat" && mode !== "websearch"),
             placeholder: mode === "chat" ? (streaming ? "Type ahead: this waits for the reply" : "What are we working on?") : mode === "websearch" ? "What should the agent look for?" : talked ? "Anything to add? (optional)" : "What do you want to build?",
             note, streaming, onStop: cancel,
+            area: roomRef, keeper: { owner: `chat-${companionId}`, inPlace: [project?.path] },
           }} />
       </CompactComposer>
     </div>

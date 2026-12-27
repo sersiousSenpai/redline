@@ -124,7 +124,9 @@ describe("the composer's menus", () => {
 describe("its two hosts", () => {
   it("grows to the door's limit, and to the room's in a short pane", () => {
     expect(rule(".rl-compact-dock .rl-fd-input")).toContain("max-height: min(var(--rl-fd-input-max, 50vh), var(--rl-box-max, 50vh));");
-    expect(read("src/hooks/useRoomHeight.css")).toContain("--rl-box-max: min(50vh, max(60px, calc(var(--rl-room-h, 100vh) - 210px)));");
+    expect(read("src/hooks/useRoomHeight.css")).toContain("--rl-box-keep: 210px; --rl-box-max: min(50vh, max(60px, calc(var(--rl-room-h, 100vh) - var(--rl-box-keep))));");
+    // Files waiting in the box take their row from the words, not from Send.
+    expect(read("src/hooks/useRoomHeight.css")).toContain("[data-chat-height]:has(.rl-files:not([data-sent])) { --rl-box-keep: 290px; }");
     // Every other chat keeps its own box and takes the same limit.
     expect(read("src/hooks/useRoomHeight.css")).toContain("textarea.rl-grow-box { max-height: var(--rl-box-max, 50vh); overflow-y: auto; }");
     for (const chat of ["ChatRoom", "BrowserChat", "MissionChat", "DrafterSidecar", "agent/SessionConversation"]) expect(read(`src/components/${chat}.tsx`), chat).toMatch(/useRoomHeight\((room|frame)Ref\);/);

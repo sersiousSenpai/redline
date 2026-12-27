@@ -22,9 +22,10 @@ import { useNativeOverlayRegion } from "../hooks/useNativeOverlayRegion";
 import type { ModelCatalogStatus } from "../hooks/useModelCatalogs";
 import { Panel, useClickPopover } from "./popover";
 import { useDictationComposer } from "../lib/dictationComposer";
-import { registerFileDropTarget } from "../lib/nativeFileDrop";
+import type { ComposerFilesHandle } from "./ComposerFiles";
 import { releaseHiddenCaret } from "../workbench/caret";
 import { useSharedDraft } from "../hooks/useSharedDraft";
+import { contentHeight } from "../hooks/useAutoGrow";
 import {
   FRONT_DOOR_TEXT_KEY,
   fallbackDestination,
@@ -63,6 +64,7 @@ import "./ComposerLook.css";
 const ComposerNotices = lazy(() => import("./plan/ComposerNotices").then((m) => ({ default: m.ComposerNotices })));
 // The new-folder offer shows only when there is nowhere to build — a first
 // run, or a pick from the project chip — so it never rides the boot path.
+const ComposerFiles = lazy(() => import("./ComposerFiles").then((m) => ({ default: m.ComposerFiles })));
 const NewProjectOffer = lazy(() => import("./NewProjectOffer"));
 
 // The front door. The document plate's resting state and where Redline opens:
@@ -82,11 +84,6 @@ const NewProjectOffer = lazy(() => import("./NewProjectOffer"));
 
 /** The composer can size itself to its text in CSS (see `.rl-fd-input`). */
 const FIELD_SIZING = !!globalThis.CSS?.supports("field-sizing", "content");
-
-function basename(path: string): string {
-  const trimmed = path.replace(/\/+$/, "");
-  return trimmed.slice(trimmed.lastIndexOf("/") + 1) || path;
-}
 
 export interface FrontDoorProps {
   workbench?: import("./ChatRoom").ChatWorkbenchComposer;
@@ -343,21 +340,7 @@ function FrontDoorView(props: FrontDoorProps) {
   }, [visible]);
   const islandRef = useRef<HTMLDivElement | null>(null);
   const [dropHot, setDropHot] = useState(false);
-  const attachmentDropRef = useRef({ attachments, onAttachmentsChange });
-  attachmentDropRef.current = { attachments, onAttachmentsChange };
-  // Only a visible door is a drop target; hidden, a drop belongs to whatever
-  // is actually under the pointer.
-  useEffect(() => {
-    const island = islandRef.current;
-    if (!visible || !island) return;
-    return registerFileDropTarget(island, (paths) => {
-      const current = attachmentDropRef.current;
-      const next = [...new Set([...current.attachments, ...paths])];
-      attachmentDropRef.current = { ...current, attachments: next };
-      current.onAttachmentsChange(next);
-      taRef.current?.focus();
-    }, setDropHot);
-  }, [visible]);
+  const files = useRef<ComposerFilesHandle | null>(null);
   // How many page rows fit under the composer without scrolling or running
   // off the layer: measured, not guessed, and re-measured whenever the space
   // changes (window resize, the dock moving, the door opening). The page list
@@ -486,8 +469,7 @@ function FrontDoorView(props: FrontDoorProps) {
     const frame = requestAnimationFrame(() => {
       const el = taRef.current;
       if (!el) return;
-      el.style.height = "auto";
-      el.style.height = `${Math.min(el.scrollHeight, inputCap)}px`;
+      el.style.height = `${Math.min(contentHeight(el), inputCap)}px`;
     });
     return () => cancelAnimationFrame(frame);
   }, [text, inputCap, width]);
@@ -537,8 +519,9 @@ function FrontDoorView(props: FrontDoorProps) {
   // A launch in flight is NOT a reason to refuse the next one. The door hands
   // the sentence off and goes back to being a door; a second ⏎ starts a second
   // plan in its own terminal tile and the flight pill re-points at the newest.
-  const canSubmit = workbench ? workbench.canSend : hasText || hasPills;
-  const stopping = !!workbench?.streaming && !hasText;
+  // A picture alone is a message to a chat; it is no plan on its own.
+  const canSubmit = workbench ? workbench.canSend : hasText || hasPills || (chatEnabled && destination === "chat" && attachments.length > 0);
+  const stopping = !!workbench?.streaming && !hasText && !attachments.length;
 
   const attemptLaunch = useCallback(() => {
     if (!canSubmit) return;
@@ -608,6 +591,7 @@ function FrontDoorView(props: FrontDoorProps) {
         onOpenTarget("browser", "");
         return;
       }
+      if (files.current?.hold()) return;
       // A chat answers for its own box, and says why when it can't send.
       if (workbench) { workbench.onSubmit(); return; }
       if (!canSubmit) {
@@ -745,7 +729,7 @@ function FrontDoorView(props: FrontDoorProps) {
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (workbench && !e.nativeEvent.isComposing) {
       if (e.key === "Tab" && e.shiftKey) { e.preventDefault(); workbench.cycleMode(); return; }
-      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); workbench.onSubmit(e.altKey); return; }
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!files.current?.hold()) workbench.onSubmit(e.altKey); return; }
     }
     const action = submitAction(
       {
@@ -773,9 +757,7 @@ function FrontDoorView(props: FrontDoorProps) {
         : typeof picked === "string"
           ? [picked]
           : [];
-      if (paths.length > 0) {
-        onAttachmentsChange([...new Set([...attachments, ...paths])]);
-      }
+      if (paths.length > 0) files.current?.keep(paths);
     } catch {
       /* cancelled or dialog unavailable */
     } finally {
@@ -1036,25 +1018,21 @@ function FrontDoorView(props: FrontDoorProps) {
                 {w}
               </div>
             ))}
-          {attachments.length > 0 && (
-            <div className="rl-fd-attach">
-              {attachments.map((p) => (
-                <span key={p} className="rl-fd-chip" title={p}>
-                  {basename(p)}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onAttachmentsChange(attachments.filter((a) => a !== p))
-                    }
-                    title="Remove"
-                    className="rl-fd-x"
-                  >
-                    <X size={11} />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
+          {/* What is dropped on it or pasted into it. The door is a target
+              only while it shows; a chat's is the whole room. */}
+          <Suspense fallback={null}>
+            <ComposerFiles
+              handle={files}
+              area={workbench?.area ?? islandRef}
+              keeper={workbench?.keeper ?? { owner: "home", terminal: true, inPlace: projectOptions.map((p) => p.path) }}
+              files={attachments}
+              onChange={(next) => { onAttachmentsChange(next); taRef.current?.focus(); }}
+              onError={setRefusedWhy}
+              send={() => send(liveDestination)}
+              enabled={visible}
+              onHover={workbench ? undefined : setDropHot}
+            />
+          </Suspense>
           <textarea
             ref={taRef}
             className="rl-fd-input rl-thin-scroll-y"
@@ -1071,6 +1049,7 @@ function FrontDoorView(props: FrontDoorProps) {
             onBlur={() => setFocused(false)}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={onKeyDown}
+            onPaste={(e) => files.current?.onPaste(e)}
           />
           <div className="rl-fd-tools">
             <>

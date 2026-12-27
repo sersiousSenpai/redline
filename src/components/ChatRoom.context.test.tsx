@@ -50,7 +50,7 @@ const DRAFT = "## Context — This draft\n\n# Warm chat\n\nKeep the session warm
 
 async function render(props: Partial<ChatRoomProps> = {}, typed = "is this sound?") {
   writeSharedDraft("rl.chatDraft.chat-1", typed);
-  await act(async () => root.render(<ChatRoom companionId="chat-1" cwd="/Users/me/redline" onSelectChat={() => {}} onEmpty={() => {}}
+  await act(async () => root.render(<ChatRoom companionId="chat-1" cwd="/Users/me/redline" onSelectChat={() => {}} onDeleted={() => {}}
     onClose={() => {}}
     {...props} />));
 }
