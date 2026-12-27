@@ -4429,6 +4429,10 @@ function App() {
         next.delete(payload.sessionId);
         return next;
       });
+      // Back under a new id: its open panes move first, or the refresh finds
+      // them on a session that is gone.
+      const previous = payload.previousSessionId;
+      if (previous) byRedline("its plan arrived", () => wb.dispatch({ type: "rekeySession", from: planKey(previous), to: planKey(payload.sessionId) }));
       void refreshSummaries().then((list) => byRedline("its plan arrived", () => {
         // Where a plan lands is one rule (`arrivalFocus`): it comes on screen
         // for someone still where they launched it, in place for someone

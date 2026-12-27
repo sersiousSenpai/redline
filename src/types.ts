@@ -484,6 +484,8 @@ export type PlanSubmissionMode = "ask" | "revise";
 export interface PlanReceivedEvent {
   launchId?: string | null;
   sessionId: SessionId;
+  /** The id it had until now, when it came back under a new one. */
+  previousSessionId?: SessionId;
   version: number;
   isNewSession: boolean;
   threadStart: boolean;

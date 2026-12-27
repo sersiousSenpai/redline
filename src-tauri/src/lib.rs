@@ -1624,6 +1624,10 @@ impl SnapshotCache {
 #[serde(rename_all = "camelCase")]
 struct PlanReceivedEvent {
     session_id: String,
+    /// The id this plan had until now, when Reattach brought it back under
+    /// another: its open panes move to `session_id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     launch_id: Option<String>,
     version: u32,
@@ -2033,6 +2037,7 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
     // when the body is nothing but the sentinel. Every restore branch below
     // consumes this — never a substring probe over the plan body.
     let restore_sentinel = restore_handshake(&raw_plan);
+    let mut previous_session_id = None;
     if let Some(Some(target)) = restore_sentinel.clone() {
         if !valid_session_id(&target) {
             tracing::warn!(
@@ -2051,6 +2056,7 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
             // by absolute path. `rekey_session` already rewrote the paths; move
             // the directory they now point at (that half needs the app handle).
             fsbrowse::rekey_session_attachments(&app_state.app_handle, &target, &session_id);
+            previous_session_id = Some(target);
         }
     }
 
@@ -2350,6 +2356,7 @@ async fn handle_plan_core(peer: SocketAddr, app_state: AppState, payload: Value)
     let event = PlanReceivedEvent {
         launch_id: launch.as_ref().map(|claim| claim.launch_id.clone()),
         session_id: session_id.clone(),
+        previous_session_id,
         version: version_number,
         is_new_session,
         thread_start,

@@ -107,8 +107,12 @@ describe("plans that open themselves", () => {
     const arrival = app.slice(app.indexOf('listen<PlanReceivedEvent>("plan-received"'), app.indexOf('"session-detached"'));
     expect(arrival).toContain('void refreshSummaries().then((list) => byRedline("its plan arrived", () => {');
     // Asked before anything moves: the launch's own set is about to be renamed.
-    expect(arrival.indexOf("stillAtLaunch(wbNow")).toBeLessThan(arrival.indexOf('type: "rekeySession"'));
+    expect(arrival.indexOf("stillAtLaunch(wbNow")).toBeLessThan(arrival.indexOf('type: "rekeySession", from: launchSet'));
     expect(arrival).toContain("quiet: !here");
+    // Back under a new id: its panes move before the refresh, which would
+    // otherwise find them on a session that is gone.
+    expect(arrival.indexOf("from: planKey(previous)")).toBeGreaterThan(0);
+    expect(arrival.indexOf("from: planKey(previous)")).toBeLessThan(arrival.indexOf("void refreshSummaries().then((list) => byRedline("));
     expect(arrival).toContain("quiet: !ownChatLaunch");
   });
 
