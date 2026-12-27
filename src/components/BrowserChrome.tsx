@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
-import { useRef, type PointerEvent } from "react";
-import { ArrowLeft, ArrowRight, Columns2, Download, Globe, Grid3x3, Link2, Lock, MessageSquare, MoreHorizontal, Palette, Printer, RotateCw, Scan, Search, Settings2, Star, Target, X } from "lucide-react";
+import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { ArrowLeft, ArrowRight, Columns2, Copy, Download, Globe, Grid3x3, Link2, Lock, MessageSquare, MoreHorizontal, Palette, Printer, RotateCw, Scan, Search, Settings2, Star, Target, X } from "lucide-react";
 import { BrowserMenuItem, BrowserPopover } from "./BrowserSurfaces";
 import type { TilePage } from "./BrowserTileStage";
 
@@ -9,6 +9,7 @@ interface Props {
   tabs: TilePage[]; activeId: string; address: string; onAddress: (value: string) => void;
   onAddressFocus: (focused: boolean) => void; onNavigate: () => void;
   onAddressCopyError?: () => void;
+  onPageCopyError?: () => void;
   onBack: () => void; onForward: () => void; onReload: () => void;
   onSelect: (id: string) => void; onCloseTab: (id: string) => void; onNewTab: () => void;
   onTabDrag: (event: PointerEvent, id: string) => void;
@@ -49,12 +50,32 @@ export function isDevServerUrl(url: string, ports?: readonly number[]): boolean 
   }
 }
 
+/** Copies the page's own address: what the page is at, not what is typed in
+ *  the box, and in full where the box cuts it off. */
+function CopyAddress({ url, onError }: { url: string; onError?: () => void }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef(0);
+  // Another page: what was copied is no longer the address beside it.
+  useEffect(() => { setCopied(false); return () => window.clearTimeout(timer.current); }, [url]);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(url); } catch { onError?.(); return; }
+    setCopied(true);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(false), 1400);
+  };
+  // The press leaves the caret and the typed text in the box as they were.
+  return <button type="button" className="rb-address-copy" data-copied={copied || undefined} aria-label="Copy address" title="Copy address" onMouseDown={(e) => e.preventDefault()} onClick={() => void copy()}>
+    {copied ? <span role="status"><span className="rb-address-copied">Copied </span>✓</span> : <Copy size={12} aria-hidden/>}
+  </button>;
+}
+
 export function BrowserChrome(props: Props) {
   const menuButton = useRef<HTMLButtonElement>(null);
   const addressPress = useRef<{ x: number; y: number; wasFocused: boolean } | null>(null);
   const act = (fn: () => void) => () => { props.onMenu(false); fn(); };
   const address = props.address.trim();
   const secure = /^https:\/\//i.test(address);
+  const pageUrl = props.newTab ? "" : props.tabs.find((tab) => tab.id === props.activeId)?.url ?? "";
   const devServer = !props.newTab && isDevServerUrl(address, props.devServerPorts);
   return <header className="rb-chrome" aria-label="Browser navigation">
     <div className="rb-navigation-row">
@@ -93,6 +114,8 @@ export function BrowserChrome(props: Props) {
           onBlur={() => { addressPress.current = null; props.onAddressFocus(false); }}
           placeholder="Search or enter a website" spellCheck={false} autoCapitalize="off" autoCorrect="off"/>
         {devServer && <span className="rb-address-status" title="A dev server on this machine"><i aria-hidden/>dev server</span>}
+        {/* The new-tab page has no address to copy. */}
+        {/^(?!redline:|about:)./.test(pageUrl) && <CopyAddress url={pageUrl} onError={props.onPageCopyError}/>}
       </form>
       {props.mosaic && <span className="rb-mosaic-chip">
         <button type="button" title="Mosaics" onClick={props.onMosaics}><Grid3x3 size={14} aria-hidden/><span className="truncate">{props.mosaic.name}</span></button>

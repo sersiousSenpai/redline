@@ -2691,6 +2691,7 @@ function BrowserPaneBase({
           if (focused) void Webview.getCurrent().setFocus().catch(() => {});
         }} onNavigate={() => navigate(addr)}
         onAddressCopyError={() => setWorkspaceError("Could not copy the selected address.")}
+        onPageCopyError={() => setWorkspaceError("Could not copy the address.")}
         onBack={() => evalActive("history.back()")} onForward={() => evalActive("history.forward()")}
         onReload={() => reloadPageRef.current()}
         onSelect={selectTab} onCloseTab={closeTab} onNewTab={() => openTab(NEWTAB)} onTabDrag={startTabDrag}
