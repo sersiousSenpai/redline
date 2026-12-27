@@ -13,7 +13,6 @@ import { ChatRoom } from "../../src/components/ChatRoom";
 import { BrowserChat } from "../../src/components/BrowserChat";
 import { useChatWorld } from "../../src/hooks/useChatWorld";
 import { resolveConversation } from "../../src/lib/browserChat/scope";
-import { LINKED_MODE_KEY } from "../../src/lib/browseChatState";
 import { reorderTabs, startTabPointerDrag } from "../../src/lib/browserTabDrag";
 import { assignVisibleTile, swapVisibleTiles, tileBadges, visibleGrid, visibleTileIds, type BrowserLayout } from "../../src/lib/browserLayout";
 import { MosaicEditDialog, MosaicManagerDialog } from "../../src/components/MosaicDialogs";
@@ -24,8 +23,9 @@ import "./fixture.css";
 
 const noop = () => {};
 const pageActions = new Map([["browser-qa-tab-0", { kind: "click", tab: 1, at: Date.now() + 600_000 }]]);
-// The page chat opens shared, under linked mode, as a returning user's would.
-localStorage.setItem(LINKED_MODE_KEY, "true");
+const repo = { path: "/Users/imani/projects/atlas" };
+const repos = [{ ...repo, name: "atlas", source: "session" as const }];
+const places = { kept: {}, elsewhere: [] };
 const initialTabs: TilePage[] = ["Research overview", "Evidence and source comparison", "Design notes and decisions", "Implementation reference"].map((title, i) => ({ id: `qa-tab-${i}`, browseId: `qa-page-${i}`, title, url: `https://example.test/source-${i + 1}` }));
 const mosaicTabs: TilePage[] = ["Wall Street Journal", "Seeking Alpha", "Yahoo Finance", "MarketWatch", "Barron's", "Financial Times", "Bloomberg", "Reuters Markets", "CNBC"].map((title, i) => ({ id: `qa-mosaic-${i}`, browseId: `qa-mosaic-page-${i}`, title, url: `https://example.test/markets-${i + 1}` }));
 const shots = new Map([...initialTabs, ...mosaicTabs].map((tab, i) => [tab.id, "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1100"><rect width="900" height="1100" fill="#faf9f6"/><rect width="900" height="64" fill="#ecebe5"/><text x="42" y="41" fill="#52564d" font-family="system-ui" font-size="18">FIELD NOTES · SOURCE ${i + 1}</text><text x="42" y="132" fill="#222921" font-family="Georgia" font-size="36">${tab.title}</text><text x="42" y="175" fill="#697263" font-family="system-ui" font-size="16">Synthetic local page · actual tile component</text>${Array.from({ length: 21 }, (_, n) => `<rect x="42" y="${225 + n * 30}" width="${n % 3 === 2 ? 620 : 795}" height="10" rx="3" fill="#dddfd6"/>`).join("")}<rect x="42" y="880" width="795" height="130" rx="10" fill="#e6ebe2"/></svg>`)]));
@@ -36,7 +36,7 @@ function Fixture() {
   const [menuOpen, setMenuOpen] = useState(false), [dialog, setDialog] = useState("");
   const [surface, setSurface] = useState("browser"), [chatKind, setChatKind] = useState("room"), [chatOpen, setChatOpen] = useState(true);
   // The page chat's scope goes through the same structure layer the pane's does.
-  const { world: chatWorld, dispatch: dispatchChat } = useChatWorld({ workspace: "regular", tabs, activeId }, () => "qa-shared");
+  const { world: chatWorld, dispatch: dispatchChat } = useChatWorld({ workspace: "regular", tabs, activeId }, () => "qa-new");
   const pageConversation = resolveConversation(chatWorld)!;
   const [organized, setOrganized] = useState(false), [showHome, setShowHome] = useState(false);
   // The composer's text lives in the shared draft, as it does in App.
@@ -67,7 +67,7 @@ function Fixture() {
   const pageChat = chatKind === "browser-empty" ? { ...pageConversation, browseId: "qa-empty" } : pageConversation;
   const conversation = chatKind === "room" ? <ChatRoom companionId="qa-carried" onSelectChat={noop} onDeleted={noop} onClose={noop} presentation={surface === "room" ? "room" : "browser"}/> : <BrowserChat
     key={pageChat.browseId} conversation={pageChat} workspace="regular" onClose={noop}
-    linkedMode={chatWorld.linkedMode} onToggleTabChat={() => dispatchChat({ type: "toggle-tab-chat" })} onToggleLinkedMode={() => dispatchChat({ type: "toggle-linked-mode" })}
+    repo={repo} projectOptions={repos} onRepo={noop} onRepoSettled={noop} places={places} onNewChat={() => dispatchChat({ type: "new-chat" })} onOpenChat={(browseId) => dispatchChat({ type: "open-chat", browseId })} onToggleKept={() => dispatchChat({ type: "toggle-kept" })}
     onResearch={noop} pageActions={pageActions} onPickElement={noop} taskList={{ nonce: 0, onOpen: noop }}
     mission={{ title: "Team plan pricing", goal: "Decide whether the team plan beats paying per seat for a five-person team over a year.", findings: 3, onOpen: noop, onSynthesize: noop }}/>;
   return <div className="qa-shell">
