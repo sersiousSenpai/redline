@@ -376,7 +376,10 @@ export const BrowserChat = memo(function BrowserChat({
       // it (rather than `browse_send`) keeps the optimistic bubble and the
       // stream wiring intact.
       stick();
-      send(seed.text);
+      // Its files move to this chat's folder first: its agent is refused
+      // anyone else's.
+      if (seed.text.includes("/attachments/")) void invoke<string>("adopt_attachments", { owner: `browse-${browseId}`, text: seed.text }).catch(() => seed.text).then(send);
+      else send(seed.text);
       onSeedConsumed?.();
       return;
     }

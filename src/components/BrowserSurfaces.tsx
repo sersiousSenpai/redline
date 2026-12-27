@@ -87,11 +87,11 @@ export function BrowserPopover({ anchor, title, onClose, children, menu = true, 
   </div></MenuSemantics.Provider>, document.body);
 }
 
-export function BrowserMenuItem({ icon, children, onClick, shortcut, disabled, selected }: {
-  icon?: ReactNode; children: ReactNode; onClick: () => void; shortcut?: string; disabled?: boolean; selected?: boolean;
+export function BrowserMenuItem({ icon, children, onClick, shortcut, disabled, selected, expanded }: {
+  icon?: ReactNode; children: ReactNode; onClick: () => void; shortcut?: string; disabled?: boolean; selected?: boolean; expanded?: boolean;
 }) {
   const menu = useContext(MenuSemantics);
-  return <button type="button" role={menu ? selected === undefined ? "menuitem" : "menuitemradio" : undefined} aria-checked={menu ? selected : undefined} aria-pressed={menu ? undefined : selected} className="rb-menu-item" disabled={disabled} onClick={onClick}>
+  return <button type="button" role={menu ? selected === undefined ? "menuitem" : "menuitemradio" : undefined} aria-checked={menu ? selected : undefined} aria-pressed={menu ? undefined : selected} aria-expanded={expanded} className="rb-menu-item" disabled={disabled} onClick={onClick}>
     {icon && <span className="rb-menu-icon" aria-hidden>{icon}</span>}<span className="rb-menu-label">{children}</span>{shortcut && <kbd>{shortcut}</kbd>}{selected && <span aria-hidden>✓</span>}
   </button>;
 }

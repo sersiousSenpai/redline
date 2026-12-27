@@ -251,6 +251,9 @@ describe("the page chat's UI laws", () => {
     // With none kept, the chat, a mission and the strip read one answer.
     expect(app).toContain("ownPageProject === undefined ? tabProject : ownPageProject");
     expect(app).toMatch(/projectDir=\{pageProject\}\s*projectOptions=\{projectOptions\}/);
+    // Picked in Files instead, where it has none: the same write.
+    expect(app).toContain('new CustomEvent("redline-page-repo", { detail: path })');
+    expect(read("src/hooks/useChatRepos.ts")).toContain('PAGE_REPO_EVENT = "redline-page-repo"');
     pinnedBy("src-tauri/src/browse.rs", "fn a_first_message_settles_the_repo_the_chip_showed");
   });
   it("BC-44 pinned by browse.rs and mission.rs resume tests", () => {

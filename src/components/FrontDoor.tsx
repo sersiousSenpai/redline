@@ -589,7 +589,7 @@ function FrontDoorView(props: FrontDoorProps) {
         onOpenTarget("browser", "");
         return;
       }
-      if (files.current?.hold()) return;
+      if (files.current?.hold(to)) return;
       // A chat answers for its own box, and says why when it can't send.
       if (workbench) { workbench.onSubmit(); return; }
       if (!canSubmit) {
@@ -727,7 +727,7 @@ function FrontDoorView(props: FrontDoorProps) {
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (workbench && !e.nativeEvent.isComposing) {
       if (e.key === "Tab" && e.shiftKey) { e.preventDefault(); workbench.cycleMode(); return; }
-      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!files.current?.hold()) workbench.onSubmit(e.altKey); return; }
+      if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); if (!files.current?.hold(e.altKey ? "steer" : undefined)) workbench.onSubmit(e.altKey); return; }
     }
     const action = submitAction(
       {
@@ -1024,9 +1024,15 @@ function FrontDoorView(props: FrontDoorProps) {
               area={workbench?.area ?? islandRef}
               keeper={workbench?.keeper ?? { owner: "home", terminal: true, inPlace: projectOptions.map((p) => p.path) }}
               files={attachments}
-              onChange={(next) => { onAttachmentsChange(next); taRef.current?.focus(); }}
+              onChange={(next) => {
+                onAttachmentsChange(next);
+                // A save can land late: it never takes the caret from a
+                // terminal or another box you have moved on to.
+                const at = document.activeElement;
+                if (!at || at === document.body || islandRef.current?.contains(at)) taRef.current?.focus();
+              }}
               onError={setRefusedWhy}
-              send={() => send(liveDestination)}
+              send={(how) => { if (how === "steer" && workbench) workbench.onSubmit(true); else send((how as LaunchDestination | undefined) ?? liveDestination); }}
               enabled={visible}
               onHover={workbench ? undefined : setDropHot}
             />

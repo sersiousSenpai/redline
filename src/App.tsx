@@ -42,7 +42,7 @@ import {
   type LandingPhase,
 } from "./lib/landing";
 import { FRONT_DOOR_TEXT_KEY, type LaunchDestination } from "./lib/frontDoor";
-import { forgetChat, readSharedDraft, writeSharedDraft } from "./hooks/useSharedDraft";
+import { forgetChat, giveBackToChat, readSharedDraft, writeSharedDraft } from "./hooks/useSharedDraft";
 import { arrivalFocus, arrivalMessage, isWritingKey, ownDoorLaunch, writingNow } from "./lib/planArrival";
 import { browserTarget, researchQuery, researchSearchUrl, researchSeed, ridesSubmit } from "./lib/planSearch";
 import { NEWTAB as NEWTAB_URL } from "./lib/browserTitle";
@@ -254,7 +254,7 @@ import { useResizablePane } from "./hooks/useResizablePane";
 import { useAutoExitFullscreen } from "./hooks/useAutoExitFullscreen";
 import { PaneDivider } from "./components/PaneDivider";
 import { BoundaryFallback, ErrorBoundary } from "./components/ErrorBoundary";
-import { CHATS_CHANGED_EVENT, useFrontDoorConversation } from "./hooks/useFrontDoorConversation";
+import { CHATS_CHANGED_EVENT, newChatIn, useFrontDoorConversation } from "./hooks/useFrontDoorConversation";
 import { hasChildOverlay, MonochatIsland } from "./components/MonochatIsland";
 import { SurfaceChips } from "./components/SurfaceChips";
 import {
@@ -367,6 +367,7 @@ import { beginMeasure, endMeasure } from "./workbench/perf";
 // `store`, `persist` and the `view` selectors are the boot-path pieces
 // beyond perf: App reads what the active tab shows straight off the state.
 import { createWorkbenchStore, useWorkbench } from "./workbench/store";
+import { useRailOpen } from "./workbench/useRailOpen";
 import { bootToHome, migrateToWorkbenchOnce, persistWorkbench, readWorkbench, retireLegacyKeys } from "./workbench/persist";
 import { useDraftPaneSync } from "./workbench/useDraftPaneSync";
 import { captureWorkLaunchOrigin, launchedWorkAction, mintedDraftAction, type WorkLaunchOrigin } from "./workbench/workLaunch";
@@ -379,7 +380,7 @@ import type { EdgeSessionTone } from "./workbench/RightRail";
 import { doorDraftKey } from "./workbench/model";
 import { NONE_OPENED, narrowLayoutInputs, narrowOpenIn, responsivePose, settleNarrowOpen } from "./workbench/poses";
 import { activeProject, projectOfPage, repoName, type ProjectSources } from "./workbench/project";
-import { RAIL_EDGE_W, SIDEBAR_EDGE_W, SIDEBAR_MIN_W, RAIL_MAX_W, RAIL_MEMORY_KEY, RAIL_MIN_W, RAIL_OPEN_KEY, clampRailWidth, clampSidebarWidth, parseRailMemory, parseRailOpen, railOpenIn, railTabFor, railTabsFor, rememberRailTab, tabKindOf, type RailMemory, type RailOpen, type RailTab } from "./workbench/rail";
+import { RAIL_EDGE_W, SIDEBAR_EDGE_W, SIDEBAR_MIN_W, RAIL_MAX_W, RAIL_MEMORY_KEY, RAIL_MIN_W, clampRailWidth, clampSidebarWidth, parseRailMemory, railTabFor, railTabsFor, rememberRailTab, tabKindOf, type RailMemory, type RailTab } from "./workbench/rail";
 import type { OpenFileMode, WorkbenchAction } from "./workbench/reducer";
 import type { OpenFileDetail } from "./lib/fileLinks";
 import type { PaneContext } from "./workbench/WorkbenchStage";
@@ -996,17 +997,8 @@ function App() {
     { debounceMs: 250 },
   );
   const paneWidth = clampRailWidth(paneWidthPref);
-  // Open or closed is kept per kind of tab (rail.ts), and starts from the one
-  // setting they used to share, which is only read. A write is for the tab on
-  // screen when it is made.
-  const [paneCollapsedBefore] = usePersistedState("redline.commentPane.collapsed", false);
-  const [railOpenStored, setRailOpen] = usePersistedState<RailOpen>(RAIL_OPEN_KEY, {});
-  const tabKind = useWorkbench(wb, tabKindOf);
-  const paneCollapsedPref = !railOpenIn(tabKind, parseRailOpen(railOpenStored), !paneCollapsedBefore);
-  const setPaneCollapsed = useCallback((collapsed: boolean) => {
-    const kind = tabKindOf(wb.getState());
-    setRailOpen((stored) => ({ ...parseRailOpen(stored), [kind]: !collapsed }));
-  }, [setRailOpen]);
+  // Open or closed, per kind of tab (workbench/useRailOpen).
+  const { kind: tabKind, collapsed: paneCollapsedPref, setCollapsed: setPaneCollapsed, holdPlan: holdRailPlan, holdTab: holdRailTab } = useRailOpen(wb);
   const [paneFullscreenPref, setPaneFullscreen] = usePersistedState(
     "redline.commentPane.fullscreen",
     false,
@@ -3013,6 +3005,13 @@ function App() {
   const revealPane = useCallback(() => {
     setRailFolded(false);
   }, [setRailFolded]);
+  // Something opened from the panel itself: the tab it lands in keeps the
+  // panel, so the list it was clicked in stays.
+  const openFromPanel = useCallback((open: () => void) => {
+    open();
+    if (poseRef.current.railNarrow) setRailFolded(false);
+    else holdRailTab();
+  }, [setRailFolded, holdRailTab]);
   // "Show me the terminals": this set's wall comes forward, or — with none —
   // a terminal opens in the tab's repo, on a wall of its own. The
   // intent to use them mounts the layer now rather than at the next idle
@@ -4545,7 +4544,7 @@ function App() {
           if (arrivalFocus({ activeId, sessionId: payload.sessionId, surface: stageSurfaceRef.current, plateMode: plateModeRef.current, writing, ownChatLaunch }) === "focus" && ownChatLaunch) {
             selectSurfaceRef.current("document");
             focusIntercepted();
-            if (window.innerWidth >= 1100) { setPaneCollapsed(false); setNarrowOpen(NONE_OPENED); }
+            if (window.innerWidth >= 1100) { holdRailPlan(payload.sessionId); setNarrowOpen(NONE_OPENED); }
           } else {
             notice("Your chat became a plan", "Open");
           }
@@ -5008,7 +5007,7 @@ function App() {
   // Which repo is this tab (workbench/project.ts)? What each thing on screen
   // keeps for itself goes in; Files, Changes, ⌘P, new terminals, new chats
   // and the agents all read the one answer.
-  const knownRepos = useMemo(() => [...summaries.map((s) => s.projectPath), ...openFolders.map((f) => f.path)], [summaries, openFolders]);
+  const knownRepos = useMemo(() => [...summaries, ...chats].flatMap((x) => x.projectPath || []), [summaries, chats]);
   const projectSources: ProjectSources = {
     session: (id) => {
       const found = session?.sessionId === id ? session : summaries.find((s) => s.sessionId === id);
@@ -5023,6 +5022,7 @@ function App() {
     review: codeReview.repo,
     home: frontDoorResolvedProject,
     known: knownRepos,
+    folders: openFolders.map((f) => f.path),
   };
   const tabProject = useWorkbench(wb, (state) => activeProject(state, projectSources));
   tabProjectRef.current = tabProject;
@@ -7144,7 +7144,7 @@ function App() {
       if (destination === "drafter") return;
       setChatReceipts(previous => previous[companionId]?.status === "done" && result?.ok && previous[companionId]?.launchId === result.launchId ? previous : ({ ...previous, [companionId]: result?.ok ? { kind: destination, status: "planning", instruction, terminalId: result.terminalId, launchId: result.launchId } : { kind: destination, status: "error", instruction, error: result && !result.ok ? result.reason : "The brief is saved; its existing launch is already claimed.", blocked: result && !result.ok ? result.blocked : undefined } }));
     } catch (error) {
-      if (destination === "drafter") { writeSharedDraft(`rl.chatDraft.${companionId}`, text => text || instruction); setToast(String(error), 6000); }
+      if (destination === "drafter") { giveBackToChat(companionId, instruction); setToast(String(error), 6000); }
       else setChatReceipts(previous => ({ ...previous, [companionId]: { kind: destination, status: "error", instruction, error: String(error) } }));
     }
   };
@@ -7188,24 +7188,27 @@ function App() {
     const draftTab = draftStart && activeTabOf(draftStart);
     const draftSource = draftStart?.panes[sourcePaneId ?? draftTab?.focusedPaneId ?? ""];
     const draftOrigin: WorkLaunchOrigin = { key: sourceKey, tabId: draftTab?.id ?? null, source: draftSource, chat: false };
-    let json: JSONContent;
-    try {
-      const { planMarkdownToDoc } = await import("./editor/markdown/parser");
-      json = planMarkdownToDoc(markdown).toJSON() as JSONContent;
-    } catch {
-      // Fall back to a single text block if the parser import/parse fails.
-      json = {
-        type: "doc",
-        content: [{ type: "paragraph", content: [{ type: "text", text: markdown }] }],
-      } as unknown as JSONContent;
-    }
+    const docOf = async (body: string): Promise<JSONContent> => {
+      try {
+        const { planMarkdownToDoc } = await import("./editor/markdown/parser");
+        return planMarkdownToDoc(body).toJSON() as JSONContent;
+      } catch {
+        // Fall back to a single text block if the parser import/parse fails.
+        return {
+          type: "doc",
+          content: [{ type: "paragraph", content: [{ type: "text", text: body }] }],
+        } as unknown as JSONContent;
+      }
+    };
     // No pre-set of `drafterProject` here: the pick belongs to a document, and
     // the document this mints doesn't exist yet. Setting it now would be the
     // same bleed one function up — the new row is created WITH the project, and
     // the load effect tags the pick when it opens.
     try {
       const id = await newDraft(null, undefined, project);
-      await persistDraftDoc(id, markdown, json, project);
+      // Its files go with it: the door's are swept, and a chat's go with the chat.
+      const body = await invoke<string>("adopt_attachments", { owner: `draft-${id}`, text: markdown }).catch(() => markdown);
+      await persistDraftDoc(id, body, await docOf(body), project);
       const completion = mintedDraftAction(wb.getState(), draftOrigin, id, !!sourcePaneId);
       if (completion.action) wb.dispatch(completion.action);
       if (completion.foreground) {
@@ -7217,6 +7220,7 @@ function App() {
       // document in place so the content is at least on screen. Seed the
       // session cache too, so navigating away doesn't lose the brief.
       const forId = drafterDraftId ?? "";
+      const json = await docOf(markdown);
       drafterSessionCache.current.set(forId, {
         json,
         projectPath: project,
@@ -8384,7 +8388,7 @@ function App() {
   // spring: the sentence-shaped way in is the Front Door's.
   const startChat = useCallback(() => {
     setChatOpening(true);
-    const pending = chatCreation.current ?? invoke<Companion>("companion_create", { title: null, projectPath: tabProjectRef.current });
+    const pending = chatCreation.current ?? newChatIn(tabProjectRef.current);
     chatCreation.current = pending;
     void pending
       .then((chat) => {
@@ -8786,7 +8790,8 @@ function App() {
   // with their own bodies.
   // Files and Changes show the tab's repo. Browsing to another folder there
   // moves only the panel, for this tab, and it says so; on a tab with no repo
-  // the same pick gives it one, where it keeps one (a chat, a door, a draft).
+  // the same pick gives it one, where it keeps one (a chat, a page's chat, a
+  // door, a draft).
   const panelTab = `${wbActiveKey}|${wbActiveTabId}`;
   const [panelPicks, setPanelPicks] = useState<Record<string, { over: string | null; root: string }>>({});
   const panelPick = panelPicks[panelTab];
@@ -8798,6 +8803,7 @@ function App() {
       if (pane?.kind === "chat" && pane.data.source === "companion")
         void invoke("companion_set_project", { companionId: pane.data.companionId, projectPath: path })
           .then(() => window.dispatchEvent(new Event(CHATS_CHANGED_EVENT)), (e) => setToast(String(e), 6000));
+      else if (pane?.kind === "browser" && browserIslandPage) window.dispatchEvent(new CustomEvent("redline-page-repo", { detail: path }));
       else if (pane?.kind === "door") setFrontDoorProject({ path });
       else if (pane?.kind === "drafter") setDrafterProjectPath(path);
       else setPanelPicks(({ [panelTab]: _, ...rest }) => (path && path !== tabProject ? { ...rest, [panelTab]: { over: tabProject, root: path } } : rest));
@@ -8805,10 +8811,10 @@ function App() {
   });
   const panelRepo = { root: panelRoot, own: tabProject, options: projectOptions, onPick: pickPanelRepo };
   // ⌘P: go to a file in the tab's repo.
-  const [quickOpenRoot, setQuickOpenRoot] = useState<string | null>(null);
+  const [quickOpen, setQuickOpen] = useState<{ root: string; fromPanel?: true } | null>(null);
   const openQuickOpen = useCallback(() => {
     const root = tabProjectRef.current;
-    if (root) setQuickOpenRoot(root);
+    if (root) setQuickOpen({ root });
     else setToast({ message: "No repo in this tab to search.", tone: "info", action: { label: "Pick one", onAction: () => openRailTab("files") } });
   }, [openRailTab]);
   // `file:line` links (W4): a terminal's ⌘-click, a conversation's tool
@@ -8842,20 +8848,22 @@ function App() {
   }, [openQuickOpen]);
   // A Changes row: that file's diff, in the Review pane over the working tree.
   const [reviewFocus, setReviewFocus] = useState<{ path: string; nonce: number } | null>(null);
-  const openRailDiff = (repo: string, path: string) => {
+  const openRailDiff = (repo: string, path: string) => openFromPanel(() => {
     codeReview.setSource("uncommitted");
     void codeReview.openReview(repo, "uncommitted");
     setReviewFocus({ path, nonce: Date.now() });
     selectSurface("review");
-  };
+  });
+  const openPanelQuickOpen = useCallback((root: string) => setQuickOpen({ root, fromPanel: true }), []);
+  const openPanelFile = useCallback((path: string, mode?: OpenFileMode) => openFromPanel(() => handleOpenFile(path, mode)), [openFromPanel, handleOpenFile]);
   const railOtherBody: ReactNode =
     railTab === "files" ? (
       <Suspense fallback={null}>
         <FilesRail
           {...panelRepo}
           activeFile={activeFile}
-          onOpenFile={handleOpenFile}
-          onQuickOpen={setQuickOpenRoot}
+          onOpenFile={openPanelFile}
+          onQuickOpen={openPanelQuickOpen}
         />
       </Suspense>
     ) : railTab === "talk" ? (
@@ -10036,7 +10044,7 @@ function App() {
           {/* Floating document zoom + line-width control over a document on
               screen — the Plan pane or the drafter, never over an Agent tab
               or a browser (workbench/panes/docControls). */}
-          {(stageSurface === "document" ? docSurfaceActive : drafterOpen) &&
+          {(stageSurface === "document" ? docSurfaceActive : drafterOpen || view.visibleKinds.includes("plan")) &&
             plateMode !== "file" &&
             (view.visibleKinds.includes("plan") || view.visibleKinds.includes("drafter")) && (
             <Suspense fallback={null}><DocZoomControl
@@ -10704,9 +10712,9 @@ function App() {
         </Suspense>
       )}
       {/* ⌘P: go to a file under the rail's root (W4). */}
-      {quickOpenRoot && (
+      {quickOpen && (
         <Suspense fallback={null}>
-          <QuickOpen root={quickOpenRoot} onOpen={handleOpenFile} onClose={() => setQuickOpenRoot(null)} />
+          <QuickOpen root={quickOpen.root} onOpen={quickOpen.fromPanel ? openPanelFile : handleOpenFile} onClose={() => setQuickOpen(null)} />
         </Suspense>
       )}
       {/* Onboarding tour: replay from the menu always, or auto-run once on first

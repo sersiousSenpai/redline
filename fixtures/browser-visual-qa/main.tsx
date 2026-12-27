@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { createPortal, flushSync } from "react-dom";
-import BrowserTabRail from "../../src/components/BrowserTabRail";
+import BrowserTabRail, { type TabPlacement } from "../../src/components/BrowserTabRail";
 import BrowserHomePage from "../../src/components/BrowserHomePage";
 import { fallbackGroups } from "../../src/lib/tabGroups";
 import { BrowserChrome } from "../../src/components/BrowserChrome";
@@ -38,6 +38,7 @@ function Fixture() {
   // The page chat's scope goes through the same structure layer the pane's does.
   const { world: chatWorld, dispatch: dispatchChat } = useChatWorld({ workspace: "regular", tabs, activeId }, () => "qa-new");
   const pageConversation = resolveConversation(chatWorld)!;
+  const [tabsAt, setTabsAt] = useState<TabPlacement>("left");
   const [organized, setOrganized] = useState(false), [showHome, setShowHome] = useState(false);
   // The composer's text lives in the shared draft, as it does in App.
   const [groups, setGroups] = useState(() => fallbackGroups(initialTabs));
@@ -54,7 +55,7 @@ function Fixture() {
   }, [surface, chatOpen]);
   useEffect(() => {
     const openMosaic = () => { setTabs(mosaicTabs.slice(0, 7)); setActiveId(mosaicTabs[0].id); setLayout({ preset: "grid", grid: { rows: 3, cols: 3 }, tiles: mosaicTabs.slice(0, 7).map((tab) => tab.browseId), horizontal: .5, vertical: .5, maximized: null, focused: mosaicTabs[0].browseId }); };
-    (window as any).__qa = { setOrganized, setShowHome, setSurface, setDialog, setChatKind, setChatOpen, setLayout, setTabs, openMosaic, host, getState: () => ({ surface, chatKind, chatOpen, layout, stageWidth, tabs }), setTheme: applyTheme };
+    (window as any).__qa = { setTabsAt, setOrganized, setShowHome, setSurface, setDialog, setChatKind, setChatOpen, setLayout, setTabs, openMosaic, host, getState: () => ({ surface, chatKind, chatOpen, layout, stageWidth, tabs }), setTheme: applyTheme };
     document.documentElement.dataset.qaReady = "true";
   }, [host, surface, chatKind, chatOpen, layout, stageWidth, tabs]);
   const ids = visibleTileIds(layout, tabs.map((tab) => tab.browseId), tabs.find((tab) => tab.id === activeId)?.browseId ?? tabs[0].browseId, stageWidth);
@@ -73,9 +74,9 @@ function Fixture() {
   return <div className="qa-shell">
     <div className="qa-shell-heading"><strong>Redline</strong><span>Browser workspace · isolated visual fixture</span><small>Native pages are synthetic images</small></div>
     <main className="qa-plate">
-      {surface === "browser" ? <div className="rb-workspace">
-        <BrowserTabRail tabs={tabs} activeId={activeId} acting={new Set([tabs[0].id])} onSelect={select} onCloseTab={id => { setTabs(old => old.filter(tab => tab.id !== id)); if (activeId === id) setActiveId(tabs.find(tab => tab.id !== id)!.id); }} onNewTab={() => setShowHome(true)} onResize={noop}
-          onTabDrag={(event, id) => startTabPointerDrag(event.nativeEvent, event.currentTarget as HTMLElement, { axis:"y", onDragging:noop, onDrop:(over, tile) => flushSync(() => { const tab=tabs.find(tab => tab.id === id)!; if(tile!==null) setLayout(old=>assignVisibleTile(old,ids,tile,tab.browseId)); else if(over && over!==id) setTabs(old=>reorderTabs(old,id,over)); }) })}
+      {surface === "browser" ? <div className="rb-workspace" data-tabs={tabsAt}>
+        <BrowserTabRail placement={tabsAt} tabs={tabs} activeId={activeId} acting={new Set([tabs[0].id])} onSelect={select} onCloseTab={id => { setTabs(old => old.filter(tab => tab.id !== id)); if (activeId === id) setActiveId(tabs.find(tab => tab.id !== id)!.id); }} onNewTab={() => setShowHome(true)} onResize={noop}
+          onTabDrag={(event, id) => startTabPointerDrag(event.nativeEvent, event.currentTarget as HTMLElement, { axis: tabsAt === "top" ? "x" : "y", onDragging:noop, onDrop:(over, tile) => flushSync(() => { const tab=tabs.find(tab => tab.id === id)!; if(tile!==null) setLayout(old=>assignVisibleTile(old,ids,tile,tab.browseId)); else if(over && over!==id) setTabs(old=>reorderTabs(old,id,over)); }) })}
           tileBadges={tileBadges(ids)} hoveredTileTab={hoveredTileTab} onHoverTile={setHoveredTileTab} groups={groups} organized={organized} organizing={false} onMode={setOrganized} onOrganize={()=>setGroups(fallbackGroups(tabs))} onToggleGroup={id=>setGroups(old=>old.map(group=>group.id===id?{...group,collapsed:!group.collapsed}:group))}/>
         <div className="rb-workspace-pages">
         <BrowserChrome tabs={tabs} activeId={activeId} address={address} onAddress={setAddress} onAddressFocus={noop} onNavigate={noop} onBack={noop} onForward={noop} onReload={noop} onSelect={select}
@@ -98,7 +99,7 @@ function Fixture() {
     {dialog === "mosaics" && <MosaicManagerDialog mosaics={[{ id: "mosaic:news", name: "Stock News", grid: { rows: 3, cols: 3 }, tabCount: 9, updatedAt: Date.now() - 3 * 3_600_000 }, { id: "mosaic:dev", name: "Morning dev dashboards and release notes", grid: { rows: 2, cols: 2 }, tabCount: 4, updatedAt: Date.now() - 2 * 86_400_000 }]}
       error={null} activeId={layout.grid ? "mosaic:news" : null} activeName="Stock News" startupId="mosaic:news" canSaveCurrent onOpen={noop} onEdit={() => setDialog("mosaic-edit")} onNew={() => setDialog("mosaic-edit")} onSaveCurrent={noop} onDelete={noop} onStartup={noop} onLeave={noop} onClose={() => setDialog("")}/>}
     {dialog === "mosaic-edit" && <MosaicEditDialog draft={{ id: "mosaic:news", name: "Stock News", grid: { rows: 3, cols: 3 }, entries: mosaicTabs.slice(0, 7).map((tab, i) => ({ url: tab.url, label: i < 3 ? tab.title : "" })) }} previous={null} createId={() => crypto.randomUUID()} onSave={async () => setDialog("")} onCancel={() => setDialog("")}/>}
-    {dialog === "preferences" && <BrowserPreferencesDialog selectionActions onSelectionActions={noop} onClose={() => setDialog("")}/>}
+    {dialog === "preferences" && <BrowserPreferencesDialog tabsAt={tabsAt} onTabsAt={setTabsAt} selectionActions onSelectionActions={noop} onClose={() => setDialog("")}/>}
     {dialog === "long" && <BrowserDialog title="Long content fixture" subtitle="The actual dialog component must keep its heading and footer visible while the body scrolls." onClose={() => setDialog("")}>{Array.from({ length: 60 }, (_, i) => <p key={i}>Setting {i + 1}. A deliberately long settings description verifies bounded dialog scrolling and visible dismissal controls.</p>)}</BrowserDialog>}
   </div>;
 }

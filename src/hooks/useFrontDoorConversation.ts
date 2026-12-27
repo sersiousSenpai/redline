@@ -22,6 +22,13 @@ export function withChatProject(chat: Companion, storage: Pick<Storage, "getItem
   }
 }
 
+/** A new chat in `repo`. A repo that is gone never keeps one from starting:
+ *  the chat has none then, as its chip says, until you pick another. */
+export function newChatIn(repo: string | null): Promise<Companion> {
+  const create = (projectPath: string | null) => invoke<Companion>("companion_create", { title: null, projectPath });
+  return create(repo).catch((e) => { if (repo) return create(null); throw e; });
+}
+
 /** History is an explicit destination. Loading or refreshing it must never
  * choose what appears at the front door. An active exchange survives tucking
  * the door away, while a fresh app session starts at the composer. */

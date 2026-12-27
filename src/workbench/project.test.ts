@@ -94,6 +94,13 @@ describe("projectOfPane: every kind of tab answers for itself", () => {
     expect(projectOfPane(pane("f", "file", { path: "/etc/hosts" }), sources())).toBeUndefined();
   });
 
+  it("a file is in its plan's or chat's repo, not in a folder seen inside it", () => {
+    const file = (path: string, over: Partial<ProjectSources>) => projectOfPane(pane("f", "file", { path }), sources(over));
+    expect(file("/w/tray/src/ui/a.ts", { folders: ["/w/tray/src", "/w/tray/src/ui"] })).toBe(TRAY);
+    expect(file("/w/lab/src/a.ts", { folders: ["/w/lab"] })).toBe("/w/lab");
+    expect(file("/w/lab/src/a.ts", {})).toBeUndefined();
+  });
+
   it("Memory and Localhost keep none", () => {
     expect(projectOfPane(MEMORY, sources())).toBeUndefined();
     expect(projectOfPane(pane("s", "servers"), sources())).toBeUndefined();

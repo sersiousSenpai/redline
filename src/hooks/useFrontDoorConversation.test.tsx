@@ -6,7 +6,7 @@ import type { Companion } from "../types";
 const { invoke, listen } = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen }));
-import { useFrontDoorConversation } from "./useFrontDoorConversation";
+import { newChatIn, useFrontDoorConversation } from "./useFrontDoorConversation";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, root: Root;
 const old = { companionId: "old-chat", title: "An unrelated earlier conversation" } as Companion;
@@ -58,4 +58,17 @@ it("a new app mount starts at the composer even after a previous explicit select
   await act(async () => root.render(<Harness/>));
   await click("#door");
   expect(selected()).toBe("composer");
+});
+
+it("a chat beside a plan whose folder is gone starts with no repo", async () => {
+  invoke.mockImplementation(async (_cmd: string, args: { projectPath: string | null }) => {
+    if (args.projectPath === "/w/gone") throw "That folder isn't there any more: /w/gone. Pick another repo.";
+    return { companionId: "c", projectPath: args.projectPath };
+  });
+  expect(await newChatIn("/w/atlas")).toMatchObject({ projectPath: "/w/atlas" });
+  expect(await newChatIn("/w/gone")).toMatchObject({ projectPath: null });
+  // Nothing to retry without: the reason is said.
+  invoke.mockRejectedValue("disk full");
+  await expect(newChatIn(null)).rejects.toBe("disk full");
+  expect(invoke.mock.calls.slice(-1)).toEqual([["companion_create", { title: null, projectPath: null }]]);
 });

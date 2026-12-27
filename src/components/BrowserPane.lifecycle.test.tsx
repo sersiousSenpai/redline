@@ -360,6 +360,14 @@ describe("each page chat keeps its repo", () => {
     expect(repo()).toBe("/w/atlas");
   });
 
+  it("takes the repo picked in the Files panel, where it has none", async () => {
+    onChat("following"); saved({ following: { path: null } });
+    await mount();
+    await act(async () => { window.dispatchEvent(new CustomEvent("redline-page-repo", { detail: "/w/atlas" })); });
+    expect(repo()).toBe("/w/atlas");
+    expect(sets()).toEqual([{ browseId: "following", projectPath: "/w/atlas" }]);
+  });
+
   it("puts the old repo back and says why when a move is refused", async () => {
     saved({ two: { path: "/w/atlas" } });
     const base = mocks.invoke.getMockImplementation()!;
@@ -892,6 +900,25 @@ it("moves native pages when the tab rail changes width after a StrictMode remoun
   expect(view.position?.x).toBe(182);
 });
 
+it("moves the tabs to the top and back without touching a page", async () => {
+  await mount();
+  const view = mocks.views.get("browser-t-two")!, stage = host.querySelector("[data-tile-index]"), created = () => mocks.invoke.mock.calls.filter(([command]) => /^browser_(create_tab|close)$/.test(command)).length, before = created();
+  expect(host.querySelector(".rb-workspace")!.getAttribute("data-tabs")).toBe("left"); expect(host.querySelector(".rb-tab-rail")).not.toBeNull();
+  const place = async (side: string) => {
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Page menu"]')!.click());
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button')].find((button) => button.textContent!.startsWith("Browsing preferences"))!.click());
+    await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="group"][aria-label="Tabs"] button')].find((button) => button.textContent === side)!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>(".rb-dialog-footer .rb-button-primary")!.click());
+    await settle();
+  };
+  await place("Top");
+  expect(host.querySelector(".rb-workspace")!.getAttribute("data-tabs")).toBe("top"); expect(host.querySelector(".rb-tab-rail")).toBeNull();
+  expect(host.querySelector('.rb-tab-strip [role="tab"][aria-selected="true"]')!.getAttribute("data-tab-id")).toBe("t-two");
+  expect(localStorage.getItem("redline.browser.tabsAt")).toBe('"top"');
+  expect(mocks.views.get("browser-t-two")).toBe(view); expect(view.visible).toBe(true); expect(host.querySelector("[data-tile-index]")).toBe(stage); expect(created()).toBe(before);
+  await place("Left"); expect(host.querySelector(".rb-tab-rail")).not.toBeNull(); expect(created()).toBe(before);
+});
+
 describe("native lifecycle recovery", () => {
   it("forgets a backend-suspended handle and recreates a visible page", async () => {
     await mount(); const old = mocks.views.get("browser-t-two"); mocks.views.delete("browser-t-two");
@@ -1274,6 +1301,16 @@ describe("closing pages for good", () => {
     expect(pages()).toEqual(["two"]);
     expect(live()).toEqual(["browser-t-two"]);
     expect(called("browser_pause")).toEqual(expect.arrayContaining(["browser-t-two"]));
+  });
+
+  it("a session deleted out of sight leaves the page you are watching playing", async () => {
+    mocks.load.mockResolvedValue({ tabs: [tabs[0], { ...tabs[1], owner: "plan:s1" }], revision: 1, layout: null });
+    const workbench = workbenchWith("home", "plan:s1");
+    await mount({ workbench, surfaceActive: true });
+    await act(async () => workbench.dispatch({ type: "prune", liveSessions: [], livePtys: [] }));
+    await settle();
+    expect(pages()).toEqual(["one"]);
+    expect(called("browser_pause")).toEqual([]);
   });
 
   it("switching away, or a Browser tab that only moves, closes and pauses nothing", async () => {

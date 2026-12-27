@@ -88,3 +88,13 @@ it("reorders vertically using Y coordinates and translateY previews", () => {
   window.dispatchEvent(pointer("pointermove",50,260)); window.dispatchEvent(pointer("pointerup",50,260));
   expect(onDrop).toHaveBeenCalledWith("c",null);
 });
+it("slides tabs past the rule between two groups without covering it", () => {
+  // a, b, a 20 px gap where the rule is, then c.
+  const lefts = [0, 100, 220];
+  nodes.forEach((node, i) => { node.getBoundingClientRect = () => ({ left: lefts[i], right: lefts[i] + 100, width: 100 }) as DOMRect; });
+  const frames: FrameRequestCallback[] = []; vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback)); vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const cleanup = startTabPointerDrag(pointer("pointerdown", 50), nodes[0], { onDrop: vi.fn(), onDragging: vi.fn() });
+  window.dispatchEvent(pointer("pointermove", 280)); frames.splice(0).forEach(callback => callback(16));
+  expect(nodes.slice(1).map(node => node.style.getPropertyValue("--tab-drag-x"))).toEqual(["-100px", "-120px"]);
+  cleanup();
+});

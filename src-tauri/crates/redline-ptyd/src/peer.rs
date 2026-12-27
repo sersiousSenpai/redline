@@ -58,6 +58,28 @@ pub fn peer_pid(_fd: RawFd) -> io::Result<i32> {
     Err(io::Error::new(io::ErrorKind::Unsupported, "no LOCAL_PEERPID here"))
 }
 
+/// How long [`live_peer_pid`] waits for a new helper's first `accept`.
+const FIRST_ACCEPT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The helper's pid. The kernel names whoever last used the listening socket,
+/// and until a new helper accepts, that is the parent that opened it and has
+/// exited: a helper with no path and no signature, so it was taken for an old
+/// build's and retired, and no terminal opened. Wait for the accept, before
+/// anything is sent. A helper whose bundle was deleted is alive and answers
+/// at once.
+fn live_peer_pid(fd: RawFd) -> io::Result<i32> {
+    let deadline = std::time::Instant::now() + FIRST_ACCEPT;
+    loop {
+        let pid = peer_pid(fd)?;
+        // SAFETY: signal 0 only probes.
+        let gone = unsafe { libc::kill(pid, 0) } != 0 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if !gone || std::time::Instant::now() >= deadline {
+            return Ok(pid);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 /// The executable a process is running, from the kernel.
 #[cfg(target_os = "macos")]
 pub fn pid_path(pid: i32) -> Option<PathBuf> {
@@ -129,7 +151,7 @@ pub fn check_helper(fd: RawFd) -> Result<HelperPeer, String> {
     if uid != me {
         return Err(format!("helper uid {uid} is not {me}"));
     }
-    let pid = peer_pid(fd).map_err(|e| format!("LOCAL_PEERPID: {e}"))?;
+    let pid = live_peer_pid(fd).map_err(|e| format!("LOCAL_PEERPID: {e}"))?;
     let exe = pid_path(pid);
     if let Some(exe) = &exe {
         if exe.file_name().and_then(|n| n.to_str()) != Some("redline-ptyd") {
@@ -298,6 +320,36 @@ mod tests {
         // A path spelled through `..` is the same file.
         assert!(in_dir(&dir.join("sub/../Redline"), &dir));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A helper's parent opens the socket and exits; the app can connect before
+    /// the helper has accepted anything.
+    #[test]
+    fn a_helper_that_has_not_accepted_yet_is_not_its_exited_parent() {
+        use std::os::fd::AsRawFd;
+        let path = std::env::temp_dir().join(format!("rl-peer-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        // SAFETY: the child only calls listen and _exit, both async-signal-safe.
+        let parent = unsafe { libc::fork() };
+        if parent == 0 {
+            unsafe {
+                libc::listen(listener.as_raw_fd(), 5);
+                libc::_exit(0)
+            }
+        }
+        let mut status = 0;
+        // SAFETY: reaping the child above.
+        unsafe { libc::waitpid(parent, &mut status, 0) };
+        let app = std::os::unix::net::UnixStream::connect(&path).unwrap();
+        assert_eq!(peer_pid(app.as_raw_fd()).unwrap(), parent, "what the kernel says before the accept");
+        let helper = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            listener.accept().unwrap().0
+        });
+        assert_eq!(live_peer_pid(app.as_raw_fd()).unwrap() as u32, std::process::id());
+        drop(helper.join().unwrap());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

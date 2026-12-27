@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import { useCallback, useSyncExternalStore } from "react";
+import { fileDropPaths, splitFileContext } from "../lib/fileDropPaths";
 
 // Inline anchors and the island can show one thread simultaneously. A shared
 // snapshot prevents a stale inline mount overwriting the island's newer draft.
@@ -56,6 +57,17 @@ export function writeSharedDraft(key: string, next: string | ((previous: string)
   clearTimeout(writeTimer);
   writeTimer = setTimeout(flush, WRITE_DELAY_MS);
   notify(key);
+}
+
+/** A chat's files, a path a line. */
+export const chatFilesKey = (companionId: string) => `rl.chatFiles.${companionId}`;
+
+/** A message back in a chat's box: its words after what is typed there (or
+ *  before it, with `first`), its files beside the ones already given. */
+export function giveBackToChat(companionId: string, message: string, first = false) {
+  const back = splitFileContext(message);
+  if (back.files.length) writeSharedDraft(chatFilesKey(companionId), (current) => fileDropPaths([...current.split("\n"), ...back.files]).join("\n"));
+  if (back.text) writeSharedDraft(`rl.chatDraft.${companionId}`, (current) => (first ? [back.text, current] : [current, back.text]).filter((text) => text.trim()).join("\n\n"));
 }
 
 /** A deleted chat takes what it had saved here with it: its unsent words and

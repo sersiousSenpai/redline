@@ -35,6 +35,13 @@ describe("the browser pane's chrome", () => {
     has(workspaceCss, ".rb-rail-rule", "width:20px", "height:1px");
     expect(read("BrowserTabRail.tsx")).toContain("export const RAIL_ICON_WIDTH = 40;");
   });
+  it("on top is a 36 px row of 30 px titled tabs, 200 px down to 120, above the address bar", () => {
+    has(workspaceCss, '.rb-workspace[data-tabs="top"]', "flex-direction:column");
+    has(workspaceCss, ".rb-tab-strip", "height:36px", "background:var(--color-canvas");
+    has(workspaceCss, ".rb-tab-strip .rb-tab", "width:var(--rb-tab-w,200px)", "min-width:120px", "height:30px");
+    // A pane's grip keeps its place under the address bar, off the page menu.
+    has(workspaceCss, '.rl-wb-pane:has(.rb-workspace[data-tabs="top"])>.rl-pane-grip', "top:68px");
+  });
   it("is a 40 px address bar of 26 px controls around a 28 px field, with a 28 px Page chat", () => {
     has(workspaceCss, ".rb-navigation-row", "height:40px", "padding:0 8px 0 6px", "gap:6px");
     has(workspaceCss, ".rb-icon-button", "width:26px", "height:26px");

@@ -69,7 +69,7 @@ export async function invoke(cmd: string, args: Record<string, unknown> = {}) {
       const cwd = String(args.cwd);
       const root = cwd.split("/").slice(0, 3).join("/");
       const chunks = Array.from({ length: knobs.iconBytes / 64 }, (_, i) => `${root}:${i}`.padEnd(64, "A"));
-      return { root, name: root.split("/").pop(), dataUrl: `data:image/png;base64,${chunks.join("")}` };
+      return { root, name: root.split("/").pop(), dataUrl: `data:image/png;base64,${chunks.join("")}`, git: true };
     }
     default:
       return null;

@@ -1177,9 +1177,10 @@ pub(crate) struct ChatPlace {
 pub(crate) fn chat_place(repo: Option<String>, session: Option<String>, started_in: impl Fn(&str) -> Option<String>) -> Result<ChatPlace, String> {
     let started = session.as_deref().and_then(started_in);
     let Some(repo) = repo.filter(|repo| !repo.trim().is_empty()) else {
-        let cwd = started.filter(|dir| std::path::Path::new(dir).is_dir())
-            .or_else(|| std::env::var("HOME").ok())
-            .unwrap_or_else(|| "/".to_string());
+        let here = started.clone().filter(|dir| std::path::Path::new(dir).is_dir());
+        // That folder is gone: the conversation can't go on from home.
+        let session = session.filter(|_| started.is_none() || here.is_some());
+        let cwd = here.or_else(|| std::env::var("HOME").ok()).unwrap_or_else(|| "/".to_string());
         return Ok(ChatPlace { cwd, session });
     };
     if !std::path::Path::new(&repo).is_dir() {
@@ -2061,6 +2062,14 @@ async fn read_companion(
                 let Some(turn::Control::Steer { message_id, ack }) = control else { continue; };
                 let Some(payload) = companion.turns.queued_payload(&companion_id, &message_id) else { let _ = ack.send(false); continue; };
                 if payload.mode != mode { let _ = ack.send(false); continue; }
+                // The chat's first file, given mid-reply: this child started
+                // without the folder and would be refused the read. A no here
+                // stops the reply and sends the message to a child that has it.
+                let folder = crate::fsbrowse::attachment_read_args(&app, &attachment_owner(&companion_id)).pop();
+                if folder.is_some_and(|dir| cold_retry.as_ref().is_some_and(|cold| !cold.args.contains(&dir))) {
+                    let _ = ack.send(false);
+                    continue;
+                }
                 if let Some(native) = &native {
                     steer_seq += 1;
                     if let (Some(request), Some(pipe)) = (native.steer(&steer_text(&payload), steer_seq), stdin.as_mut()) {
@@ -2652,6 +2661,12 @@ impl CompanionState {
     /// covers both — and it cannot be bypassed, where a caller-supplied id
     /// could be.
     pub async fn consult(&self, companion_id: String, question: String) -> Result<String, String> {
+        self.consult_from(companion_id, question, started_in).await
+    }
+
+    /// [`Self::consult`], with where a conversation started looked up by
+    /// `started_in`.
+    async fn consult_from(&self, companion_id: String, question: String, started_in: fn(&str) -> Option<String>) -> Result<String, String> {
         if question.trim().is_empty() {
             return Err("nothing to ask the colleague".to_string());
         }
@@ -2670,7 +2685,17 @@ impl CompanionState {
         if !exists {
             return Err("no such chat".to_string());
         }
-        let prior_session = self.db.get_companion_session(&companion_id);
+        // In the chat's own repo, by the rule its turns run by: a conversation
+        // that can't go on there is let go, and what was said goes along.
+        let repo = self.db.companion_project(&companion_id);
+        let had = self.db.get_companion_session(&companion_id);
+        let ChatPlace { cwd, session: prior_session } = chat_place(repo.clone(), had.clone(), started_in)?;
+        let thread = self.db.load_companion_thread(&companion_id).unwrap_or_default();
+        let turns = completed_assistant_turns(&thread);
+        if had.is_some() && prior_session.is_none() {
+            reset_companion_session(&self.db, &companion_id, turns);
+        }
+        let recap = (prior_session.is_none() && turns > 0).then(|| build_recap(&thread));
         // The consult appends to the chat's CLI session from another process;
         // a warm child still holding the old transcript must not serve the
         // next turn.
@@ -2711,16 +2736,17 @@ impl CompanionState {
             project_path: None,
             updated_at: 0,
         };
-        let prompt = match &prior_session {
+        let mut prompt = match &prior_session {
             None => build_first_turn_prompt(
                 &surface,
                 &companion_id,
                 "",
                 &framed,
-                &FirstTurnGround::default(),
+                &FirstTurnGround { recap: recap.as_deref(), ..Default::default() },
             ),
             Some(_) => framed.clone(),
         };
+        prompt.push_str(&repo_line(repo.as_deref()));
         crate::ledger::register_agent_prompt(&prompt);
 
         let (model, effort) = self.db.get_companion_seat(&companion_id);
@@ -2731,7 +2757,6 @@ impl CompanionState {
         );
         args.push("--append-system-prompt".to_string());
         args.push(system_prompt().to_string());
-        let cwd = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
         let claude_bin = self.claude_bin().await?;
         let mut cmd = crate::claude_proc::claude_command_for_seat("companion", &claude_bin);
         let mut child = cmd

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 Yusuf Al-Bazian
-import { CHATS_CHANGED_EVENT } from "../hooks/useFrontDoorConversation";
+import { CHATS_CHANGED_EVENT, newChatIn } from "../hooks/useFrontDoorConversation";
 import { dropListener } from "../lib/dropListener";
 import { ConversationSourceContext } from "./ContinueAs";
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
@@ -15,7 +15,7 @@ import { useStickToBottom } from "../hooks/useStickToBottom";
 import { usePoll } from "../hooks/usePoll";
 import { useReadAloud } from "../audio/useReadAloud";
 import { resolveLaunchProject, type ProjectChoice } from "../lib/launch";
-import { appendFileContext, messageLabel, splitFileContext } from "../lib/fileDropPaths";
+import { appendFileContext, fileDropPaths, messageLabel } from "../lib/fileDropPaths";
 import type { FileKeeper } from "../lib/attachmentCapture";
 import { CONTINUE_EVENT, handoffGate, prepareConversationPreview, type ContinueDestination, type ContinuationMessage } from "../lib/conversationContinuation";
 import { ProjectPicker, type ProjectOption } from "./ProjectPicker";
@@ -24,7 +24,7 @@ import type { LaunchDestination } from "../lib/frontDoor";
 import { toolbarPose, type ToolbarPose } from "../lib/toolbarPose";
 import { usePersistedState } from "../theme/usePersistedState";
 import { repoName } from "../workbench/project";
-import { useSharedDraft } from "../hooks/useSharedDraft";
+import { chatFilesKey, giveBackToChat, useSharedDraft } from "../hooks/useSharedDraft";
 import { useModelCatalogs } from "../hooks/useModelCatalogs";
 import { useRoomHeight } from "../hooks/useRoomHeight";
 import { BrowserDialog } from "./BrowserSurfaces";
@@ -213,14 +213,12 @@ export function ChatRoom({
   const [draft, setDraft] = useSharedDraft(draftKey);
   // Paths, not bytes — the established convention. A send folds them into a
   // `Context:` list the agent's Read/Grep can act on.
-  const [files, setFiles] = usePersistedState<string[]>(`rl.chatFiles.${companionId}`, []);
-  /** A message back in the box: its words before or after what is typed
-   *  there, its files beside the ones already given. */
-  const giveBack = (message: string, first = false) => {
-    const back = splitFileContext(message);
-    if (back.files.length) setFiles(current => [...new Set([...current, ...back.files])]);
-    if (back.text) setDraft(current => !current.trim() ? back.text : first ? `${back.text}\n\n${current}` : `${current}\n\n${back.text}`);
-  };
+  // They sit where the words do, not in this room: one still being saved when
+  // you open another chat is here when you come back.
+  const [fileList, setFileList] = useSharedDraft(chatFilesKey(companionId));
+  const files = useMemo(() => fileDropPaths(fileList.split("\n")), [fileList]);
+  const setFiles = (next: string[]) => setFileList(next.join("\n"));
+  const giveBack = (message: string, first = false) => giveBackToChat(companionId, message, first);
   const [chats, setChats] = useState<Companion[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
   const [pickedMode, setPickedMode] = useState(() => openingMode(companionId));
@@ -533,9 +531,11 @@ export function ChatRoom({
       if (!instruction && !talked) { refuse(); return; }
       if (mode === "plan") {
         if (planning) { refuse(PLAN_RUNNING); return; }
+        if (armedInstruction !== null) { refuse("A plan is already waiting for this reply."); return; }
         plan(instruction);
       } else if (mode === "build") {
         if (!projectLoaded || !project?.path) { refuse(NEEDS_REPO); return; }
+        if (armedRun) { refuse("A build is already waiting for this reply."); return; }
         if (handoffGate(status, queued)) onRun?.(handoff(instruction)); else setArmedRun(handoff(instruction));
       } else if (!talked) onDraft?.(instruction);
       else if (streaming) { refuse("Wait for the reply to finish, so the draft can carry it."); return; }
@@ -598,11 +598,13 @@ export function ChatRoom({
   };
   const newChat = useCallback(() => {
     // In this one's repo: a new chat beside it is about the same thing.
-    void invoke<Companion>("companion_create", { title: null, projectPath: project?.path ?? null })
+    void newChatIn(project?.path ?? null)
       .then((c) => {
         // It starts on the model this one was given.
         if (picked) localStorage.setItem(`rl.chatHarness.${c.companionId}`, JSON.stringify(pick));
         refreshChats();
+        // App's list has its repo before its tab opens on it.
+        window.dispatchEvent(new Event(CHATS_CHANGED_EVENT));
         onSelectChat(c.companionId);
       })
       .catch((e) => setNotice(String(e)));
